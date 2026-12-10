@@ -1,0 +1,105 @@
+use super::*;
+use crate::retext::{Face, Fonts};
+
+fn g(t: &str, x0: i32, y0: i32, x1: i32, y1: i32) -> GlyphBox {
+    GlyphBox { t: t.into(), rect: Rect { x0, y0, x1, y1 } }
+}
+
+/// 實例（第 3 張「各種4袋入り」的 OCR 字框）：「4」比其他字高
+fn kagome_4() -> Vec<GlyphBox> {
+    vec![
+        g("各", 961, 1379, 1041, 1456),
+        g("種", 1041, 1378, 1122, 1456),
+        g("4", 1128, 1351, 1199, 1454),
+        g("袋", 1205, 1378, 1282, 1457),
+        g("人", 1288, 1381, 1368, 1449),
+        g("リ", 1373, 1380, 1411, 1456),
+    ]
+}
+
+#[test]
+fn units_keep_digits_together() {
+    assert_eq!(units("各種 12 袋"), vec!["各", "種", "12", "袋"]);
+}
+
+#[test]
+fn mixed_only_when_heights_differ() {
+    assert!(is_mixed(&kagome_4()));
+    assert!(!is_mixed(&[g("各", 0, 0, 10, 20), g("種", 10, 0, 20, 21)]));
+}
+
+#[test]
+fn only_smaller_kana_is_not_mixed() {
+    // 實例（第 7 張「小腹が空いたときに」）：只有假名比較小、沒有放大的字 → 中文用一般字級（不然小號會落到「餓」這種字上）
+    let kana_small = [g("小", 0, 0, 10, 55), g("腹", 0, 0, 10, 55), g("が", 0, 0, 10, 51), g("空", 0, 0, 10, 56), g("い", 0, 0, 10, 43), g("た", 0, 0, 10, 54)];
+    assert!(!is_mixed(&kana_small));
+}
+
+#[test]
+fn digit_follows_the_big_digit_and_fits_the_line() {
+    let fonts = Fonts::load(std::path::Path::new(crate::retext::FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
+    let font = fonts.get(Face::Serif, false).unwrap();
+    let line = Rect { x0: 961, y0: 1351, x1: 1411, y1: 1457 };
+    let lay = layout(&font, "各種4袋入", &line, &kagome_4(), Align::Center).expect("排得下");
+    let size = |c: char| lay.glyphs.iter().find(|p| p.ch == c).and_then(|p| p.size).unwrap();
+    assert!(size('4') > size('各') * 1.2, "「4」照原圖大一號：{} vs {}", size('4'), size('各'));
+    let last = lay.glyphs.last().unwrap();
+    assert!(last.x + size('入') <= 1412.0, "整行在原範圍內：{}", last.x);
+    assert!(lay.glyphs[0].x >= 961.0);
+}
+
+/// B0DGLNL2H1 圖 7 白框第 2 行的實際 OCR：「例」「.」（其實是「:」）「Ginyanma」
+fn ginyanma() -> Vec<GlyphBox> {
+    vec![g("例", 557, 924, 579, 946), g(".", 587, 938, 590, 941), g("Ginyanma", 599, 918, 782, 953)]
+}
+
+/// 同圖白框第 1 行：小字「日本語の場合:」接大字「HGP」「教科書体」
+fn hgp() -> Vec<GlyphBox> {
+    let small = [("日", 205), ("本", 224), ("語", 251), ("の", 278), ("場", 301), ("合", 327)];
+    let mut v: Vec<GlyphBox> = small.iter().map(|(t, x)| g(t, *x, 886, x + 22, 908)).collect();
+    v.push(g(":", 357, 890, 360, 904));
+    v.push(g("HGP", 370, 880, 426, 905));
+    v.extend([("教", 432), ("科", 468), ("書", 505), ("体", 540)].iter().map(|(t, x)| g(t, *x, 877, x + 32, 907)));
+    v
+}
+
+#[test]
+fn lone_punctuation_box_is_not_used_for_a_latin_word() {
+    let refs = assign(&units("例：Ginyanma"), &ginyanma()).unwrap();
+    assert_eq!(refs[2].height(), 35, "「Ginyanma」跟原文的 Ginyanma 一樣大，不是「.」的 3 像素");
+    assert_eq!(refs[0].x0, 557);
+    assert_eq!(refs[1], refs[0], "「：」對到 3 像素的「.」太小，改用前一個字「例」的框");
+}
+
+#[test]
+fn shorter_label_keeps_big_characters_after_the_latin_word() {
+    // 「日文：HGP教科書體」：以 HGP 為界，「教科書體」對「教科書体」（大），不會落到小字的「の」「:」上
+    let refs = assign(&units("日文：HGP教科書體"), &hgp()).unwrap();
+    let hs: Vec<i32> = refs.iter().map(|r| r.height()).collect();
+    assert_eq!(&hs[4..], &[30, 30, 30, 30], "{:?}", hs);
+    assert_eq!(refs[2].x0, 357, "「：」對到「:」");
+    assert_eq!(refs[3].x0, 370, "HGP 對 HGP");
+}
+
+#[test]
+fn latin_word_glued_to_punctuation_still_counts_as_latin() {
+    let glyphs = vec![g("英", 198, 924, 221, 946), g(":Constantia", 331, 918, 540, 945)];
+    let refs = assign(&units("英文：Constantia"), &glyphs).unwrap();
+    assert_eq!(refs[3].x0, 331);
+}
+
+#[test]
+fn tall_brackets_alone_do_not_make_a_line_mixed() {
+    // B0DGLNL2H1 圖 12「ブラック×シルバー」的實際 OCR：字一樣大，只有「」比較高
+    let glyphs = vec![
+        g("「", 478, 354, 494, 403),
+        g("プ", 499, 357, 541, 399),
+        g("ラ", 549, 358, 581, 399),
+        g("ク", 631, 357, 668, 396),
+        g("><", 683, 359, 713, 388),
+        g("シ", 724, 359, 766, 392),
+        g("ル", 767, 359, 816, 391),
+        g("」", 911, 344, 927, 392),
+    ];
+    assert!(!is_mixed(&glyphs));
+}

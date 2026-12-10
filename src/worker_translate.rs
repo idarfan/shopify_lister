@@ -1,0 +1,120 @@
+//! 背景翻譯（translation-spec P4／P5）：在 tokio 背景 task 執行，UI 與其他指令不等待；全域一次只有一個 Claude 呼叫。
+//! P5 r1 後使用者裁示：抓取完成只自動「存圖（D2）→ 文字翻譯（P4）」；圖片文字翻譯（P5）由「翻譯圖片」按鈕觸發。
+
+use crate::db::{get_cached_scrape, DB_PATH};
+use crate::image_store::{store_product_images, IMAGE_STORE_DIR};
+use crate::models::{ProductIds, ScrapedProduct};
+use crate::translate::cli::CliConfig;
+use crate::translate::image_text::{translate_images, ImageJob};
+use crate::translate::text::{translate_text, TextJob};
+use crate::ui::WorkerMsg;
+use std::future::Future;
+use std::path::Path;
+use std::sync::mpsc::Sender;
+
+/// 裁示 44：升版後第一次啟動，在另一個執行緒把含日文直書的舊換字圖重畫一次（不呼叫 Claude、不跑 OCR）
+pub fn spawn_vertical_redraw(msg_tx: Sender<WorkerMsg>) {
+    std::thread::spawn(move || {
+        let progress = |i: usize, n: usize| {
+            let _ = msg_tx.send(WorkerMsg::Status(format!("⏳ 重畫含日文直書的換字圖 {}/{}…", i, n)));
+        };
+        let result = crate::db::open_db(Path::new(DB_PATH))
+            .and_then(|conn| crate::translate::vertical_redraw::run_once(&conn, progress));
+        let text = match result {
+            Ok(None) => return,
+            Ok(Some(outcome)) => crate::translate::vertical_redraw::summary(&outcome),
+            Err(e) => format!("⚠️ 直書換字圖重畫失敗（下次啟動再試）：{:#}", e),
+        };
+        let _ = msg_tx.send(WorkerMsg::Status(text));
+    });
+}
+
+/// 存圖失敗的提示接在文字翻譯狀態後面；有提示時開頭改成 ⚠️（已是 ❌ 的不變），狀態列顏色才正確
+fn with_store_warnings(text: String, warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        return text;
+    }
+    let note = format!("　⚠️ 存圖：{}", warnings.join("；"));
+    if text.starts_with('❌') || text.contains('⚠') {
+        format!("{}{}", text, note)
+    } else {
+        let body = text.trim_start_matches(['✅', '♻', '\u{fe0f}', ' ']);
+        format!("⚠️ {}{}", body, note)
+    }
+}
+
+fn send_status(msg_tx: &Sender<WorkerMsg>) -> impl Fn(String) + Copy + '_ {
+    move |s| {
+        let _ = msg_tx.send(WorkerMsg::Status(s));
+    }
+}
+
+/// 存圖（D2）＋文字翻譯（P4）
+async fn store_and_translate_text(job: TextJob, image_urls: Vec<String>, msg_tx: &Sender<WorkerMsg>) -> Result<String, String> {
+    let db = Path::new(DB_PATH);
+    let status = send_status(msg_tx);
+    status("⏳ 正在把商品圖片存到本機 image_store/ ...".to_owned());
+    let store_warnings = store_product_images(db, Path::new(IMAGE_STORE_DIR), &job.source_url, &image_urls).await?;
+    let text = translate_text(db, &CliConfig::wsl_default(), &job, status).await?.status_line();
+    Ok(with_store_warnings(text, &store_warnings))
+}
+
+fn spawn(msg_tx: Sender<WorkerMsg>, work: impl Future<Output = Result<String, String>> + Send + 'static) {
+    tokio::spawn(async move {
+        let res = work.await;
+        let _ = msg_tx.send(WorkerMsg::Translated(res));
+    });
+}
+
+/// 抓取完成後：存圖＋翻文字；`ids` 為 None 表示快取命中（沒有重新抓頁面），不比對識別值
+pub fn after_scrape(source_url: &str, product: &ScrapedProduct, ids: Option<ProductIds>, msg_tx: &Sender<WorkerMsg>) {
+    let job = TextJob {
+        source_url: source_url.to_owned(),
+        description_text: product.description_text.clone(),
+        ids,
+        force: false,
+    };
+    let (urls, tx) = (product.image_urls.clone(), msg_tx.clone());
+    spawn(msg_tx.clone(), async move { store_and_translate_text(job, urls, &tx).await });
+}
+
+/// 重翻文字：忽略快取；原文取本機抓取快取，不是編輯器裡可能已被修改的文字
+pub fn retranslate(source_url: String, msg_tx: &Sender<WorkerMsg>) {
+    match get_cached_scrape(&source_url) {
+        Ok(Some((product, _))) => {
+            let job = TextJob { source_url, description_text: product.description_text, ids: None, force: true };
+            let tx = msg_tx.clone();
+            spawn(msg_tx.clone(), async move { store_and_translate_text(job, product.image_urls, &tx).await });
+        }
+        Ok(None) => {
+            let _ = msg_tx.send(WorkerMsg::Translated(Err("❌ 找不到這個網址的抓取資料，請先抓取商品再重翻".to_owned())));
+        }
+        Err(e) => {
+            let _ = msg_tx.send(WorkerMsg::Translated(Err(format!("❌ 讀取抓取快取失敗：{:#}", e))));
+        }
+    }
+}
+
+/// 「翻譯圖片」按鈕（P5）：翻編輯器目前的圖片清單（使用者移除的圖不翻）；已翻過的圖沿用。
+/// `force`：使用者確認後整批重翻（P6）
+pub fn translate_product_images(source_url: String, image_urls: Vec<String>, force: bool, msg_tx: &Sender<WorkerMsg>) {
+    let tx = msg_tx.clone();
+    spawn(msg_tx.clone(), async move {
+        let job = ImageJob { source_url, image_urls, force };
+        let outcome = translate_images(Path::new(DB_PATH), &CliConfig::wsl_default(), &job, send_status(&tx)).await?;
+        Ok(outcome.status_line())
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_store_warnings;
+
+    #[test]
+    fn store_warnings_turn_status_into_warning() {
+        assert_eq!(with_store_warnings("✅ 已翻好".into(), &[]), "✅ 已翻好");
+        assert_eq!(with_store_warnings("✅ 已翻好".into(), &["圖 2 下載失敗".into()]), "⚠️ 已翻好　⚠️ 存圖：圖 2 下載失敗");
+        assert!(with_store_warnings("❌ 翻譯失敗".into(), &["x".into()]).starts_with('❌'));
+        assert!(with_store_warnings("♻️ 沿用".into(), &["x".into()]).starts_with("⚠️ 沿用"));
+    }
+}

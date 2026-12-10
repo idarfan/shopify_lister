@@ -1,0 +1,307 @@
+//! 商品文字翻譯（translation-spec P4）：一件商品一次呼叫，處理商品特色、商品規格、商品說明三段。
+//! 流程：檢查 ASIN → 寫入識別值 → 查快取（原文 hash＋識別值，D3）→ 需要時呼叫 Claude →
+//! P2 驗證 → 一回來就存進 `translations`（D4）。有 error 標 failed，否則 draft。
+
+use super::cli::{call, CliConfig};
+use super::cli_classify::ErrorKind;
+use super::prompt::wrap_source;
+use super::schema::{parse_text_output, TextOutput};
+use super::validate::{normalize, validate_text, Finding, Rule};
+use crate::db::translation_store::{self as store, TranslationRecord};
+use crate::models::{asin_from_url, normalize_amazon_url, ProductIds};
+use anyhow::Context;
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+/// 給 `--json-schema`：三個字串欄位，不可多也不可少
+pub const TEXT_SCHEMA: &str = r#"{"type":"object","properties":{"features":{"type":"string"},"specs":{"type":"string"},"description":{"type":"string"}},"required":["features","specs","description"],"additionalProperties":false}"#;
+
+const INSTRUCTIONS: &str = "把下面三個資料區段裡的日文商品資料，翻成台灣慣用的繁體中文，分別放進 JSON 的 features、specs、description。
+規則：
+1. 用台灣慣用詞（例：影片，不寫視頻）；只用繁體字，不可出現簡體字；「万」一律寫成「萬」。
+2. 保留 Markdown 結構：清單符號「- 」、粗體「**…**」、標題層級、行的數量與順序都照原文。
+3. 數字、型號（英數字串）、英文單位維持原樣，不換算、不省略、不四捨五入；全形英數可改成半形。
+   原文的阿拉伯數字一律保留為阿拉伯數字，不可改寫成國字（例：「１個」寫「1 個」，不寫「一個」）。
+4. 品牌、商品名稱的片假名要譯成中文，或改用該品牌的英文原名；譯文不可留下任何平假名或片假名。
+5. 空白的區段回傳空字串。只輸出譯文，不加任何說明。";
+
+/// 商品說明的三個段落（標題由爬蟲產生，本身已是中文，不送去翻譯）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Features,
+    Specs,
+    Description,
+}
+
+impl Section {
+    pub const ALL: [Section; 3] = [Section::Features, Section::Specs, Section::Description];
+
+    /// `translations.section` 的值，也是 JSON 欄位名
+    pub fn key(self) -> &'static str {
+        match self {
+            Section::Features => "features",
+            Section::Specs => "specs",
+            Section::Description => "description",
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Section::Features => "## 商品特色",
+            Section::Specs => "## 商品規格",
+            Section::Description => "## 商品說明",
+        }
+    }
+
+    fn pick(self, output: &TextOutput) -> &str {
+        match self {
+            Section::Features => &output.features,
+            Section::Specs => &output.specs,
+            Section::Description => &output.description,
+        }
+    }
+}
+
+/// 依爬蟲的三個標題切段（`amazon::parse::build_description`）；空的段落不列出
+pub fn split_sections(description_text: &str) -> Vec<(Section, String)> {
+    let mut parts: Vec<(Section, Vec<&str>)> = Vec::new();
+    for line in description_text.lines() {
+        match Section::ALL.iter().find(|s| line.trim() == s.heading()) {
+            Some(section) => parts.push((*section, Vec::new())),
+            None => {
+                if let Some((_, lines)) = parts.last_mut() {
+                    lines.push(line);
+                }
+            }
+        }
+    }
+    parts
+        .into_iter()
+        .map(|(section, lines)| (section, lines.join("\n").trim().to_owned()))
+        .filter(|(_, body)| !body.is_empty())
+        .collect()
+}
+
+/// 原文 NFKC 正規化後的 sha256（P1 `source_hash`）
+pub fn source_hash(text: &str) -> String {
+    Sha256::digest(normalize(text).as_bytes()).iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// 一件商品的翻譯工作；`ids` 為 None 表示沒有重新抓頁面（快取命中或重翻），不比對識別值
+#[derive(Debug, Clone)]
+pub struct TextJob {
+    pub source_url: String,
+    pub description_text: String,
+    pub ids: Option<ProductIds>,
+    /// 重翻：忽略快取
+    pub force: bool,
+}
+
+/// 結果摘要（狀態列用）
+#[derive(Debug, Default, PartialEq)]
+pub struct TextOutcome {
+    /// 有沒有呼叫 Claude
+    pub called: bool,
+    pub reused: usize,
+    pub drafts: usize,
+    pub failed: usize,
+    /// 和上次翻譯時不同的識別值
+    pub mismatches: Vec<&'static str>,
+    /// 呼叫失敗時的錯誤種類與訊息
+    pub cli_error: Option<(ErrorKind, String)>,
+    /// Claude 執行次數（含重試）與額度換算金額（Pro 方案不另收費）
+    pub attempts: u32,
+    pub cost_usd: f64,
+}
+
+impl TextOutcome {
+    pub fn status_line(&self) -> String {
+        let changed = if self.mismatches.is_empty() {
+            String::new()
+        } else {
+            format!("（{} 與上次不同，已重翻）", self.mismatches.join("、"))
+        };
+        if let Some((kind, message)) = &self.cli_error {
+            return match kind {
+                ErrorKind::Offline => format!("⚠️ 目前無法連線，商品文字待翻譯（已存成 pending）：{}", message),
+                _ => format!("❌ 翻譯失敗{}：{}", changed, message),
+            };
+        }
+        if !self.called {
+            return format!("♻️ 沿用既有翻譯 {} 段（原文與識別值都沒變，未呼叫 Claude）", self.reused);
+        }
+        if self.failed > 0 {
+            return format!(
+                "❌ 翻譯驗證未通過 {} 段、待審 {} 段{}（原因已存檔，可按「重翻」）",
+                self.failed, self.drafts, changed
+            );
+        }
+        format!(
+            "✅ 已翻成繁中並存檔：待審 {} 段、沿用 {} 段{}（Claude 執行 {} 次，額度約 US${:.2}，Pro 方案不另收費）",
+            self.drafts, self.reused, changed, self.attempts, self.cost_usd
+        )
+    }
+}
+
+/// 需要翻的段落
+struct Todo {
+    section: Section,
+    source: String,
+    hash: String,
+    /// 舊翻譯仍有效（只是被要求重翻）：呼叫失敗時保留舊翻譯，不覆蓋
+    keep_on_failure: bool,
+}
+
+struct Plan {
+    product_key: String,
+    todo: Vec<Todo>,
+    reused: usize,
+    mismatches: Vec<&'static str>,
+}
+
+/// 網址 ASIN 與頁面 ASIN 都有、又不同時報錯，不翻譯（D3）
+fn check_asin(source_url: &str, ids: Option<&ProductIds>) -> Result<Option<String>, String> {
+    let url_asin = asin_from_url(source_url);
+    match (url_asin.as_deref(), ids.and_then(|i| i.asin.as_deref())) {
+        (Some(u), Some(p)) if u != p => Err(format!("❌ 網址 ASIN {} 與頁面 ASIN {} 不同，不翻譯；請確認網址", u, p)),
+        _ => Ok(url_asin),
+    }
+}
+
+fn plan(conn: &Connection, job: &TextJob) -> anyhow::Result<Plan> {
+    let product_key = normalize_amazon_url(&job.source_url);
+    let url_asin = asin_from_url(&job.source_url);
+    let mismatches = match (&job.ids, store::load_ids(conn, &product_key)?) {
+        (Some(current), Some(stored)) => store::id_mismatches(&stored, current),
+        _ => Vec::new(),
+    };
+    let ids = job.ids.clone().unwrap_or(ProductIds { asin: url_asin, ..ProductIds::default() });
+    store::upsert_product(conn, &product_key, &job.source_url, &ids)?;
+
+    let mut todo = Vec::new();
+    let mut reused = 0;
+    for (section, source) in split_sections(&job.description_text) {
+        let hash = source_hash(&source);
+        let still_valid = store::cached_section(conn, &product_key, section.key())?
+            .is_some_and(|c| c.source_hash == hash && (c.status == "draft" || c.status == "approved"))
+            && mismatches.is_empty();
+        if still_valid && !job.force {
+            reused += 1;
+        } else {
+            todo.push(Todo { section, source, hash, keep_on_failure: still_valid });
+        }
+    }
+    Ok(Plan { product_key, todo, reused, mismatches })
+}
+
+fn build_prompt(todo: &[Todo]) -> String {
+    let blocks: Vec<String> = Section::ALL
+        .iter()
+        .map(|s| {
+            let text = todo.iter().find(|t| t.section == *s).map_or("", |t| t.source.as_str());
+            wrap_source(s.key(), text)
+        })
+        .collect();
+    format!("{}\n\n{}", INSTRUCTIONS, blocks.join("\n"))
+}
+
+fn report_for(source: &str, translation: &str) -> super::validate::Report {
+    let mut report = validate_text(source, translation);
+    if translation.trim().is_empty() {
+        report.errors.push(Finding::new(Rule::Schema, "原文有內容，譯文卻是空的".to_owned()));
+    }
+    report
+}
+
+/// 翻譯回來：每段經 P2 驗證後存檔；回傳（draft 數, failed 數）
+fn save_output(conn: &Connection, plan: &Plan, output: &TextOutput, model: &str) -> anyhow::Result<(usize, usize)> {
+    let (mut drafts, mut failed) = (0, 0);
+    for t in &plan.todo {
+        let zh = t.section.pick(output);
+        let report = report_for(&t.source, zh);
+        let error = report.errors.iter().map(|f| f.message.as_str()).collect::<Vec<_>>().join("；");
+        let status = if report.has_errors() { "failed" } else { "draft" };
+        if report.has_errors() { failed += 1 } else { drafts += 1 }
+        store::save_translation(conn, &TranslationRecord {
+            product_key: &plan.product_key,
+            section: t.section.key(),
+            source_hash: &t.hash,
+            source_text: &t.source,
+            raw_translation: Some(zh),
+            status,
+            warnings_json: &serde_json::to_string(&report.warnings)?,
+            error: (!error.is_empty()).then_some(error.as_str()),
+            model,
+        })?;
+    }
+    Ok((drafts, failed))
+}
+
+/// 呼叫失敗：離線存 pending（等連線恢復），其他存 failed；舊翻譯仍有效的段落不覆蓋
+fn save_failure(conn: &Connection, plan: &Plan, kind: ErrorKind, message: &str, model: &str) -> anyhow::Result<()> {
+    let status = if kind == ErrorKind::Offline { "pending" } else { "failed" };
+    for t in plan.todo.iter().filter(|t| !t.keep_on_failure) {
+        store::save_translation(conn, &TranslationRecord {
+            product_key: &plan.product_key,
+            section: t.section.key(),
+            source_hash: &t.hash,
+            source_text: &t.source,
+            raw_translation: None,
+            status,
+            warnings_json: "[]",
+            error: Some(message),
+            model,
+        })?;
+    }
+    Ok(())
+}
+
+fn open(db_path: &Path) -> Result<Connection, String> {
+    crate::db::open_db(db_path).map_err(|e| format!("❌ 開啟資料庫失敗：{:#}", e))
+}
+
+/// 翻譯一件商品的文字。DB 連線只在呼叫 Claude 前後開啟，不跨越等待（背景 task 需要 Send）。
+pub async fn translate_text(
+    db_path: &Path,
+    config: &CliConfig,
+    job: &TextJob,
+    on_status: impl Fn(String),
+) -> Result<TextOutcome, String> {
+    check_asin(&job.source_url, job.ids.as_ref())?;
+    let plan = {
+        let conn = open(db_path)?;
+        plan(&conn, job).map_err(|e| format!("❌ 讀寫翻譯快取失敗：{:#}", e))?
+    };
+    let mut outcome = TextOutcome { reused: plan.reused, mismatches: plan.mismatches.clone(), ..Default::default() };
+    if plan.todo.is_empty() {
+        return Ok(outcome);
+    }
+    on_status(format!("⏳ 正在請 Claude 翻譯商品文字（{} 段）...", plan.todo.len()));
+    outcome.called = true;
+    let result = call(config, &build_prompt(&plan.todo), Some(TEXT_SCHEMA), parse_text_output).await;
+    let conn = open(db_path)?;
+    let saved = match result {
+        Ok(ok) => {
+            outcome.attempts = ok.attempts;
+            outcome.cost_usd = ok.cost_usd;
+            save_output(&conn, &plan, &ok.value, &config.model).map(|(d, f)| {
+                outcome.drafts = d;
+                outcome.failed = f;
+            })
+        }
+        Err(fail) => {
+            outcome.attempts = fail.attempts;
+            let message = format!("{}（{}）", fail.kind.hint(), fail.message);
+            let saved = save_failure(&conn, &plan, fail.kind, &message, &config.model);
+            outcome.cli_error = Some((fail.kind, message));
+            saved
+        }
+    };
+    saved.context("翻譯結果存檔失敗").map_err(|e| format!("❌ {:#}", e))?;
+    Ok(outcome)
+}
+
+#[cfg(test)]
+#[path = "text_tests.rs"]
+mod tests;

@@ -1,0 +1,212 @@
+//! P4 文字翻譯測試：假的 claude 腳本（P3 沙盒）＋暫存 SQLite 檔；呼叫次數由腳本的 calls.log 計數。
+
+use super::*;
+use crate::translate::cli::tests::{echo, Sandbox, AUTH, OFFLINE};
+
+const URL: &str = "https://www.amazon.co.jp/dp/B0TEST0001?th=1";
+const KEY: &str = "https://www.amazon.co.jp/dp/B0TEST0001";
+
+/// 規格 P4 驗證的 3 段固定原文：全形數字、万、品牌片假名（ブリタ）、對照表詞（ポット型浄水器）
+const SOURCE: &str = "## 商品特色
+- ブリタのポット型浄水器、容量２．４Ｌ
+- カートリッジ１個で約１万円お得
+
+## 商品規格
+- **ブランド**：ブリタ
+- **型番**：KBALCZ1
+- **メーカー型番**：ALUNA-XL
+
+## 商品說明
+ポット型浄水器で毎日おいしい水を。最大２０００Ｌろ過可能。";
+
+const ZH_FEATURES: &str = "- BRITA 濾水壺，容量 2.4L\n- 1 個濾芯約可省下 1萬日圓";
+const ZH_SPECS: &str = "- **品牌**：BRITA\n- **型號**：KBALCZ1\n- **製造商型號**：ALUNA-XL";
+const ZH_DESCRIPTION: &str = "用濾水壺每天喝到好喝的水。最多可過濾 2000L。";
+
+fn envelope(features: &str, specs: &str, description: &str) -> String {
+    serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "api_error_status": null,
+        "result": "", "total_cost_usd": 0.05,
+        "structured_output": { "features": features, "specs": specs, "description": description }
+    })
+    .to_string()
+}
+
+fn good_body() -> String {
+    echo(&envelope(ZH_FEATURES, ZH_SPECS, ZH_DESCRIPTION))
+}
+
+fn ids(maker: Option<&str>, item: Option<&str>) -> Option<ProductIds> {
+    Some(ProductIds { asin: Some("B0TEST0001".into()), item_model: item.map(Into::into), maker_model: maker.map(Into::into) })
+}
+
+fn job(ids: Option<ProductIds>, force: bool) -> TextJob {
+    TextJob { source_url: URL.into(), description_text: SOURCE.into(), ids, force }
+}
+
+async fn run(sb: &Sandbox, cfg: &CliConfig, job: &TextJob) -> Result<TextOutcome, String> {
+    translate_text(&sb.root.join("t.db"), cfg, job, |_| {}).await
+}
+
+fn rows(sb: &Sandbox) -> Vec<store::StoredTranslation> {
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    store::load_translations(&conn, KEY).unwrap()
+}
+
+#[test]
+fn splits_three_sections_and_hashes_after_nfkc() {
+    let parts = split_sections(SOURCE);
+    let keys: Vec<&str> = parts.iter().map(|(s, _)| s.key()).collect();
+    assert_eq!(keys, ["features", "specs", "description"]);
+    assert!(parts[0].1.starts_with("- ブリタ") && parts[2].1.ends_with("ろ過可能。"));
+    assert_eq!(split_sections("## 商品規格\n- **型番**：X").len(), 1, "缺的段落不列出");
+    assert_eq!(source_hash("容量２．４Ｌ"), source_hash("容量2.4L"), "hash 在 NFKC 之後計算");
+    assert_eq!(source_hash("a").len(), 64);
+}
+
+#[test]
+fn prompt_sends_only_sections_to_translate() {
+    let todo = vec![Todo { section: Section::Specs, source: "型番：X1".into(), hash: String::new(), keep_on_failure: false }];
+    let prompt = build_prompt(&todo);
+    assert!(prompt.contains("「万」一律寫成「萬」"));
+    assert!(prompt.contains("<<<SOURCE_DATA name=\"specs\">>>\n型番：X1\n"));
+    assert!(prompt.contains("<<<SOURCE_DATA name=\"features\">>>\n\n<<<END_SOURCE_DATA>>>"), "不用翻的段落送空白");
+}
+
+#[test]
+fn fixed_translations_pass_validation() {
+    // 測試用的「Claude 回傳」本身必須通過 P2 驗證，否則下面的 draft 斷言沒有意義
+    for ((_, src), zh) in split_sections(SOURCE).iter().zip([ZH_FEATURES, ZH_SPECS, ZH_DESCRIPTION]) {
+        let report = report_for(src, zh);
+        assert!(!report.has_errors(), "{:?}", report);
+    }
+}
+
+#[tokio::test]
+async fn translates_all_draft_then_second_run_makes_no_call() {
+    let sb = Sandbox::new("p4_cache");
+    let cfg = sb.config(&good_body(), 5_000);
+    let first = run(&sb, &cfg, &job(ids(Some("ALUNA-XL"), Some("KBALCZ1")), false)).await.unwrap();
+    assert!(first.called);
+    assert_eq!((first.drafts, first.failed, first.reused), (3, 0, 0));
+    let stored = rows(&sb);
+    assert_eq!(stored.len(), 3);
+    assert!(stored.iter().all(|r| r.status == "draft" && r.error.is_none()), "{:?}", stored);
+    assert_eq!(stored.iter().find(|r| r.section == "features").unwrap().raw_translation.as_deref(), Some(ZH_FEATURES));
+    assert_eq!(sb.calls(), 1);
+
+    let second = run(&sb, &cfg, &job(ids(Some("ALUNA-XL"), Some("KBALCZ1")), false)).await.unwrap();
+    assert!(!second.called);
+    assert_eq!(second.reused, 3);
+    assert_eq!(sb.calls(), 1, "第二次不可呼叫 Claude");
+    let cached_hit = run(&sb, &cfg, &job(None, false)).await.unwrap();
+    assert!(!cached_hit.called, "快取命中（沒有識別值）也沿用");
+    assert_eq!(sb.calls(), 1);
+    sb.assert_tmp_clean();
+}
+
+#[tokio::test]
+async fn changed_maker_model_retranslates_but_one_sided_value_reuses() {
+    let sb = Sandbox::new("p4_ids");
+    let cfg = sb.config(&good_body(), 5_000);
+    run(&sb, &cfg, &job(ids(Some("ALUNA-XL"), None), false)).await.unwrap();
+    assert_eq!(sb.calls(), 1);
+
+    // 只有一邊有品番・型番、這次沒抓到メーカー型番：缺的不比對，沿用
+    let one_sided = run(&sb, &cfg, &job(ids(None, Some("KBALCZ1")), false)).await.unwrap();
+    assert!(!one_sided.called);
+    assert_eq!(sb.calls(), 1);
+
+    let changed = run(&sb, &cfg, &job(ids(Some("ALUNA-XXL"), Some("KBALCZ1")), false)).await.unwrap();
+    assert!(changed.called);
+    assert_eq!(changed.mismatches, ["メーカー型番"]);
+    assert!(changed.status_line().contains("メーカー型番 與上次不同"));
+    assert_eq!(sb.calls(), 2);
+}
+
+#[tokio::test]
+async fn url_asin_differs_from_page_asin_is_an_error_without_call() {
+    let sb = Sandbox::new("p4_asin");
+    let cfg = sb.config(&good_body(), 5_000);
+    let other = Some(ProductIds { asin: Some("B0OTHER999".into()), ..ProductIds::default() });
+    let err = run(&sb, &cfg, &job(other, false)).await.unwrap_err();
+    assert!(err.contains("B0TEST0001") && err.contains("B0OTHER999"), "{}", err);
+    assert_eq!(sb.calls(), 0);
+    assert!(rows(&sb).is_empty());
+}
+
+#[tokio::test]
+async fn validation_error_is_saved_as_failed_with_reason() {
+    let sb = Sandbox::new("p4_failed");
+    let cfg = sb.config(&echo(&envelope("- ブリタ 濾水壺，容量 2.4L\n- 1 個濾芯約可省下 1萬日圓", ZH_SPECS, "")), 5_000);
+    let out = run(&sb, &cfg, &job(ids(None, None), false)).await.unwrap();
+    assert_eq!((out.drafts, out.failed), (1, 2));
+    assert!(out.status_line().starts_with('❌'));
+    let stored = rows(&sb);
+    let features = stored.iter().find(|r| r.section == "features").unwrap();
+    assert_eq!(features.status, "failed");
+    assert!(features.error.as_deref().unwrap().contains("假名"), "{:?}", features.error);
+    assert_eq!(features.raw_translation.as_deref().map(|t| t.starts_with("- ブリタ")), Some(true), "未通過的譯文也要存（D4）");
+    let description = stored.iter().find(|r| r.section == "description").unwrap();
+    assert!(description.error.as_deref().unwrap().contains("空的"));
+
+    // failed 不算快取：再翻一次會呼叫
+    run(&sb, &cfg, &job(ids(None, None), false)).await.unwrap();
+    assert_eq!(sb.calls(), 2);
+}
+
+#[tokio::test]
+async fn cli_failures_are_saved_as_failed_or_pending() {
+    let sb = Sandbox::new("p4_cli_fail");
+    let auth = run(&sb, &sb.config(&echo(AUTH), 5_000), &job(None, false)).await.unwrap();
+    assert_eq!(auth.cli_error.as_ref().map(|(k, _)| *k), Some(ErrorKind::Auth));
+    assert!(rows(&sb).iter().all(|r| r.status == "failed" && r.error.as_deref().unwrap().contains("/login")));
+
+    let offline = run(&sb, &sb.config(&echo(OFFLINE), 5_000), &job(None, false)).await.unwrap();
+    assert!(offline.status_line().starts_with("⚠️"));
+    assert!(rows(&sb).iter().all(|r| r.status == "pending"), "離線存 pending，等連線恢復再翻");
+    assert_eq!(sb.calls(), 2);
+    sb.assert_tmp_clean();
+}
+
+#[tokio::test]
+async fn force_retranslates_and_keeps_old_draft_when_call_fails() {
+    let sb = Sandbox::new("p4_force");
+    let cfg = sb.config(&good_body(), 5_000);
+    run(&sb, &cfg, &job(None, false)).await.unwrap();
+    let forced = run(&sb, &cfg, &job(None, true)).await.unwrap();
+    assert!(forced.called && forced.drafts == 3);
+    assert_eq!(sb.calls(), 2, "重翻忽略快取");
+
+    let failing = run(&sb, &sb.config(&echo(AUTH), 5_000), &job(None, true)).await.unwrap();
+    assert!(failing.cli_error.is_some());
+    assert!(rows(&sb).iter().all(|r| r.status == "draft"), "重翻失敗時保留仍有效的舊翻譯");
+}
+
+/// 真實呼叫（會用到 Claude Pro 額度）：3 段固定原文都要是 draft、沒有 error，第二次不呼叫。
+/// 執行：`cargo test p4_real_call -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "真實呼叫 claude（wsl.exe），會用到 Pro 額度"]
+async fn p4_real_call_fixed_texts_all_draft() {
+    let db = std::env::temp_dir().join(format!("shopify_lister_p4_real_{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&db);
+    let config = CliConfig::wsl_default();
+    let job = job(ids(Some("ALUNA-XL"), Some("KBALCZ1")), false);
+    let started = std::time::Instant::now();
+    let first = translate_text(&db, &config, &job, |s| println!("status: {}", s)).await.unwrap();
+    println!("first: {:?}  elapsed_ms: {}", first, started.elapsed().as_millis());
+    println!("status_line: {}", first.status_line());
+    let conn = crate::db::open_db(&db).unwrap();
+    for row in store::load_translations(&conn, KEY).unwrap() {
+        println!("[{}] {} error={:?} warnings={:?}\n{}", row.section, row.status, row.error, row.warnings_json, row.raw_translation.unwrap_or_default());
+    }
+    let second = translate_text(&db, &config, &job, |s| println!("status: {}", s)).await.unwrap();
+    println!("second: {:?}", second);
+    let left: Vec<_> = std::fs::read_dir(&config.tmp_root).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    println!("translate_tmp 剩餘：{:?}", left);
+    drop(conn);
+    let _ = std::fs::remove_file(&db);
+    assert_eq!((first.drafts, first.failed), (3, 0));
+    assert!(!second.called);
+    assert!(left.is_empty());
+}

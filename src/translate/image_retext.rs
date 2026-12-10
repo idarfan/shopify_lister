@@ -1,0 +1,318 @@
+//! 圖片換字接進翻譯流程（translation-spec P6b，使用者裁示）。
+//! 翻譯時：Windows OCR 找字的位置 → Claude 讀圖時對照 OCR 行號，指出每個區塊在圖上的範圍 →
+//! 去字、修補、把譯文畫回原位置，合成圖上架時取代原圖（使用者上傳的優先）。
+//! 審閱時：改了譯文按「重畫」，只重畫文字圖層。OCR 沒抓到的區塊列為「未換字」提醒使用者。
+
+use super::schema::{ImageBlock, LineSpan};
+use crate::db::image_text_store::{self as store, StoredBlock, StoredImage};
+use crate::retext::files::{self, BlockStyle};
+use crate::retext::ocr::{self, OcrLine};
+use crate::retext::typeset::Align;
+use crate::retext::mixed::{self, GlyphBox};
+use crate::retext::{band, slant, table, Face, Piece, Rect};
+use anyhow::Result;
+use rusqlite::Connection;
+use std::path::Path;
+
+/// 圖的寬高（讀不出來回 None）
+pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
+}
+
+/// OCR 沒抓到的字：請 Claude 估大約範圍（座標以原圖為準，切段時說明各段位置）
+fn region_rule(size: Option<(u32, u32)>) -> String {
+    let Some((w, h)) = size else {
+        return "- region 一律回空陣列。".to_owned();
+    };
+    let long = w.max(h);
+    let parts = super::image_split::segments(long, super::image_split::MAX_SIDE, super::image_split::OVERLAP);
+    let axis = if h >= w { "y" } else { "x" };
+    let seg = if parts.len() > 1 {
+        let list: Vec<String> = parts.iter().enumerate().map(|(i, (s, l))| format!("第 {} 段＝原圖 {} {}～{}", i + 1, axis, s, s + l)).collect();
+        format!("（圖片檔是切段的：{}；座標要換回原圖）", list.join("、"))
+    } else {
+        String::new()
+    };
+    format!(
+        "- region：lines 為空陣列時（OCR 沒抓到，常見於很大的標題字、圓圈裡的字），用 [x0, y0, x1, y1] 估這段字在原圖上的範圍（原圖 {}×{} 像素{}），
+  框住整段字、上下左右各多留約半個字，不要包進旁邊別的字；可參考 OCR 清單裡附近行的座標。lines 有值時 region 回空陣列。",
+        w, h, seg
+    )
+}
+
+/// 附在 prompt 後面的換字規則與 OCR 清單
+pub fn prompt_section(lines: &[OcrLine], size: Option<(u32, u32)>) -> String {
+    if lines.is_empty() {
+        return format!(
+            "\n\n圖片換字：這張圖沒有 OCR 位置資料，每個區塊的 lines 一律回空陣列，align、face、bold 依原字填。\n{}",
+            region_rule(size)
+        );
+    }
+    format!(
+        "\n\n圖片換字（程式會把譯文畫回圖上原位置）：
+下面是 Windows OCR 找到的文字行。OCR 文字常有錯，只用來對位置；ja 以你看到的圖為準。
+每個區塊用 lines 依閱讀順序列出它在圖上的位置：{{line: 行號, from: 第幾個字開始, to: 到第幾個字（含）}}，字的編號見各行「字：」後面的「編號:字@x範圍」。
+程式會擦掉這些範圍內的原字，在同位置畫上 zh。
+- 表格（例：營養成分表）：整個表一個區塊，只含表格本身（表頭到最後一列）；表格上方的商品名（例：「かぼちゃのスープ」）、
+  表格下方的註記（例：「●数値は分析による推定値です。」）不屬於表格，各自另成一般區塊（lines 指 OCR 範圍）。
+  表格區塊的ja／zh 照舊是整表文字，lines 給空陣列，region 給整個表（含表頭）的範圍；
+  另外用 cells 由上到下列出表頭每一行與每一列的名稱欄 {{ja, zh}}（例：{{ja:「栄養成分表示」, zh:「營養成分標示」}}、{{ja:「エネルギー」, zh:「熱量」}}），
+  數字與單位（67kcal、2.3g）不要列，程式保留原圖的數字、只重畫名稱欄。其他區塊 cells 回空陣列。
+- 同一行裡顏色不同的字（例：黑字接橘字）拆成不同區塊，各自指定範圍，各自翻譯；各段譯文依序接起來要是通順的一句（例：「母の日」「ギフト」「ラッピング」→「母親節」「禮品」「包裝」）。
+- 同一個徽章、圓框、標籤裡分成幾行的字要連起來讀，各行譯文接起來是通順的一句（例：「オリジナルカード」「＆」「シール付き」→「原創卡片」「＆」「附貼紙」）。
+- 規格行「名稱:數值」（例：「毛丈:35mm」）整行一個區塊、範圍包含數值，zh 寫「譯名:數值」（例：「毛長:35mm」），不可只翻名稱。
+- 不在任何區塊範圍內的符號（例：行與行之間單獨的「&」「＋」）會原樣留在圖上，zh 不要重複寫。
+- 範圍只含要翻譯的字；勾選框、＼／等裝飾不要包進去。範圍內的 ●▼ 等符號會被擦掉，要保留就寫進 zh。
+- zh 的長度盡量接近原文：每行「約N字」是那一行放得下的全形字數，半形英數算半字。太長會被縮小，縮到六成仍放不下就不畫。
+  字數超過原文就精簡用字（例：「各種4袋入り」譯「各種4袋入」，不要譯成「各種各 4 袋入」）；數字與單位照原文，前後不加空白。
+- 一個區塊跨多行時，zh 會依序填進列出的各行。
+- align：置中的標題用 center；靠左的段落用 left；同一行被拆成多段時用 justify，讓字貼齊原範圍。
+- face：原字是明朝體（有襯線）用 serif，其他用 sans；bold：原字是粗體填 true。
+- OCR 沒抓到的說明文字照樣輸出區塊，lines 給空陣列。
+{}
+
+OCR 文字行：
+{}",
+        region_rule(size),
+        ocr::prompt_listing(lines)
+    )
+}
+
+/// 把 Claude 指的 OCR 範圍換成圖上的框；沒有範圍回 Ok(None)；行號或字的編號對不上回 Err
+pub fn resolve(block: &ImageBlock, lines: &[OcrLine]) -> Result<Option<BlockStyle>, String> {
+    if !block.cells.is_empty() {
+        return Ok(table_style(block, lines));
+    }
+    if block.lines.is_empty() {
+        return Ok(region_rect(&block.region).map(|r| style(block, vec![r], true)));
+    }
+    let found = block
+        .lines
+        .iter()
+        .map(|s: &LineSpan| {
+            let line = lines.iter().find(|l| l.id == s.line).ok_or_else(|| format!("OCR 沒有第 {} 行", s.line))?;
+            if s.from > s.to {
+                return Err(format!("第 {} 行的範圍 {}～{} 顛倒", s.line, s.from, s.to));
+            }
+            line.span_rect(s.from, s.to).ok_or_else(|| format!("第 {} 行沒有第 {}～{} 個字", s.line, s.from, s.to))?;
+            Ok(line)
+        })
+        .collect::<Result<Vec<&OcrLine>, String>>()?;
+    let spans = widen_to_ja(&block.lines, &found, &block.ja);
+    let boxes = spans
+        .iter()
+        .zip(&found)
+        .map(|(s, line)| line.span_rect(s.from, s.to).unwrap_or(Rect { x0: 0, y0: 0, x1: 0, y1: 0 }))
+        .collect::<Vec<Rect>>();
+    // OCR 漏認行頭／行尾的字：框延伸過去，不然漏掉的字不會擦
+    let boxes = super::image_missed::cover(boxes, &spans, &found, &block.ja);
+    let keep = bullets_before(&spans, &found);
+    // 裁示 51：斜字改用每個字的框（逐字擦、沿角度畫），不用整行外框
+    if let Some((deg, letters)) = slanted(&spans, &found) {
+        return Ok(Some(BlockStyle { keep, slant: Some(deg), vertical: Some(false), ..style(block, letters, false) }));
+    }
+    let glyphs = glyph_boxes(&spans, &found);
+    let vertical = Some(band::tall_boxes(&boxes));
+    Ok(Some(BlockStyle { keep, glyphs, vertical, ..style(block, boxes, false) }))
+}
+
+fn compact(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Claude 指的字範圍常少算頭或尾一個字（例：「温めても常温でも」只指到「で」，最後的「も」沒擦掉）。
+/// 範圍拼起來的 OCR 文字加上前一個／後一個字後仍是原文的一部分，就把範圍延伸過去（第一段往前、最後一段往後，各最多 2 個字）
+fn widen_to_ja(spans: &[LineSpan], lines: &[&OcrLine], ja: &str) -> Vec<LineSpan> {
+    let ja = compact(ja);
+    let text = |spans: &[LineSpan]| -> String {
+        spans.iter().zip(lines).map(|(s, l)| l.words[s.from..=s.to].iter().map(|w| w.t.as_str()).collect::<String>()).collect()
+    };
+    let mut out = spans.to_vec();
+    for _ in 0..2 {
+        let last = out.len() - 1;
+        if out[last].to + 1 < lines[last].words.len() {
+            let mut next = out.clone();
+            next[last].to += 1;
+            if ja.contains(&compact(&text(&next))) {
+                out = next;
+            }
+        }
+        if out[0].from > 0 {
+            let mut prev = out.clone();
+            prev[0].from -= 1;
+            if ja.contains(&compact(&text(&prev))) {
+                out = prev;
+            }
+        }
+    }
+    out
+}
+
+fn style(block: &ImageBlock, boxes: Vec<Rect>, region: bool) -> BlockStyle {
+    BlockStyle {
+        boxes,
+        align: block.align.unwrap_or(Align::Left),
+        face: block.face.unwrap_or(Face::Sans),
+        bold: block.bold.unwrap_or(false),
+        color: None,
+        rendered: None,
+        overflow: false,
+        region,
+        pieces: Vec::new(),
+        box_colors: Vec::new(),
+        keep: Vec::new(),
+        glyphs: Vec::new(),
+        unchanged: false,
+        vertical: None,
+        heading: false,
+        slant: None,
+        run: None,
+    }
+}
+
+/// 只有一行、字中心連線是斜的：角度與每個字的框
+fn slanted(spans: &[LineSpan], lines: &[&OcrLine]) -> Option<(f32, Vec<Rect>)> {
+    let ([s], [line]) = (spans, lines) else {
+        return None;
+    };
+    let letters: Vec<Rect> = (s.from..=s.to).filter_map(|i| line.span_rect(i, i)).collect();
+    slant::detect(&letters).map(|deg| (deg, letters))
+}
+
+/// 只有一行時，原圖每個字的字框；字高差不夠大（不是大小字混排）回空
+fn glyph_boxes(spans: &[LineSpan], lines: &[&OcrLine]) -> Vec<GlyphBox> {
+    let ([s], [line]) = (spans, lines) else {
+        return Vec::new();
+    };
+    let boxes: Vec<GlyphBox> = (s.from..=s.to)
+        .filter_map(|i| Some(GlyphBox { t: line.words.get(i)?.t.clone(), rect: line.span_rect(i, i)? }))
+        .collect();
+    if mixed::is_mixed(&boxes) {
+        boxes
+    } else {
+        Vec::new()
+    }
+}
+
+/// 項目符號（OCR 常把「●」讀成「・」）
+const BULLETS: &str = "・●•◆◇■□※▼▲★☆○◎";
+
+/// 每段範圍前一個字是項目符號的，記下它的位置（擦字時避開）
+fn bullets_before(spans: &[LineSpan], lines: &[&OcrLine]) -> Vec<Rect> {
+    spans
+        .iter()
+        .zip(lines)
+        .filter_map(|(s, l)| {
+            let w = l.words.get(s.from.checked_sub(1)?)?;
+            let bullet = w.t.chars().count() == 1 && w.t.chars().all(|c| BULLETS.contains(c));
+            bullet.then(|| l.span_rect(s.from - 1, s.from - 1)).flatten()
+        })
+        .collect()
+}
+
+/// 表格：依 OCR 數字欄定出每一格，名稱欄整格重畫（使用者裁示 2026-12-07）；表格找不到或格數對不上回 None（列為未換字）
+fn table_style(block: &ImageBlock, lines: &[OcrLine]) -> Option<BlockStyle> {
+    let region = region_rect(&block.region)?;
+    let cells = table::locate(lines, &region, block.cells.len())?;
+    let pieces = block.cells.iter().zip(&cells).map(|(c, cell)| Piece { text: c.zh.clone(), center: cell.header }).collect();
+    let boxes = cells.iter().map(|c| c.rect).collect();
+    // 表格字小，細體筆畫偏淡；原表是中等字重，一律用粗體才接近
+    Some(BlockStyle { pieces, bold: true, ..style(block, boxes, false) })
+}
+
+/// Claude 估的範圍；不是 4 個數、顛倒或太小（< 8 像素）回 None
+fn region_rect(r: &[i32]) -> Option<Rect> {
+    let [x0, y0, x1, y1] = <[i32; 4]>::try_from(r).ok()?;
+    let rect = Rect { x0: x0.max(0), y0: y0.max(0), x1, y1 };
+    (rect.width() >= 8 && rect.height() >= 8).then_some(rect)
+}
+
+/// 在 OCR 執行緒外跑（PowerShell 約 1～3 秒）；失敗回 warning，這張圖照常翻譯、只是不換字
+pub async fn run_ocr(image: &StoredImage) -> (Vec<OcrLine>, Option<String>) {
+    let path = image.local_path.clone();
+    match tokio::task::spawn_blocking(move || ocr::run(Path::new(&path))).await {
+        Ok(Ok(lines)) => (lines, None),
+        Ok(Err(e)) => (Vec::new(), Some(format!("圖 {}：{:#}，這張不換字", image.idx, e))),
+        Err(e) => (Vec::new(), Some(format!("圖 {}：OCR 中斷（{}），這張不換字", image.idx, e))),
+    }
+}
+
+/// 要換字的區塊；譯文跟原文一樣的標成 unchanged（不擦不畫）
+fn items(blocks: &[StoredBlock]) -> Vec<(i64, String, BlockStyle)> {
+    blocks
+        .iter()
+        .filter(|b| !b.keep_original)
+        .filter_map(|b| b.retext.clone().map(|s| (b.id, b.zh.clone(), BlockStyle { unchanged: compact(&b.ja) == compact(&b.zh), heading: b.role == "標題", ..s })))
+        .collect()
+}
+
+/// 上次沒擦（譯文跟原文一樣，或裁示 51 放不下貼回原圖）、現在要畫：背景圖層上還是原字，要整套重做
+fn needs_rebuild(blocks: &[StoredBlock], list: &[(i64, String, BlockStyle)]) -> bool {
+    list.iter().any(|(id, _, now)| {
+        !now.unchanged && blocks.iter().any(|b| b.id == *id && b.retext.as_ref().is_some_and(|s| s.unchanged || s.overflow))
+    })
+}
+
+fn save_styles(conn: &Connection, ids: &[i64], styles: &[BlockStyle]) -> Result<()> {
+    for (id, style) in ids.iter().zip(styles) {
+        store::set_block_retext(conn, *id, style)?;
+    }
+    Ok(())
+}
+
+/// 一張圖的區塊與其在 DB 的最新紀錄
+fn reload(conn: &Connection, image: &StoredImage) -> Result<(StoredImage, Vec<StoredBlock>)> {
+    let fresh = store::get_image(conn, image.id)?;
+    let blocks = store::load_blocks(conn, std::slice::from_ref(&fresh))?;
+    Ok((fresh, blocks))
+}
+
+/// 換字結果：合成圖路徑；這張沒有要換的區塊回 None
+pub type Retexted = Option<String>;
+
+/// 第一次換字（去字＋修補＋排字，約數秒）：存背景圖層與合成圖，更新區塊樣式；刪掉這張圖舊的換字檔
+pub fn build_image(conn: &Connection, image: &StoredImage, old_files: &[String]) -> Result<Retexted> {
+    let (fresh, blocks) = reload(conn, image)?;
+    let list = items(&blocks);
+    if list.is_empty() {
+        store::set_retext(conn, fresh.id, None, None)?;
+        old_files.iter().for_each(|f| files::remove_old(f));
+        return Ok(None);
+    }
+    let pairs: Vec<(String, BlockStyle)> = list.iter().map(|(_, zh, s)| (zh.clone(), s.clone())).collect();
+    let built = files::build(Path::new(&fresh.local_path), fresh.idx, &pairs)?;
+    store::set_retext(conn, fresh.id, Some(&built.composite), Some(&built.background))?;
+    save_styles(conn, &list.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(), &built.styles)?;
+    old_files.iter().filter(|f| **f != built.composite && **f != built.background).for_each(|f| files::remove_old(f));
+    Ok(Some(built.composite))
+}
+
+/// 改譯文後重畫：沿用背景圖層只重畫文字；背景圖層不見了就整套重做
+pub fn rerender_image(conn: &Connection, image: &StoredImage) -> Result<Retexted> {
+    let (fresh, blocks) = reload(conn, image)?;
+    let old: Vec<String> = [fresh.retext_path.clone(), fresh.retext_bg_path.clone()].into_iter().flatten().collect();
+    let Some(bg) = fresh.retext_bg_path.clone().filter(|p| Path::new(p).exists()) else {
+        return build_image(conn, &fresh, &old);
+    };
+    let list = items(&blocks);
+    if list.is_empty() || needs_rebuild(&blocks, &list) {
+        return build_image(conn, &fresh, &old);
+    }
+    let pairs: Vec<(String, BlockStyle)> = list.iter().map(|(_, zh, s)| (zh.clone(), s.clone())).collect();
+    let (composite, styles) = files::rerender(Path::new(&bg), fresh.idx, &pairs)?;
+    // 裁示 51：這次有段放不下，背景圖層那段已擦掉，要整套重做（放不下的段貼回原圖）
+    if styles.iter().any(|s| s.overflow) {
+        files::remove_old(&composite);
+        return build_image(conn, &fresh, &old);
+    }
+    store::set_retext(conn, fresh.id, Some(&composite), Some(&bg))?;
+    save_styles(conn, &list.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(), &styles)?;
+    if let Some(prev) = fresh.retext_path.filter(|p| *p != composite) {
+        files::remove_old(&prev);
+    }
+    Ok(Some(composite))
+}
+
+#[cfg(test)]
+#[path = "image_retext_tests.rs"]
+mod tests;

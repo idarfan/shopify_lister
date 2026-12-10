@@ -1,0 +1,439 @@
+//! web-fill：經 9222 CDP 開 Shopify 後台「新增商品」頁，把商品資料直接填進網頁。
+//! 規格：SPEC-web-fill.md；頁面結構：docs/shopify-new-product-dom.md。
+//! 只填不存：不點任何按鈕，分頁留給使用者檢查後自己按「儲存」（使用者裁示 1）。
+
+mod admin_api;
+mod cleanup;
+mod file_ids;
+mod images;
+
+use super::store_products_url;
+use crate::amazon::{download_images_cached, CachedImage, IMAGE_CACHE_DIR};
+use cleanup::{CleanupReport, CleanupTiming};
+pub use cleanup::{cleanup_pending_on_startup, pending_cleanup_count};
+// FillProgress 由本檔定義、經 shopify 對外提供
+use std::path::PathBuf;
+use tokio::task::JoinHandle;
+use crate::models::{build_shopify_61_fields, markdown_to_shopify_html, ListedProduct};
+use anyhow::{anyhow, Context, Result};
+use chromiumoxide::browser::Browser;
+use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
+use chromiumoxide::page::Page;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::time::Duration;
+use tokio::time::{sleep, timeout, Instant};
+
+/// 新增商品頁狀態偵測（只讀）；與 S1 實驗腳本共用同一份 JS
+const PROBE_JS: &str = include_str!("js/new_product_probe.js");
+/// 新增商品頁填值（只填不存）；與 S1 實驗腳本共用同一份 JS
+const FILL_JS: &str = include_str!("js/new_product_fill.js");
+
+/// 等待新增商品頁就緒的上限（S0 實測 8～16 秒）
+const PAGE_READY_TIMEOUT: Duration = Duration::from_secs(30);
+const PROBE_INTERVAL: Duration = Duration::from_millis(500);
+const EVAL_TIMEOUT: Duration = Duration::from_secs(5);
+const NEW_TAB_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 被導到登入頁以外的頁面時，持續多久才判定（避免載入途中短暫經過其他網址就誤判）
+const UNEXPECTED_PAGE_GRACE: Duration = Duration::from_secs(3);
+
+pub const MSG_NOT_LOGGED_IN: &str = "請先在 9222 的 Chrome 登入 Shopify 後台";
+pub const MSG_UNEXPECTED_PAGE: &str = "Shopify 新增商品頁被導到其他頁面，未填寫";
+pub const MSG_PAGE_TIMEOUT: &str =
+    "新增商品頁載入逾時（30 秒），請確認網路或 Shopify 後台是否正常";
+
+fn new_product_url() -> Result<String> {
+    Ok(format!("{}/new", store_products_url()?))
+}
+
+/// 單一欄位的填寫結果
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FieldFillResult {
+    pub field: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+/// 新增商品頁填寫結果（逐欄）
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillReport {
+    pub fields: Vec<FieldFillResult>,
+}
+
+impl FillReport {
+    #[cfg(test)]
+    pub fn filled_count(&self) -> usize {
+        self.fields.iter().filter(|f| f.ok).count()
+    }
+
+    pub fn failed(&self) -> Vec<&FieldFillResult> {
+        self.fields.iter().filter(|f| !f.ok).collect()
+    }
+
+    /// 狀態列文字（規格 S3）：「已填好 N 欄，請檢查後按儲存」，有失敗欄位時逐欄列出。
+    /// N 只算網頁上的欄位，不含「圖片清理」（它不是網頁欄位，失敗時才列出）。
+    pub fn status_message(&self) -> String {
+        let filled = self
+            .fields
+            .iter()
+            .filter(|f| f.ok && f.field != CLEANUP_FIELD)
+            .count();
+        let head = format!("已填好 {} 欄，請到 Chrome 分頁檢查後按儲存", filled);
+        let failed = self.failed();
+        if failed.is_empty() {
+            return format!("✅ {}", head);
+        }
+        let list: Vec<String> = failed
+            .iter()
+            .map(|f| format!("{}（{}）", f.field, f.detail))
+            .collect();
+        format!("⚠️ {}；失敗 {} 欄：{}", head, failed.len(), list.join("、"))
+    }
+}
+
+/// 送進 FILL_JS 的值；None 表示該欄不填
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct FillPayload {
+    title: Option<String>,
+    html: Option<String>,
+    price: Option<String>,
+    weight: Option<String>,
+    /// 庫存數量（61 欄 #31，預設 5；2026-12-03 使用者裁示：直接帶進網頁）
+    inventory: Option<String>,
+}
+
+fn failed_field(field: &str, detail: &str) -> FieldFillResult {
+    FieldFillResult {
+        field: field.to_owned(),
+        ok: false,
+        detail: detail.to_owned(),
+    }
+}
+
+/// 公斤數轉成填進網頁的字串：最多 3 位小數，去掉尾端 0（0.350 → "0.35"、2.0 → "2"）
+fn format_weight_kg(weight_kg: f64) -> String {
+    let s = format!("{:.3}", weight_kg);
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+fn positive(v: f64) -> Option<f64> {
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
+/// 61 欄 UI 的欄位編號（`build_shopify_61_fields`），有覆寫值時網頁填寫改用覆寫值（使用者裁示 5）
+const OVERRIDE_TITLE: usize = 2;
+const OVERRIDE_BODY: usize = 3;
+const OVERRIDE_PRICE: usize = 19;
+const OVERRIDE_GRAMS: usize = 35;
+const FIELD_INVENTORY: usize = 31;
+
+/// 61 欄表格目前的值（含覆寫值與預設值，與 UI、CSV 一致）
+fn field_61_value(product: &ListedProduct, idx: usize) -> String {
+    build_shopify_61_fields(
+        &product.title,
+        &product.description_text,
+        product.final_price_twd,
+        product.weight_kg,
+        &product.image_urls,
+        &product.amazon_url,
+        &product.shopify_field_overrides,
+    )
+    .into_iter()
+    .find(|r| r.index == idx)
+    .map(|r| r.value.trim().to_owned())
+    .unwrap_or_default()
+}
+
+/// 庫存：須為 0 以上的整數，否則列為失敗、不填
+fn effective_inventory(product: &ListedProduct) -> Result<String, String> {
+    let v = field_61_value(product, FIELD_INVENTORY);
+    v.parse::<u32>()
+        .map(|n| n.to_string())
+        .map_err(|_| format!("庫存數「{}」不是 0 以上的整數，未填寫", v))
+}
+
+fn override_of(product: &ListedProduct, idx: usize) -> Option<&str> {
+    product.shopify_field_overrides.get(&idx).map(|s| s.trim())
+}
+
+/// 描述：與 CSV 匯出相同規則（含 `<` 視為 HTML，否則當 Markdown 轉換）
+fn effective_html(product: &ListedProduct) -> String {
+    match override_of(product, OVERRIDE_BODY) {
+        Some(ov) if ov.contains('<') => ov.to_owned(),
+        Some(ov) => markdown_to_shopify_html(ov),
+        None => markdown_to_shopify_html(&product.description_text),
+    }
+}
+
+/// 售價：覆寫值去掉千分位逗號後須為正數，照輸入填（不四捨五入）；沒有覆寫則用算好的台幣售價取整數
+fn effective_price(product: &ListedProduct) -> Result<String, String> {
+    match override_of(product, OVERRIDE_PRICE) {
+        Some(ov) => {
+            let cleaned = ov.replace(',', "");
+            cleaned
+                .parse::<f64>()
+                .ok()
+                .and_then(positive)
+                .map(|_| cleaned.clone())
+                .ok_or_else(|| format!("售價覆寫值「{}」不是正數，未填寫", ov))
+        }
+        None => positive(product.final_price_twd)
+            .map(|p| format!("{:.0}", p))
+            .ok_or_else(|| "售價不是正數，未填寫".to_owned()),
+    }
+}
+
+/// 重量（網頁以公斤填）：覆寫值是 #35「重量-克」，與 CSV 匯出相同只取數字，換算成公斤
+fn effective_weight(product: &ListedProduct) -> Result<String, String> {
+    match override_of(product, OVERRIDE_GRAMS) {
+        Some(ov) => {
+            let digits: String = ov.chars().filter(|c| c.is_ascii_digit()).collect();
+            digits
+                .parse::<f64>()
+                .ok()
+                .and_then(positive)
+                .map(|g| format_weight_kg(g / 1000.0))
+                .ok_or_else(|| format!("重量覆寫值「{}」不是正的克數，未填寫", ov))
+        }
+        None => positive(product.weight_kg)
+            .map(format_weight_kg)
+            .ok_or_else(|| "商品重量未知（0 kg），未填寫".to_owned()),
+    }
+}
+
+/// 由商品資料（含 61 欄覆寫值）產生填值內容。不能填的欄位不送進網頁，直接列為失敗（不假裝成功）。
+fn build_fill_payload(product: &ListedProduct) -> (FillPayload, Vec<FieldFillResult>) {
+    let title_src = override_of(product, OVERRIDE_TITLE).unwrap_or(product.title.trim());
+    let title = Some(title_src.to_owned())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "商品標題為空，未填寫".to_owned());
+    let price = effective_price(product);
+    let weight = effective_weight(product);
+    let inventory = effective_inventory(product);
+
+    let precheck_failed = [("標題", &title), ("售價", &price), ("重量", &weight), ("庫存", &inventory)]
+        .into_iter()
+        .filter_map(|(field, r)| r.as_ref().err().map(|why| failed_field(field, why)))
+        .collect();
+
+    let payload = FillPayload {
+        title: title.ok(),
+        html: Some(effective_html(product)),
+        price: price.ok(),
+        weight: weight.ok(),
+        inventory: inventory.ok(),
+    };
+    (payload, precheck_failed)
+}
+
+/// 把 `(arg) => {...};` 形式的 JS 檔包成立即呼叫的運算式；`arg` 以 JSON 傳入
+fn call_js(src: &str, arg: &impl Serialize) -> Result<String> {
+    let func = src.trim_end().trim_end_matches(';');
+    let arg = serde_json::to_string(arg).context("序列化 JS 參數失敗")?;
+    Ok(format!("({})({})", func, arg))
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeState {
+    state: String,
+    href: String,
+}
+
+async fn eval_json<T: DeserializeOwned>(page: &Page, expr: &str) -> Result<T> {
+    let res = timeout(EVAL_TIMEOUT, page.evaluate_expression(expr))
+        .await
+        .context("頁面 JS 執行逾時")?
+        .context("頁面 JS 執行失敗")?;
+    let raw: String = res.into_value().context("頁面 JS 未回傳字串")?;
+    serde_json::from_str(&raw).with_context(|| format!("頁面 JS 回傳格式錯誤：{}", raw))
+}
+
+/// 錯誤訊息與證據只留網址的 origin＋路徑，去掉查詢字串與 fragment（S1 質詢 4：可能含 token 類參數）
+fn redact_url(href: &str) -> &str {
+    href.split(['?', '#']).next().unwrap_or(href)
+}
+
+/// 輪詢直到新增商品頁就緒；未登入、被導到其他頁面或逾時回傳錯誤（不嘗試登入）
+async fn wait_new_product_page_ready(page: &Page, url: &str) -> Result<()> {
+    let probe = call_js(PROBE_JS, &url)?;
+    let started = Instant::now();
+    let mut unexpected_since: Option<Instant> = None;
+    loop {
+        // 導向途中 JS context 可能被銷毀，單次執行失敗視為仍在載入
+        if let Ok(st) = eval_json::<ProbeState>(page, &probe).await {
+            let href = redact_url(&st.href);
+            match st.state.as_str() {
+                "ready" => return Ok(()),
+                "login" => return Err(anyhow!("{}（目前網址：{}）", MSG_NOT_LOGGED_IN, href)),
+                "unexpected" => {
+                    let since = *unexpected_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= UNEXPECTED_PAGE_GRACE {
+                        return Err(anyhow!("{}（目前網址：{}）", MSG_UNEXPECTED_PAGE, href));
+                    }
+                }
+                _ => unexpected_since = None,
+            }
+        }
+        if started.elapsed() >= PAGE_READY_TIMEOUT {
+            return Err(anyhow!(MSG_PAGE_TIMEOUT));
+        }
+        sleep(PROBE_INTERVAL).await;
+    }
+}
+
+/// 填寫進度（顯示在狀態列的 uv 式進度條；2026-12-03 使用者要求）
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillProgress {
+    pub step: String,
+    pub done: usize,
+    /// 0 表示這一步沒有張數（只顯示步驟名稱）
+    pub total: usize,
+}
+
+pub type Progress<'a> = &'a (dyn Fn(FillProgress) + Send + Sync);
+
+fn step(name: &str) -> FillProgress {
+    FillProgress { step: name.to_owned(), done: 0, total: 0 }
+}
+
+/// 「圖片清理」欄名（S2b：未儲存時刪除檔案庫裡這次上傳的圖）
+const CLEANUP_FIELD: &str = "圖片清理";
+
+/// 上傳圖片的清理設定：待清理清單放哪、等多久
+struct CleanupConfig {
+    cache_dir: PathBuf,
+    timing: CleanupTiming,
+    /// 新增商品頁網址（由設定檔的商店代號組成）
+    new_product_url: String,
+}
+
+/// 填寫結果，加上背景清理工作（有上傳圖片且已記錄時才有）
+#[derive(Debug)]
+struct FillOutcome {
+    report: FillReport,
+    cleanup: Option<JoinHandle<Result<CleanupReport>>>,
+}
+
+/// web-fill：先把商品圖片存進 `image_cache/`，再開新分頁到 Shopify「新增商品」頁，
+/// 填標題、描述、售價、重量（S1），上傳圖片（S2），並在背景清理沒被使用的上傳圖片（S2b）。
+/// 未登入時分頁停在登入頁讓使用者自行登入，回傳 MSG_NOT_LOGGED_IN；
+/// 任一欄失敗不影響其餘欄位，逐欄列在 FillReport。
+pub async fn fill_new_product_page(
+    browser: &Browser,
+    product: &ListedProduct,
+    progress: Progress<'_>,
+) -> Result<FillReport> {
+    progress(step("準備圖片（有快取就不重新下載）"));
+    // P6：使用者上傳的翻譯圖取代原圖，順序不變
+    let replacements = crate::image_replace::replacements_for(&product.amazon_url).context("讀取上傳的翻譯圖失敗")?;
+    let images = download_images_cached(&product.image_urls)
+        .await
+        .map(|imgs| crate::image_replace::apply_replacements(imgs, &replacements));
+    progress(step("開啟 Shopify 新增商品頁"));
+    // 正式流程不關分頁：填好留給使用者按儲存；未登入時停在登入頁讓使用者登入
+    let new_url = new_product_url()?;
+    let page = open_tab(browser, CreateTargetParams::new(new_url.clone())).await?;
+    let config = CleanupConfig {
+        cache_dir: PathBuf::from(IMAGE_CACHE_DIR),
+        timing: cleanup::DEFAULT_TIMING,
+        new_product_url: new_url,
+    };
+    let outcome = fill_page(&page, product, &images, &config, progress).await?;
+    // 不等背景清理：放掉 JoinHandle 不會中止它，清理在分頁儲存／離開後自行完成，
+    // 結果寫進 image_cache/upload_cleanup.log，筆數由 pending_cleanup_count 顯示
+    drop(outcome.cleanup);
+    Ok(outcome.report)
+}
+
+async fn open_tab(browser: &Browser, params: CreateTargetParams) -> Result<Page> {
+    timeout(NEW_TAB_TIMEOUT, browser.new_page(params))
+        .await
+        .context("開啟 Shopify 新增商品分頁逾時")?
+        .context("開啟 Shopify 新增商品分頁失敗")
+}
+
+/// 等自開分頁就緒後填寫（實機測試另行開分頁，結束時自行關閉）
+async fn fill_page(
+    page: &Page,
+    product: &ListedProduct,
+    images: &Result<Vec<CachedImage>>,
+    config: &CleanupConfig,
+    progress: Progress<'_>,
+) -> Result<FillOutcome> {
+    wait_new_product_page_ready(page, &config.new_product_url).await?;
+    progress(step("填寫標題、描述、售價、重量、庫存"));
+
+    let (payload, mut fields) = build_fill_payload(product);
+    let filled: Vec<FieldFillResult> = eval_json(page, &call_js(FILL_JS, &payload)?).await?;
+    fields.extend(filled);
+    let upload = match images {
+        Ok(images) => Some(images::upload_images(page, images, progress).await),
+        Err(e) => {
+            fields.push(failed_field(images::FIELD, &format!("圖片快取失敗：{:#}", e)));
+            None
+        }
+    };
+    let Some(upload) = upload else {
+        return Ok(FillOutcome { report: FillReport { fields }, cleanup: None });
+    };
+    fields.push(upload.field.clone());
+    let (cleanup_field, cleanup) = start_cleanup(page, &upload, config).await;
+    fields.extend(cleanup_field);
+    Ok(FillOutcome { report: FillReport { fields }, cleanup })
+}
+
+/// 記下這次上傳的檔案並在背景盯住分頁；回傳「圖片清理」欄（沒有上傳就不列）
+async fn start_cleanup(
+    page: &Page,
+    upload: &images::UploadOutcome,
+    config: &CleanupConfig,
+) -> (Option<FieldFillResult>, Option<JoinHandle<Result<CleanupReport>>>) {
+    if upload.attempted == 0 {
+        return (None, None);
+    }
+    let mut problems: Vec<String> = upload.id_problem.iter().cloned().collect();
+    let mut handle = None;
+    if !upload.file_ids.is_empty() {
+        match cleanup::register(
+            page.clone(),
+            config.cache_dir.clone(),
+            upload.file_ids.clone(),
+            config.new_product_url.clone(),
+            config.timing,
+        )
+        .await
+        {
+            Ok(h) => handle = Some(h),
+            Err(e) => problems.push(format!("無法記錄待清理檔案：{:#}", e)),
+        }
+    }
+    if let Err(e) = admin_api::credentials_from_env() {
+        // S3 已接上啟動補清：檔案留在待清理清單，設好環境變數後下次啟動會補清（S2b r1 質詢 4）
+        let next = if handle.is_some() { "，設好後下次啟動程式時會補清" } else { "" };
+        problems.push(format!("{:#}，這次上傳的圖現在無法自動刪除{}", e, next));
+    }
+    let field = if problems.is_empty() {
+        FieldFillResult {
+            field: CLEANUP_FIELD.to_owned(),
+            ok: true,
+            detail: format!(
+                "已記錄 {} 個上傳檔案；存好或按捨棄後，沒被使用的會自動從檔案庫刪除（直接關分頁的，下次啟動程式時才清）",
+                upload.file_ids.len()
+            ),
+        }
+    } else {
+        failed_field(
+            CLEANUP_FIELD,
+            &format!("{}；未儲存時，檔案庫裡這次上傳的圖可能需要手動刪除", problems.join("；")),
+        )
+    };
+    (Some(field), handle)
+}
+
+#[cfg(test)]
+#[path = "web_fill_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "web_fill_s3_tests.rs"]
+mod s3_tests;

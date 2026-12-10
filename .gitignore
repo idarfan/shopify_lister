@@ -1,0 +1,15 @@
+/target
+/products.db
+/image_cache/
+/shopify_csv_exports/
+# Claude Code 本機檔（hook 紀錄、MCP 設定可能含機密），不進版控；任何層都擋（src/.claude/ 曾被誤加，P8k r1 質詢 1）
+.claude/
+/.mcp.json
+/dist/
+# 翻譯呼叫的暫存資料夾（translation-spec P3，每次呼叫後刪除）
+/translate_tmp/
+# 商品圖片預存（translation-spec D2／P5），路徑記在 products.db
+/image_store/
+/assets/fonts/
+/shopify_config.json
+/translate_config.json

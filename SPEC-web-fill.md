@@ -1,0 +1,70 @@
+# 規格：Shopify 新增商品改為「直接開網頁填寫」（web-fill）
+
+2026-12-02 使用者要求。實作 session：`shopify-lister-45`（2026-12-02 使用者裁示，取代原訂的 `shopify-writer`），審查：`inquisitor`。
+送審檔名：`request-shopify-lister-web-fill-<階段>-r<n>.md`。
+
+## 背景
+
+目前「建立／重新上架」按鈕（`WorkerCmd::CreateShopify`／`RelistShopify` → `shopify::export_shopify_csv_and_open_import`）
+會產生 61 欄 Shopify 官方 CSV，再開商品列表頁讓使用者手動按「匯入」。
+改成：經 9222 CDP（程式已連線的 `Browser`）開啟 Shopify 後台「新增商品」頁，由程式直接把欄位填進網頁。
+
+## 使用者裁示（不可自行變更）
+
+1. **只填不存**：填完就停，不得按「儲存」或任何會寫入商店的按鈕；由使用者檢查後自己按。
+2. **圖片**：先存到應用程式的 `image_cache/` 目錄，再透過網頁的檔案上傳欄位上傳（不用「從網址新增」）。
+   既有的下載函式（`image_cache/` + `{:02}_{hash}.{ext}` 命名）優先沿用。
+3. **欄位**：61 欄全部保留（UI 與 `build_shopify_61_fields` 不刪），但**本規格只自動填核心欄位**：
+   標題、描述（`markdown_to_shopify_html` 的結果）、售價、重量、圖片。
+   其餘欄位由使用者評估是否自行填寫；要自動填哪些，之後由使用者另行裁示、另開階段。
+4. 由 shopify-writer 實作、送 inquisitor 審查。
+5. （2026-12-02，S1 審查質詢 5a）網頁填寫**套用 61 欄 UI 的覆寫值**：標題 #2、描述 #3、售價 #19、重量 #35 有覆寫時用覆寫值，與 CSV 匯出一致。S3 實作。
+6. （2026-12-02，S1 審查質詢 5b）S3 接 UI 時對外提供 `shopify::fill_new_product_page`（目前在私有模組 `shopify::web_fill`）。
+7. （2026-12-02，S2 實驗發現）在新增商品頁上傳圖片時，Shopify 當下就送出 `FileCreateMutation`，把圖寫進商店「內容 → 檔案」庫，不等按儲存。使用者裁示：**填了沒儲存，要刪掉檔案庫裡這次上傳的圖**。刪除方式用 **Admin API**（Dev Dashboard 自訂 App、client credentials grant、`read_files`／`write_files`、`fileDelete`），Client ID／secret 只從環境變數讀。只刪程式這次上傳且最後未被商品使用的檔案（依上傳時回傳的檔案 ID，不靠檔名）。另開階段 S2b 實作與送審。
+8. （2026-12-02，S2 待決事項）同一商品的 Amazon 圖片只有部分下載成功時：**照樣上傳成功的圖**，「圖片」欄標為失敗並列出第幾張下載失敗（S2 現行做法，不改）。
+9. （2026-12-03，S2b r2 質詢 2）清理時機：儲存（`/products/<id>`）與回到商品列表（捨棄）當下清理；**分頁關閉或導到其他頁面時不當下刪除**，留在待清理清單，下次啟動程式時補清。新增商品頁上不依媒體區狀態刪除（r2 必改 1）。Admin API 權限加 `read_products`（r1 質詢 1）。
+10. （2026-12-03，S3）「重新上架」維持匯出 CSV（覆寫同 Handle 商品）；只有「建立」新商品改走網頁填寫，旁邊保留「匯出 CSV（備用）」。
+11. （2026-12-03，S3）提供 Windows 11 安裝程式，併入 S3 送審：NSIS（WSL 端 `installer/build.sh` 交叉編譯＋`makensis`）；只裝給自己（`%LOCALAPPDATA%\ShopifyLister`，不需管理員），捷徑開始位置設為安裝資料夾；第一次安裝從 `%USERPROFILE%\shopify_lister` 複製 `products.db`、`image_cache`（舊資料夾不動）；不附 Chrome 捷徑；解除安裝保留使用者資料。S3 實機驗收用安裝後的 Windows 版。
+12. （2026-12-03，S3 實測回饋）擴充裁示 3 的自動填欄位：
+    - **庫存數量**：61 欄 #31（預設 5，可覆寫）直接填進「新莊 可用數量」；「已追蹤庫存」未開啟時列為失敗。
+    - **廠商**：61 欄 #04 預設改為抓到的品牌（說明「商品規格」的「ブランド」），抓不到留空；CSV 匯出照帶。**不填進網頁**（0.3.4 使用者裁示：顧客看不到的欄位不自動填；實測只設搜尋欄文字存不進去，API 讀回仍是「我的商店」）。
+    - 61 欄 #06「類型」、#07「標籤」預設改為空白。
+    - 介面「全部抓取圖片清單」每張圖右側顯示預覽縮圖，可移除抓錯的圖、一鍵還原；移除只影響這次上傳／匯出的清單。
+    - 版號改版時一併升級（0.3.0）。
+    - （0.3.1 實測修正）廠商欄頁面就緒時常未畫出 → 改在圖片上傳後再填，最多等 15 秒；圖片上傳逾時改看進度（60 秒沒有新完成的圖才算逾時，總上限 10 分鐘），不再以固定 90 秒誤報；按下填寫立刻在狀態列顯示「填寫中」；狀態列字體 22px、可換行。
+    - （0.3.3）圖片上傳完成改以 Shopify `fileCreate` 回應計數判斷（媒體區只畫前 7 張縮圖，數畫面會停在 7）；狀態列仿 uv：綠 done／黃 warning／紅 error／轉圈 running，上傳時顯示 `━━━╺━━ k/N` 進度條，不顯示表情符號。
+    - （0.3.7）啟動補清的狀態列只顯示摘要（分頁 ID 前 8 碼、不列檔案 ID），完整內容在 `upload_cleanup.log`。
+    - （0.3.8，送審前 e2e 發現）Shopify 檔案搜尋索引會延遲：上傳後幾秒內 `used_in:none` 查不到，未儲存的檔案被誤判「使用中」並移出清單而漏刪。改為：只靠搜尋判定使用中（不是這次儲存商品的媒體）且上傳未滿 10 分鐘的檔案，留在待清理清單下次再確認。漏掉的 3 個測試檔案經使用者同意已用 API 刪除。
+    - （0.3.8）圖片 fileCreate 收齊後，再等畫面可見的預覽圖換成正式圖（最多 30 秒，逾時只註記不算失敗）。
+    - Shopify Sidekick 回答（證據 `sidekick-20261203-174923.json`）：Dawn／Horizon 預設給顧客看的只有標題、描述、售價、比較價格（高於售價時）、圖片；廠商依佈景主題範本而定，可能顯示也可能不顯示；類型、標籤、系列、類別、條碼、重量、原產國、HS 代碼不顯示；SKU、庫存狀態、中繼欄位要在佈景主題編輯器加區塊才顯示；SEO 標題與描述只用在搜尋結果。
+
+## 約束
+
+- 只操作程式自己開的分頁；不得讀取或操作使用者原有分頁、cookie、帳密。
+- 商店網址沿用 `STORE_PRODUCTS_URL`（v0.7.9 起改讀 `shopify_config.json` 的 `store_handle`），新增商品頁為 `<STORE_PRODUCTS_URL>/new`；不寫死在多處。
+- Shopify 未登入（被導到登入頁）時，不嘗試登入，回報「請先在 9222 的 Chrome 登入 Shopify 後台」。
+- 任一欄位找不到或填寫失敗：不中斷其餘欄位，最後在狀態列列出失敗欄位；不得假裝成功。
+- CSV 匯出功能保留成備用（UI 另一顆按鈕或選項），不刪除。
+- 程式是 Windows 版（`target/release/shopify_lister.exe`），Chrome 也在 Windows；上傳檔案的路徑要用 Chrome 那一端看得到的絕對路徑。
+
+## 階段
+
+| 階段 | 內容 | 驗收 |
+|---|---|---|
+| S0 偵察 | 用 CDP 實際打開新增商品頁，記錄標題、描述編輯器（contenteditable／iframe）、售價、重量、媒體上傳欄位的 selector 與填值方式（React 受控元件需觸發 input 事件），寫進 `docs/shopify-new-product-dom.md`。不得填值或儲存 | DOM 文件＋截圖 |
+| S1 開頁與文字欄位 | 新增 `shopify::fill_new_product_page`：開新分頁 → 等頁面就緒 → 填標題、描述、售價、重量；登入偵測；逐欄回報結果 | 實機截圖：四欄已填、未儲存；未登入時的錯誤訊息 |
+| S2 圖片 | 確保圖片已在 `image_cache/`（缺的先下載），用 `DOM.setFileInputFiles` 上傳到媒體欄位 | 實機截圖：圖片張數與商品一致、順序正確 |
+| S2b 未儲存圖片清理 | 盯住自開分頁：儲存（網址變 `/products/<id>`）後刪這次上傳但商品未使用的檔案；分頁關閉或捨棄則刪這次上傳的全部檔案（裁示 7） | 實機：捨棄後檔案庫無殘留；儲存後商品圖完整、無多餘檔案 |
+| S3 接 UI | 「建立／重新上架」改走網頁填寫；CSV 匯出保留為備用；狀態列顯示「已填好 N 欄，請檢查後按儲存」與失敗欄位 | 從 UI 按鈕端到端實機一次 |
+
+每階段送審前：`cargo build`、`cargo test`、`cargo clippy -- -D warnings`。
+
+## 執行狀態表
+
+| 階段 | 狀態 | 審查 | 備註 |
+|---|---|---|---|
+| S0 | 完成 | r1 FAIL → r2 PASS | BASE `b4358e2`；`docs/shopify-new-product-dom.md`、`docs/images/s0-new-product.png` |
+| S1 | 完成 | r1 PASS | BASE `d8fe87c`；`src/shopify/web_fill.rs`、`src/shopify/js/`（尚未接 UI，S3 接） |
+| S2 | 完成 | r1 PASS | BASE `54902f6`；`src/shopify/web_fill/images.rs`、`src/amazon.rs`（下載逐張回報）；含 S1 質詢 1～4 |
+| S2b | 完成 | r1 FAIL → r2 FAIL → r3 PASS | BASE `9e580f6`；`src/shopify/web_fill/{admin_api,cleanup,file_ids}.rs`；含描述編輯器 ID 改為動態讀取（S1 缺陷） |
+| S3 | 完成 | r1 PASS | BASE `44ba707`；接 UI、安裝程式（裁示 11）、爬蟲修正（`SPEC-amazon-scraper.md`）、裁示 12 |

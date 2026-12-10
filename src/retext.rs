@@ -1,0 +1,372 @@
+//! 圖片換字（translation-spec P6b，使用者裁示）：分圖層把圖中日文換成中文。
+//! 原圖（只讀）→ 文字遮罩（只含筆畫）→ 修補好的背景圖層 → 中文字圖層（透明底）→ 合成圖。
+//! 修改譯文時只要重畫文字圖層再合成，不用重跑 OCR 或 Claude。
+
+pub mod files;
+pub mod band;
+pub mod glyph;
+pub mod inpaint;
+pub mod mask;
+pub mod mixed;
+pub mod ocr;
+pub mod paragraph;
+pub mod runs;
+pub mod slant;
+pub mod table;
+pub mod typeset;
+
+use ab_glyph::FontRef;
+use anyhow::{anyhow, Context, Result};
+use image::{GrayImage, RgbaImage};
+pub use mask::Rect;
+use std::path::Path;
+use typeset::Align;
+
+/// 字型資料夾（安裝目錄下；開發時由 tools/fetch_fonts.sh 下載）
+pub const FONT_DIR: &str = "assets/fonts";
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Face {
+    Sans,
+    Serif,
+}
+
+/// 一組要換的字：原日文所在的行框（依閱讀順序）與譯文
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Group {
+    pub boxes: Vec<Rect>,
+    pub zh: String,
+    pub align: Align,
+    pub face: Face,
+    pub bold: bool,
+    /// boxes 是 Claude 給的大約範圍（OCR 沒抓到），要先依筆畫分出每行
+    #[serde(default)]
+    pub region: bool,
+    /// 表格：每個框各畫各的字（跟 boxes 一一對應）；空＝zh 依序流進各框
+    #[serde(default)]
+    pub pieces: Vec<Piece>,
+    /// 表格：每個框的原字顏色（表頭白字、內容黑字）；去字時取得
+    #[serde(default)]
+    pub box_colors: Vec<[u8; 3]>,
+    /// 不可擦的位置：緊接在範圍前面、OCR 認出的項目符號（例：「●数値は…」的「●」；擦字外擴會擦掉半個）
+    #[serde(default)]
+    pub keep: Vec<Rect>,
+    /// 大小字混排：原圖這一行每個字的 OCR 字框（只有一行、字高差夠大時才有；空＝一般排字）
+    #[serde(default)]
+    pub glyphs: Vec<mixed::GlyphBox>,
+    /// 譯文跟原文一樣（例：「1袋90kcal以下」日中同字）：不擦不畫，保留原圖（擦掉重畫會毀掉字後面的筆刷線、字也變小）
+    #[serde(default)]
+    pub unchanged: bool,
+    /// 裁示 51：斜字的角度（度）；有值時 boxes 是每個字的框，逐字擦、沿角度畫
+    #[serde(default)]
+    pub slant: Option<f32>,
+    /// 裁示 51：同一行被拆成幾段的標題，同一個 run 的各段合成一行排（各用自己的顏色）
+    #[serde(default)]
+    pub run: Option<u32>,
+}
+
+/// 表格的一格譯文
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Piece {
+    pub text: String,
+    /// 表頭置中，內容靠左
+    pub center: bool,
+}
+
+/// 表格格子擦字時往外多取的像素：內容列要蓋到字的上下緣（OCR 列框貼得很緊）；
+/// 表頭常是深色底，多取會碰到底色邊界、取錯字色，只取 1
+const TABLE_PAD: i32 = 2;
+const TABLE_HEADER_PAD: i32 = 1;
+
+/// 斜字逐字擦時字框外擴：字框是逐字的、貼得緊；外擴太多，背景取樣圈會落到字牌外（深色字牌上的白字被判成深色字、把字牌擦掉）
+const SLANT_PAD: i32 = 2;
+
+/// 四個字型檔（黑體／明體 × 一般／粗）
+pub struct Fonts {
+    data: [Vec<u8>; 4],
+}
+
+const FONT_FILES: [&str; 4] = ["NotoSansTC-Regular.otf", "NotoSansTC-Bold.otf", "NotoSerifTC-Regular.otf", "NotoSerifTC-Bold.otf"];
+
+impl Fonts {
+    pub fn load(dir: &Path) -> Result<Self> {
+        let read = |name: &str| std::fs::read(dir.join(name)).with_context(|| format!("讀不到字型 {}", dir.join(name).display()));
+        Ok(Self { data: [read(FONT_FILES[0])?, read(FONT_FILES[1])?, read(FONT_FILES[2])?, read(FONT_FILES[3])?] })
+    }
+
+    pub(crate) fn get(&self, face: Face, bold: bool) -> Result<FontRef<'_>> {
+        let i = match face {
+            Face::Sans => 0,
+            Face::Serif => 2,
+        } + bold as usize;
+        FontRef::try_from_slice(&self.data[i]).map_err(|e| anyhow!("字型解不開（{}）：{}", FONT_FILES[i], e))
+    }
+}
+
+/// 換字的各圖層（樣品測試用；正式流程走 files.rs 分步存檔）
+#[cfg(test)]
+pub struct Layers {
+    /// 去掉的筆畫（白＝去掉）
+    pub mask: GrayImage,
+    /// 修補好的背景（已無日文）
+    pub background: RgbaImage,
+    /// 中文字（透明底）
+    pub text: RgbaImage,
+    /// 背景＋中文字
+    pub composite: RgbaImage,
+    /// 排不進行框的組（譯文太長），列給使用者處理
+    pub overflow: Vec<String>,
+}
+
+/// 每組的框換成緊貼筆畫的框（OCR 框偏移、大約範圍分行）；範圍內找不到字的組 boxes 變空
+pub fn refine(original: &RgbaImage, groups: &[Group]) -> Vec<Group> {
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            // 斜字、合成一行的標題：框直接用 OCR 每個字的位置（貼筆畫會被別色的字帶偏，例：「母の日」只剩墨綠的「の」）
+            let boxes = if !g.pieces.is_empty() || g.unchanged || g.slant.is_some() || g.run.is_some() {
+                g.boxes.clone()
+            } else if g.region {
+                g.boxes.iter().flat_map(|b| glyph::rows_in_region(original, b)).collect()
+            } else {
+                let others: Vec<Rect> = groups
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(j, o)| o.boxes.iter().filter(move |_| j != i).chain(&o.keep).copied())
+                    .collect();
+                g.boxes.iter().map(|b| glyph::clip_to_neighbours(glyph::refine_line(original, b), b, &others)).collect()
+            };
+            Group { boxes, region: false, ..g.clone() }
+        })
+        .collect()
+}
+
+/// 每組的字色與每個框的字色
+pub struct Colors {
+    pub main: Vec<[u8; 3]>,
+    pub per_box: Vec<Vec<[u8; 3]>>,
+    /// 原字筆畫粗（筆畫佔字框 HEAVY_COVERAGE 以上）
+    pub heavy: Vec<bool>,
+}
+
+/// 原字筆畫佔字框的比例到這裡就算粗體（實測：粗體 0.21～0.38、明體細字 0.14～0.15；「各種4袋入り」0.38，Claude 判成細體）
+const HEAVY_COVERAGE: f32 = 0.25;
+
+/// 原字筆畫粗的組改用粗體（只會細→粗；表格本來就粗體）
+pub fn with_weights(groups: &[Group], heavy: &[bool]) -> Vec<Group> {
+    groups.iter().zip(heavy.iter().chain(std::iter::repeat(&false))).map(|(g, h)| Group { bold: g.bold || *h, ..g.clone() }).collect()
+}
+
+/// 做出遮罩與背景，記下每組的字色（之後改譯文只重畫文字圖層）；`groups` 要先經過 `refine`
+pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, Colors) {
+    let (w, h) = original.dimensions();
+    let mut mask = GrayImage::new(w, h);
+    let mut per_box = Vec::new();
+    let mut marks_bg = Vec::new();
+    let mut heavy = Vec::new();
+    let main = groups
+        .iter()
+        .map(|g| {
+            if g.unchanged {
+                per_box.push(Vec::new());
+                marks_bg.push(Vec::new());
+                heavy.push(false);
+                return [0, 0, 0];
+            }
+            let pad = |i: usize| match g.pieces.get(i) {
+                None if g.slant.is_some() => SLANT_PAD,
+                None => mask::PAD,
+                Some(p) if p.center => TABLE_HEADER_PAD,
+                Some(_) => TABLE_PAD,
+            };
+            // 大小字混排：用一般字（字高中位數）判斷是不是大字標題（「各種4袋入り」被「4」撐高，其他字其實不到大字）
+            let line_h = |b: &Rect| mixed::median_height(&g.glyphs).unwrap_or(b.height());
+            let marks: Vec<mask::BoxMask> =
+                g.boxes.iter().enumerate().map(|(i, b)| mask::mark_text_sized(original, b, pad(i), line_h(b), &mut mask)).collect();
+            per_box.push(table_text_colors(g, &marks));
+            marks_bg.push(marks.iter().map(|m| m.background).collect::<Vec<_>>());
+            // 大小字混排的行框被大字撐高，其他字上方是空的；改用每個字自己的框算面積
+            let area: i32 = if g.glyphs.is_empty() {
+                g.boxes.iter().map(|b| b.width() * b.height()).sum()
+            } else {
+                g.glyphs.iter().map(|b| b.rect.width() * b.rect.height()).sum()
+            };
+            let ink: usize = marks.iter().map(|m| m.pixels).sum();
+            heavy.push(area > 0 && ink as f32 / area as f32 >= HEAVY_COVERAGE);
+            // 組的字色取筆畫最多的那個框（避免框內只有標點時取色偏掉）
+            marks.iter().max_by_key(|m| m.pixels).map(|m| m.text_color).unwrap_or([0, 0, 0])
+        })
+        .collect();
+    // 項目符號那塊不擦（遮罩清掉，修補也不動它）
+    for k in groups.iter().flat_map(|g| &g.keep) {
+        for y in k.y0.max(0)..k.y1.min(h as i32) {
+            for x in k.x0.max(0)..k.x1.min(w as i32) {
+                mask.put_pixel(x as u32, y as u32, image::Luma([0]));
+            }
+        }
+    }
+    let colors = Colors { main, per_box, heavy };
+    let flat = flat_fills(original, groups, &marks_bg);
+    let boxes: Vec<Rect> = groups.iter().flat_map(|g| g.boxes.iter().copied()).collect();
+    let mut background = inpaint::inpaint(original, &mask, &boxes);
+    paint_flat(&mut background, &mask, &flat);
+    (mask, background, colors)
+}
+
+/// 畫文字圖層；回傳圖層與排不下的組
+/// 回傳文字圖層與放不下（沒畫）的組序號（依序號比對：兩段譯文相同時不會互相連累）
+pub fn render_text(size: (u32, u32), groups: &[Group], colors: &[[u8; 3]], fonts: &Fonts) -> Result<(RgbaImage, Vec<usize>)> {
+    let mut layer = RgbaImage::new(size.0, size.1);
+    let mut overflow = Vec::new();
+    let mut runs_done = Vec::new();
+    // 同列緊接的段合成一行、上下相鄰的段落行字級一致（序號不變，overflow 照舊對應 groups）
+    let groups = &paragraph::auto_runs(groups);
+    let caps = paragraph::caps(groups, fonts);
+    for (i, (g, color)) in groups.iter().zip(colors).enumerate() {
+        if g.unchanged {
+            continue;
+        }
+        let font = fonts.get(g.face, g.bold)?;
+        if let Some(run) = g.run {
+            if !runs_done.contains(&run) {
+                runs_done.push(run);
+                overflow.extend(runs::draw(&mut layer, fonts, groups, colors, i, caps[i]));
+            }
+            continue;
+        }
+        if let Some(deg) = g.slant {
+            if !slant::draw(&mut layer, &font, &g.zh, &g.boxes, deg, *color) {
+                overflow.push(i);
+            }
+            continue;
+        }
+        if !g.pieces.is_empty() {
+            // 表格：每格各畫各的；任一格放不下就整組列為排不下
+            for (k, (piece, rect)) in g.pieces.iter().zip(&g.boxes).enumerate() {
+                let align = if piece.center { Align::Center } else { Align::Left };
+                let c = g.box_colors.get(k).copied().unwrap_or(*color);
+                match typeset::layout(&font, &piece.text, std::slice::from_ref(rect), align) {
+                    Some(layout) => typeset::draw(&mut layer, &font, &layout, c),
+                    None if !overflow.contains(&i) => overflow.push(i),
+                    None => {}
+                }
+            }
+            continue;
+        }
+        // 大小字混排（例：「各種4袋入り」的「4」大一號）；排不下就退回一般排字
+        let mixed = match (g.boxes.as_slice(), g.glyphs.is_empty()) {
+            // 已存的舊資料可能有不算混排的字框：畫的時候再判一次
+            ([line], false) if mixed::is_mixed(&g.glyphs) => mixed::layout(&font, &g.zh, line, &g.glyphs, g.align),
+            _ => None,
+        };
+        match mixed.or_else(|| typeset::layout_capped(&font, &g.zh, &g.boxes, g.align, caps[i])) {
+            Some(layout) => typeset::draw(&mut layer, &font, &layout, *color),
+            None => overflow.push(i),
+        }
+    }
+    Ok((layer, overflow))
+}
+
+/// 把去字時取得的每框字色填進各組（表格畫字用）
+/// 每個框的字色；表格內容格共用各內容格字色的中位數（貼著深色表頭、框線的格子單獨取色會判反成白字）
+fn table_text_colors(g: &Group, marks: &[mask::BoxMask]) -> Vec<[u8; 3]> {
+    let own: Vec<[u8; 3]> = marks.iter().map(|m| m.text_color).collect();
+    if g.pieces.is_empty() {
+        return own;
+    }
+    let is_body = |i: usize| g.pieces.get(i).is_some_and(|p| !p.center);
+    let body = mask::median_color(own.iter().enumerate().filter(|(i, _)| is_body(*i)).map(|(_, c)| *c).collect());
+    own.iter().enumerate().map(|(i, c)| if is_body(i) { body } else { *c }).collect()
+}
+
+/// 表格內容格（非表頭）擦掉的位置直接填背景色：底色是平的，用修補抹開會把旁邊的框線、深色表頭帶進來變灰影。
+/// 背景色取整張表各內容格背景的中位數（第一列、最後一列外圈貼著深色表頭與框線，單格取色會偏灰）
+fn flat_fills(original: &RgbaImage, groups: &[Group], backgrounds: &[Vec<[u8; 3]>]) -> Vec<(Rect, [u8; 3])> {
+    groups
+        .iter()
+        .zip(backgrounds)
+        .flat_map(|(g, bgs)| {
+            let body: Vec<(Rect, [u8; 3])> =
+                g.pieces.iter().zip(&g.boxes).zip(bgs).filter(|((p, _), _)| !p.center).map(|((_, b), c)| (*b, *c)).collect();
+            let color = mask::median_color(body.iter().map(|(_, c)| *c).collect());
+            let headers: Vec<Rect> = g.pieces.iter().zip(&g.boxes).filter(|(p, _)| p.center).map(|(_, b)| *b).collect();
+            body.into_iter()
+                .map(move |(b, _)| (b.expand_by(TABLE_PAD), color))
+                .chain(headers.into_iter().flat_map(|b| header_rows(original, &b)))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// 表頭格逐列填色：取同一列、格子左右外側幾個像素的中位數。表頭第二行常壓在深色表頭與白色內容的交界，
+/// 用修補抹開會把深色與白色混成灰（使用者回報：表頭與內容糊在一起）
+fn header_rows(original: &RgbaImage, b: &Rect) -> Vec<(Rect, [u8; 3])> {
+    let (w, h) = original.dimensions();
+    let r = b.expand_by(TABLE_HEADER_PAD);
+    (r.y0.max(0)..r.y1.min(h as i32))
+        .map(|y| {
+            let side = (r.x0 - HEADER_SAMPLE - 1..r.x0 - 1).chain(r.x1 + 1..r.x1 + HEADER_SAMPLE + 1);
+            let samples = side
+                .filter(|x| *x >= 0 && *x < w as i32)
+                .map(|x| {
+                    let p = original.get_pixel(x as u32, y as u32).0;
+                    [p[0], p[1], p[2]]
+                })
+                .collect();
+            (Rect { x0: r.x0, y0: y, x1: r.x1, y1: y + 1 }, mask::median_color(samples))
+        })
+        .collect()
+}
+
+/// 表頭逐列填色時，格子左右各取幾個像素
+const HEADER_SAMPLE: i32 = 4;
+
+fn paint_flat(background: &mut RgbaImage, mask: &GrayImage, fills: &[(Rect, [u8; 3])]) {
+    let (w, h) = background.dimensions();
+    for (r, c) in fills {
+        for y in r.y0.max(0)..r.y1.min(h as i32) {
+            for x in r.x0.max(0)..r.x1.min(w as i32) {
+                if mask.get_pixel(x as u32, y as u32).0[0] == 255 {
+                    background.put_pixel(x as u32, y as u32, image::Rgba([c[0], c[1], c[2], 255]));
+                }
+            }
+        }
+    }
+}
+
+pub fn with_box_colors(groups: &[Group], per_box: &[Vec<[u8; 3]>]) -> Vec<Group> {
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| Group { box_colors: per_box.get(i).cloned().unwrap_or_else(|| g.box_colors.clone()), ..g.clone() })
+        .collect()
+}
+
+pub fn composite(background: &RgbaImage, text: &RgbaImage) -> RgbaImage {
+    let mut out = background.clone();
+    for (o, t) in out.pixels_mut().zip(text.pixels()) {
+        let a = t.0[3] as f32 / 255.0;
+        for c in 0..3 {
+            o.0[c] = (t.0[c] as f32 * a + o.0[c] as f32 * (1.0 - a)).round() as u8;
+        }
+    }
+    out
+}
+
+/// 整套：去字、修補、排字、合成（樣品測試用）
+#[cfg(test)]
+pub fn retext(original: &RgbaImage, groups: &[Group], fonts: &Fonts) -> Result<Layers> {
+    let groups = &with_box_colors(&refine(original, groups), &[]);
+    let (mask, background, colors) = erase(original, groups);
+    let groups = &with_weights(&with_box_colors(groups, &colors.per_box), &colors.heavy);
+    let (text, overflow) = render_text(original.dimensions(), groups, &colors.main, fonts)?;
+    let overflow = overflow.iter().map(|i| groups[*i].zh.clone()).collect();
+    let composite = composite(&background, &text);
+    Ok(Layers { mask, background, text, composite, overflow })
+}
+
+#[cfg(test)]
+#[path = "retext_tests.rs"]
+mod tests;

@@ -1,0 +1,235 @@
+//! Shopify Admin GraphQL API（web-fill S2b：刪除未被使用的上傳圖片，規格裁示 7）。
+//! 憑證：Dev Dashboard 自訂 App 的 Client ID／secret，只從環境變數讀；用 client credentials grant 換 token（24 小時有效）。
+//! token 與 secret 不寫檔、不放進錯誤訊息。權限：`read_files`／`write_files`（檔案查詢與刪除）、`read_products`（儲存後比對商品圖片）。
+
+use crate::shopify::store_products_url;
+use anyhow::{anyhow, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub const ENV_CLIENT_ID: &str = "SHOPIFY_CLIENT_ID";
+pub const ENV_CLIENT_SECRET: &str = "SHOPIFY_CLIENT_SECRET";
+const API_VERSION: &str = "2026-10";
+const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// App 憑證（Debug 不印出內容）
+pub struct Credentials {
+    client_id: String,
+    client_secret: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Credentials(<redacted>)")
+    }
+}
+
+/// 從環境變數讀 App 憑證；缺少時回報變數名稱（不含任何值）
+pub fn credentials_from_env() -> Result<Credentials> {
+    let read = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    match (read(ENV_CLIENT_ID), read(ENV_CLIENT_SECRET)) {
+        (Some(client_id), Some(client_secret)) => Ok(Credentials { client_id, client_secret }),
+        _ => Err(anyhow!(
+            "未設定環境變數 {}／{}（Shopify Admin API 憑證）",
+            ENV_CLIENT_ID,
+            ENV_CLIENT_SECRET
+        )),
+    }
+}
+
+/// 由設定檔的商品列表網址（`https://admin.shopify.com/store/<商店代號>/products`）推出 `https://<商店代號>.myshopify.com`
+pub fn shop_base_url() -> Result<String> {
+    shop_base_from_admin_url(&store_products_url()?)
+}
+
+pub(crate) fn shop_base_from_admin_url(admin_url: &str) -> Result<String> {
+    let handle = admin_url
+        .split("/store/")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .ok_or_else(|| anyhow!("無法從商店網址取得商店代號：{}", admin_url))?;
+    Ok(format!("https://{}.myshopify.com", handle))
+}
+
+/// `gid://shopify/MediaImage/123` → `123`（files 查詢語法用數字 ID）
+pub(crate) fn gid_number(gid: &str) -> Option<&str> {
+    gid.rsplit('/')
+        .next()
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// 檔案目前的使用狀態
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileUse {
+    /// 沒有被任何地方使用（`used_in:none`）
+    Unused,
+    /// 存在且有被使用（商品或其他地方）
+    InUse,
+    /// 檔案庫查不到（已刪除）
+    Missing,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+pub struct AdminApi {
+    http: reqwest::Client,
+    endpoint: String,
+    token: String,
+}
+
+impl AdminApi {
+    /// 用環境變數的憑證換 token
+    pub async fn from_env() -> Result<Self> {
+        Self::connect(&credentials_from_env()?, &shop_base_url()?).await
+    }
+
+    pub async fn connect(creds: &Credentials, shop_base: &str) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(HTTP_TIMEOUT)
+            .build()
+            .context("建立 HTTP 用戶端失敗")?;
+        let resp = http
+            .post(format!("{}/admin/oauth/access_token", shop_base))
+            .form(&[
+                ("grant_type", "client_credentials"),
+                ("client_id", creds.client_id.as_str()),
+                ("client_secret", creds.client_secret.as_str()),
+            ])
+            .send()
+            .await
+            .context("Shopify Admin API 取得 token 失敗（連線）")?;
+        let status = resp.status();
+        let body: TokenResponse = resp
+            .json()
+            .await
+            .with_context(|| format!("Shopify Admin API 取得 token 失敗（HTTP {}，回應不是 JSON）", status))?;
+        let token = body.access_token.filter(|t| !t.is_empty()).ok_or_else(|| {
+            anyhow!(
+                "Shopify Admin API 取得 token 失敗（HTTP {}）：{} {}",
+                status,
+                body.error.unwrap_or_default(),
+                body.error_description.unwrap_or_default()
+            )
+        })?;
+        Ok(Self {
+            http,
+            endpoint: format!("{}/admin/api/{}/graphql.json", shop_base, API_VERSION),
+            token,
+        })
+    }
+
+    async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        let resp = self
+            .http
+            .post(&self.endpoint)
+            .header("X-Shopify-Access-Token", &self.token)
+            .json(&json!({ "query": query, "variables": variables }))
+            .send()
+            .await
+            .context("Shopify Admin API 連線失敗")?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .with_context(|| format!("Shopify Admin API 回應不是 JSON（HTTP {}）", status))?;
+        check_graphql(status.is_success(), body)
+    }
+
+    async fn files_match(&self, search: &str) -> Result<bool> {
+        let q = "query($q: String) { files(first: 1, query: $q) { nodes { id } } }";
+        let body = self.graphql(q, json!({ "q": search })).await?;
+        files_nonempty(&body)
+    }
+
+    /// 查檔案使用狀態：`used_in:none` 才算未使用（比「不在商品中」嚴格，避免刪到其他地方在用的檔案）
+    pub async fn file_use(&self, gid: &str) -> Result<FileUse> {
+        let n = gid_number(gid).ok_or_else(|| anyhow!("檔案 ID 格式不符：{}", gid))?;
+        if self.files_match(&format!("id:{} AND used_in:none", n)).await? {
+            return Ok(FileUse::Unused);
+        }
+        if self.files_match(&format!("id:{}", n)).await? {
+            Ok(FileUse::InUse)
+        } else {
+            Ok(FileUse::Missing)
+        }
+    }
+
+    /// 商品目前的多媒體 ID（需要 `read_products`）。商品不存在時回傳空清單。
+    /// 儲存後直接比對商品圖片，不依賴 files 搜尋索引（S2b r1 質詢 1，使用者裁示加 read_products）
+    pub async fn product_media_ids(&self, product_gid: &str) -> Result<Vec<String>> {
+        let q = "query($id: ID!) { product(id: $id) { media(first: 250) { nodes { id } } } }";
+        let body = self.graphql(q, json!({ "id": product_gid })).await?;
+        parse_product_media(&body)
+    }
+
+    /// 刪除檔案（永久）；回傳 Shopify 回報已刪除的 ID
+    pub async fn delete_files(&self, gids: &[String]) -> Result<Vec<String>> {
+        if gids.is_empty() {
+            return Ok(vec![]);
+        }
+        let q = "mutation($ids: [ID!]!) { fileDelete(fileIds: $ids) { deletedFileIds userErrors { field message code } } }";
+        let body = self.graphql(q, json!({ "ids": gids })).await?;
+        parse_file_delete(&body)
+    }
+}
+
+/// GraphQL 回應：HTTP 失敗或有頂層 errors 都算失敗
+pub(crate) fn check_graphql(http_ok: bool, body: Value) -> Result<Value> {
+    if let Some(errors) = body.get("errors").filter(|e| !e.is_null()) {
+        return Err(anyhow!("Shopify Admin API 錯誤：{}", errors));
+    }
+    if !http_ok {
+        return Err(anyhow!("Shopify Admin API HTTP 失敗：{}", body));
+    }
+    Ok(body)
+}
+
+pub(crate) fn files_nonempty(body: &Value) -> Result<bool> {
+    body.pointer("/data/files/nodes")
+        .and_then(Value::as_array)
+        .map(|nodes| !nodes.is_empty())
+        .ok_or_else(|| anyhow!("files 查詢回應格式不符：{}", body))
+}
+
+pub(crate) fn parse_product_media(body: &Value) -> Result<Vec<String>> {
+    let product = body
+        .pointer("/data/product")
+        .ok_or_else(|| anyhow!("product 查詢回應格式不符：{}", body))?;
+    if product.is_null() {
+        return Ok(vec![]);
+    }
+    product
+        .pointer("/media/nodes")
+        .and_then(Value::as_array)
+        .map(|nodes| nodes.iter().filter_map(|n| n["id"].as_str().map(str::to_owned)).collect())
+        .ok_or_else(|| anyhow!("product media 回應格式不符：{}", body))
+}
+
+pub(crate) fn parse_file_delete(body: &Value) -> Result<Vec<String>> {
+    let payload = body
+        .pointer("/data/fileDelete")
+        .ok_or_else(|| anyhow!("fileDelete 回應格式不符：{}", body))?;
+    if let Some(errs) = payload["userErrors"].as_array().filter(|e| !e.is_empty()) {
+        return Err(anyhow!("fileDelete 失敗：{}", Value::Array(errs.clone())));
+    }
+    Ok(payload["deletedFileIds"]
+        .as_array()
+        .map(|ids| ids.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default())
+}
+
+#[cfg(test)]
+#[path = "admin_api_tests.rs"]
+mod tests;

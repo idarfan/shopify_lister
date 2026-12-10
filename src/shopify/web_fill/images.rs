@@ -1,0 +1,303 @@
+//! web-fill S2：商品圖片先存進 `image_cache/`，再用 `DOM.setFileInputFiles` 上傳到新增商品頁的媒體欄位。
+//! 不點「上傳新檔案」按鈕（會開 Windows 檔案對話框）。
+//! 注意：Shopify 選好檔案當下就把圖寫進商店「檔案」庫，不等按儲存（規格裁示 7）。
+//! 上傳時順便記下 fileCreate 回傳的檔案 ID，供 S2b 清理未使用的檔案（`cleanup.rs`）。
+
+use super::file_ids::FileIdCapture;
+use super::{call_js, eval_json, FieldFillResult, FillProgress, Progress};
+use crate::amazon::CachedImage;
+use anyhow::{anyhow, Context, Result};
+use chromiumoxide::cdp::browser_protocol::dom::SetFileInputFilesParams;
+use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
+use chromiumoxide::page::Page;
+use serde::Deserialize;
+use std::path::Path;
+use std::time::Duration;
+use tokio::time::{sleep, Instant};
+
+pub(super) const FIELD: &str = "圖片";
+/// 讀取媒體區目前圖片（只讀）
+pub(super) const MEDIA_JS: &str = include_str!("../js/new_product_media.js");
+/// 媒體區的檔案 input（在 s-internal-drop-zone 的 shadow root 裡；見 docs/shopify-new-product-dom.md）
+const FILE_INPUT_JS: &str = "(() => { const h = document.querySelector('s-internal-drop-zone'); \
+     return h && h.shadowRoot ? h.shadowRoot.querySelector('input[type=\"file\"]') : null; })()";
+/// 多久沒有新完成的圖就判定逾時（S3 實測：15 張大圖超過 90 秒仍在正常上傳，改看進度而非總時間）
+const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// 總時間上限（防止無限等待）
+const UPLOAD_MAX_TOTAL: Duration = Duration::from_secs(600);
+const MEDIA_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// fileCreate 收齊後，等畫面預覽圖換成正式圖的上限
+const PREVIEW_SETTLE_WAIT: Duration = Duration::from_secs(30);
+/// 媒體區顯示完成後，再等 fileCreate 回應的上限（通常已收到）
+const FILE_ID_WAIT: Duration = Duration::from_secs(10);
+
+/// 轉成 Chrome（Windows 端）讀得到的絕對路徑。
+/// 正式版是 Windows exe：直接用絕對路徑（`std::path::absolute` 不加 `\\?\` 前綴）。
+#[cfg(windows)]
+pub(super) fn chrome_visible_path(path: &Path) -> Result<String> {
+    let abs = std::path::absolute(path).with_context(|| format!("無法取得絕對路徑：{}", path.display()))?;
+    abs.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("路徑含無法轉換的字元：{}", abs.display()))
+}
+
+/// WSL 端（開發與實機測試）：用 `wslpath -w` 轉成 `\\wsl.localhost\…`，S2 實驗確認 Chrome 讀得到。
+#[cfg(not(windows))]
+pub(super) fn chrome_visible_path(path: &Path) -> Result<String> {
+    let abs = std::path::absolute(path).with_context(|| format!("無法取得絕對路徑：{}", path.display()))?;
+    let out = std::process::Command::new("wslpath")
+        .arg("-w")
+        .arg(&abs)
+        .output()
+        .context("執行 wslpath 失敗")?;
+    if !out.status.success() {
+        return Err(anyhow!("wslpath 轉換失敗：{}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct MediaState {
+    pub uploaded: Vec<String>,
+    pub previews: usize,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum MediaCheck {
+    /// 張數與順序都符合
+    Done,
+    /// 還在上傳中
+    Pending,
+    /// 張數已到但順序或檔名不符
+    Mismatch(String),
+}
+
+/// 比對媒體區已上傳的圖與預期檔名（不含副檔名），順序要一致。
+/// Shopify CDN 網址為 `…/files/<檔名>[_<尺寸或重名後綴>].<副檔名>?…`。
+pub(super) fn check_media(expected_stems: &[String], state: &MediaState) -> MediaCheck {
+    if state.uploaded.len() < expected_stems.len() || state.previews > 0 {
+        return MediaCheck::Pending;
+    }
+    if state.uploaded.len() > expected_stems.len() {
+        return MediaCheck::Mismatch(format!(
+            "媒體區有 {} 張，預期 {} 張",
+            state.uploaded.len(),
+            expected_stems.len()
+        ));
+    }
+    let wrong: Vec<String> = expected_stems
+        .iter()
+        .zip(&state.uploaded)
+        .enumerate()
+        .filter(|(_, (stem, src))| !src.contains(&format!("/files/{}", stem)))
+        .map(|(i, (stem, _))| format!("第 {} 張應為 {}", i + 1, stem))
+        .collect();
+    if wrong.is_empty() {
+        MediaCheck::Done
+    } else {
+        MediaCheck::Mismatch(wrong.join("；"))
+    }
+}
+
+fn result(ok: bool, detail: String) -> FieldFillResult {
+    FieldFillResult {
+        field: FIELD.to_owned(),
+        ok,
+        detail,
+    }
+}
+
+/// 下載失敗的圖片說明（例如「第 3 張下載失敗：HTTP 404」）
+fn download_failures(images: &[CachedImage]) -> Vec<String> {
+    images
+        .iter()
+        .filter_map(|img| {
+            img.result
+                .as_ref()
+                .err()
+                .map(|e| format!("第 {} 張下載失敗：{}（{}）", img.index, e, img.url))
+        })
+        .collect()
+}
+
+/// 上傳結果：「圖片」欄，加上這次上傳到商店檔案庫的檔案 ID（供清理用）
+pub(super) struct UploadOutcome {
+    pub field: FieldFillResult,
+    /// 有送出上傳的張數
+    pub attempted: usize,
+    /// 取得的檔案 ID（可能少於 attempted，見 id_problem）
+    pub file_ids: Vec<String>,
+    /// 檔案 ID 沒收齊的原因（沒收齊的檔案無法自動清理）
+    pub id_problem: Option<String>,
+}
+
+/// 上傳已下載的圖片並等待完成。
+/// 有任何一張下載或上傳失敗就判為失敗（其餘照常上傳，裁示 8），不假裝成功。
+pub(super) async fn upload_images(page: &Page, images: &[CachedImage], progress: Progress<'_>) -> UploadOutcome {
+    let none = |field| UploadOutcome { field, attempted: 0, file_ids: vec![], id_problem: None };
+    if images.is_empty() {
+        return none(result(false, "商品沒有圖片網址，未上傳".to_owned()));
+    }
+    let files: Vec<&Path> = images
+        .iter()
+        .filter_map(|img| img.result.as_ref().ok().map(|p| p.as_path()))
+        .collect();
+    let failures = download_failures(images);
+    if files.is_empty() {
+        return none(result(false, failures.join("；")));
+    }
+    let capture = FileIdCapture::start(page).await;
+    let uploaded = set_files_and_wait(page, &files, capture.as_ref().ok(), progress).await;
+    let (file_ids, id_problem) = match capture {
+        Ok(c) => {
+            let ids = c.finish(files.len(), FILE_ID_WAIT).await;
+            let problem = (ids.len() != files.len())
+                .then(|| format!("只取得 {}／{} 個上傳檔案 ID", ids.len(), files.len()));
+            (ids, problem)
+        }
+        Err(e) => (vec![], Some(format!("無法監看上傳回應：{:#}", e))),
+    };
+    let field = match uploaded {
+        Ok(detail) if failures.is_empty() => result(true, detail),
+        Ok(detail) => result(false, format!("{}；{}", detail, failures.join("；"))),
+        Err(e) => {
+            let all: Vec<String> = std::iter::once(format!("{:#}", e)).chain(failures).collect();
+            result(false, all.join("；"))
+        }
+    };
+    UploadOutcome { field, attempted: files.len(), file_ids, id_problem }
+}
+
+async fn set_files_and_wait(
+    page: &Page,
+    files: &[&Path],
+    capture: Option<&FileIdCapture>,
+    progress: Progress<'_>,
+) -> Result<String> {
+    let paths = files
+        .iter()
+        .map(|p| chrome_visible_path(p))
+        .collect::<Result<Vec<String>>>()?;
+    let stems: Vec<String> = files
+        .iter()
+        .map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+        .collect();
+
+    let input = page
+        .execute(EvaluateParams::builder().expression(FILE_INPUT_JS).return_by_value(false).build().map_err(|e| anyhow!(e))?)
+        .await
+        .context("取得媒體檔案欄位失敗")?;
+    let object_id = input
+        .result
+        .result
+        .object_id
+        .clone()
+        .ok_or_else(|| anyhow!("找不到媒體檔案欄位（s-internal-drop-zone 的 input[type=file]）"))?;
+    let set_files = SetFileInputFilesParams::builder()
+        .files(paths)
+        .object_id(object_id)
+        .build()
+        .map_err(|e| anyhow!(e))?;
+    page.execute(set_files)
+        .await
+        .context("設定上傳檔案失敗（DOM.setFileInputFiles）")?;
+
+    progress(upload_step(0, stems.len()));
+    match capture {
+        Some(c) => {
+            let created = wait_file_created(c, stems.len(), progress).await?;
+            Ok(format!("{}{}", created, wait_previews_settled(page).await))
+        }
+        None => wait_uploaded(page, &stems).await,
+    }
+}
+
+fn upload_step(done: usize, total: usize) -> FillProgress {
+    FillProgress { step: "上傳圖片到 Shopify".to_owned(), done, total }
+}
+
+/// fileCreate 收齊後，畫面上可見的本機預覽圖（data:／blob:）可能還沒換成 CDN 網址：再等一下讓畫面跟上。
+/// 只看可見的縮圖（媒體區只畫前 7 張），逾時不算失敗、只在說明註記
+async fn wait_previews_settled(page: &Page) -> String {
+    let Ok(media_js) = call_js(MEDIA_JS, &()) else { return String::new() };
+    let started = Instant::now();
+    while started.elapsed() < PREVIEW_SETTLE_WAIT {
+        if let Ok(state) = eval_json::<MediaState>(page, &media_js).await {
+            if state.previews == 0 {
+                return String::new();
+            }
+        }
+        sleep(MEDIA_POLL_INTERVAL).await;
+    }
+    format!("；媒體區仍有預覽圖未換成正式圖（等了 {} 秒），儲存前請確認", PREVIEW_SETTLE_WAIT.as_secs())
+}
+
+/// 以 Shopify 的 fileCreate 回應計數判斷上傳完成（S3 實測：媒體區只畫出前 7 張縮圖，數畫面會永遠停在 7）
+async fn wait_file_created(capture: &FileIdCapture, total: usize, progress: Progress<'_>) -> Result<String> {
+    let started = Instant::now();
+    let mut last_progress = Instant::now();
+    let mut done = 0;
+    while last_progress.elapsed() < UPLOAD_IDLE_TIMEOUT && started.elapsed() < UPLOAD_MAX_TOTAL {
+        let now = capture.count();
+        if now != done {
+            done = now;
+            last_progress = Instant::now();
+            progress(upload_step(done.min(total), total));
+        }
+        if done >= total {
+            return Ok(format!(
+                "已上傳 {} 張（Shopify 已回應建立檔案，{:.0} 秒）",
+                total,
+                started.elapsed().as_secs_f64()
+            ));
+        }
+        sleep(MEDIA_POLL_INTERVAL).await;
+    }
+    Err(anyhow!(
+        "圖片上傳逾時（{} 秒沒有新完成的圖，共等 {:.0} 秒，Shopify 已建立 {}／{} 張）",
+        UPLOAD_IDLE_TIMEOUT.as_secs(),
+        started.elapsed().as_secs_f64(),
+        done,
+        total
+    ))
+}
+
+async fn wait_uploaded(page: &Page, stems: &[String]) -> Result<String> {
+    let media_js = call_js(MEDIA_JS, &())?;
+    let started = Instant::now();
+    let mut last: Option<MediaState> = None;
+    let mut last_progress = Instant::now();
+    while last_progress.elapsed() < UPLOAD_IDLE_TIMEOUT && started.elapsed() < UPLOAD_MAX_TOTAL {
+        sleep(MEDIA_POLL_INTERVAL).await;
+        let Ok(state) = eval_json::<MediaState>(page, &media_js).await else { continue };
+        if made_progress(last.as_ref(), &state) {
+            last_progress = Instant::now();
+        }
+        match check_media(stems, &state) {
+            MediaCheck::Done => {
+                return Ok(format!(
+                    "已上傳 {} 張，順序與商品一致（{:.0} 秒）",
+                    stems.len(),
+                    started.elapsed().as_secs_f64()
+                ))
+            }
+            MediaCheck::Mismatch(why) => return Err(anyhow!("上傳結果不符：{}", why)),
+            MediaCheck::Pending => last = Some(state),
+        }
+    }
+    let seen = last.map_or("無法讀取媒體區".to_owned(), |s| {
+        format!("已完成 {} 張、上傳中 {} 張", s.uploaded.len(), s.previews)
+    });
+    Err(anyhow!(
+        "圖片上傳逾時（{} 秒沒有新完成的圖，共等 {:.0} 秒，預期 {} 張，{}）",
+        UPLOAD_IDLE_TIMEOUT.as_secs(),
+        started.elapsed().as_secs_f64(),
+        stems.len(),
+        seen
+    ))
+}
+
+/// 已完成張數增加，或媒體區第一次讀到，都算有進度
+pub(super) fn made_progress(prev: Option<&MediaState>, now: &MediaState) -> bool {
+    prev.is_none_or(|p| now.uploaded.len() > p.uploaded.len())
+}
