@@ -19,7 +19,8 @@
 
 /// 發文頁（自開分頁直接開首頁，再點「新串文」開對話框；Threads 沒有像 X 那樣的 /compose 直連）
 pub const COMPOSE_URL: &str = "https://www.threads.com/";
-/// 開對話框的入口按鈕文字
+/// 開對話框的入口名稱（2026-12-11 實機回報後確認：左下角是只有「＋」圖示、沒有可見文字的
+/// 圖示按鈕，名稱只在 aria-label；找入口時要比對 aria-label，不能只找可見文字）
 pub const COMPOSE_ENTRY_TEXT: &str = "新串文";
 /// 發文框候選 selector，依序試（第一個有命中的才用）
 pub const EDITOR_SELECTORS: [&str; 3] = [
@@ -36,5 +37,5 @@ pub const FILE_INPUT: &str = r#"input[type="file"]"#;
 pub const ATTACHMENT_IMAGES: &str = r#"img[src^="blob:"]"#;
 /// 網址出現這些路徑就判定未登入（不嘗試登入）
 pub const LOGIN_PATHS: [&str; 2] = ["/login", "/i/flow/login"];
-/// 開頁後等「新串文」入口與發文框出現的秒數，超過判定未登入
-pub const LOGIN_WAIT_SECS: u64 = 10;
+/// 開頁後等「新串文」入口與發文框出現的秒數；超過就回報找不到入口（不等於未登入）
+pub const COMPOSE_WAIT_SECS: u64 = 15;
