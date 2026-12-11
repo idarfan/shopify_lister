@@ -14,8 +14,8 @@ use rusqlite::Connection;
 /// 重畫前重算字框的結果
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Positions {
-    /// 已用現行程式重算
-    Recomputed,
+    /// 已用現行程式重算；`mismatched`＝位置對不上、列為未換字的段數（不能靜靜丟掉）
+    Recomputed { mismatched: usize },
     /// 舊翻譯沒存位置來源，沿用舊框
     NoSource,
 }
@@ -53,13 +53,14 @@ pub fn recompute(conn: &Connection, image_id: i64) -> Result<Positions> {
         .map(|(_, s)| serde_json::from_str::<ImageBlock>(s))
         .collect::<serde_json::Result<Vec<_>>>()
         .context("存的區塊位置來源讀不出來")?;
-    let styles = styles_for(&raw, &lines, |_, _| {});
+    let mut mismatched = 0;
+    let styles = styles_for(&raw, &lines, |_, _| mismatched += 1);
     let tx = conn.unchecked_transaction()?;
     for ((id, _), style) in rows.iter().zip(&styles) {
         store::set_block_position(&tx, *id, style.as_ref())?;
     }
     tx.commit().context("寫回重算的字框失敗")?;
-    Ok(Positions::Recomputed)
+    Ok(Positions::Recomputed { mismatched })
 }
 
 #[cfg(test)]
