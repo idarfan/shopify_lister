@@ -22,12 +22,12 @@ fn spawn_returns_before_work_finishes() {
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let job = spawn_with(7, move || {
         go_rx.recv().ok();
-        Ok((3, Positions::Recomputed))
+        Ok((3, Positions::Recomputed { mismatched: 0 }))
     }, || {});
     assert_eq!(job.image_id, 7);
     assert!(job.poll().is_none(), "工作還在跑時 poll 回 None（畫面顯示 ⏳）");
     go_tx.send(()).unwrap();
-    assert_eq!(wait(&job), Ok((3, Positions::Recomputed)));
+    assert_eq!(wait(&job), Ok((3, Positions::Recomputed { mismatched: 0 })));
 }
 
 #[test]
@@ -53,7 +53,9 @@ fn wake_is_called_after_result_is_sent() {
 
 #[test]
 fn notes() {
-    assert_eq!(done_note(&Ok((4, Positions::Recomputed)), 0.43), "✅ 圖 4 已重畫：字框用現行程式重算，從原圖重新擦字、畫字（0.4 秒）");
+    assert_eq!(done_note(&Ok((4, Positions::Recomputed { mismatched: 0 })), 0.43), "✅ 圖 4 已重畫：字框用現行程式重算，從原圖重新擦字、畫字（0.4 秒）");
+    let dropped = done_note(&Ok((4, Positions::Recomputed { mismatched: 1 })), 0.43);
+    assert!(dropped.contains("其中 1 段位置對不上，列為未換字"), "{dropped}");
     let old = done_note(&Ok((3, Positions::NoSource)), 2.0);
     assert!(old.starts_with("✅ 圖 3 已從原圖重畫（2.0 秒）") && old.contains("🔁 重翻這張"), "{old}");
     assert_eq!(done_note(&Err("x".to_owned()), 1.0), "❌ 重畫失敗：x");

@@ -60,8 +60,32 @@ fn saved_sources_let_redraw_recompute_the_boxes() {
     // 模擬舊程式算錯的框：重算後要回到現行程式的結果
     conn.execute("UPDATE image_text_blocks SET retext_json = NULL WHERE image_id = ?1", [id]).unwrap();
     assert!(stored_boxes(&conn, id).iter().all(Option::is_none));
-    assert_eq!(recompute(&conn, id).unwrap(), Positions::Recomputed);
+    assert_eq!(recompute(&conn, id).unwrap(), Positions::Recomputed { mismatched: 0 });
     assert_eq!(stored_boxes(&conn, id), expected);
+}
+
+#[test]
+fn mismatched_blocks_are_counted_not_silently_dropped() {
+    // 位置來源裡有一段對不上 OCR（第 99 行根本不存在）：重算要數出來，不是靜靜丟掉
+    let conn = open_db(Path::new(":memory:")).unwrap();
+    upsert_product(&conn, KEY, KEY, &ProductIds::default()).unwrap();
+    let url = "https://m/mismatch.jpg".to_owned();
+    upsert_image(&conn, KEY, 1, &url, "no-file.jpg").unwrap();
+    let image = list_images(&conn, KEY, std::slice::from_ref(&url)).unwrap().remove(0);
+    let lines = ocr::parse(OCR_JSON).unwrap();
+    let raw = vec![block("野菜", "蔬菜", 1), block("不存在", "不存在", 99)];
+    let styles = styles_for(&raw, &lines, |_, _| {});
+    let blocks: Vec<NewBlock> = raw
+        .iter()
+        .zip(&styles)
+        .map(|(b, s)| NewBlock { role: b.role.clone(), ja: b.ja.clone(), zh: b.zh.clone(), duplicate_of_text: false, retext: s.clone() })
+        .collect();
+    replace_blocks(&conn, KEY, &image, &blocks, "圖文說明：測試").unwrap();
+    let (ocr_json, sources) = source_json(&raw, &lines).unwrap();
+    save_sources(&conn, image.id, &ocr_json, &sources).unwrap();
+    assert_eq!(recompute(&conn, image.id).unwrap(), Positions::Recomputed { mismatched: 1 });
+    let boxes = stored_boxes(&conn, image.id);
+    assert!(boxes[0].is_some() && boxes[1].is_none(), "對得上的留著、對不上的列為未換字：{boxes:?}");
 }
 
 #[test]
