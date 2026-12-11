@@ -97,10 +97,10 @@ pub fn retranslate(source_url: String, msg_tx: &Sender<WorkerMsg>) {
 
 /// 「翻譯圖片」按鈕（P5）：翻編輯器目前的圖片清單（使用者移除的圖不翻）；已翻過的圖沿用。
 /// `force`：使用者確認後整批重翻（P6）
-pub fn translate_product_images(source_url: String, image_urls: Vec<String>, force: bool, msg_tx: &Sender<WorkerMsg>) {
+pub fn translate_product_images(source_url: String, image_urls: Vec<String>, force: bool, only: Option<String>, msg_tx: &Sender<WorkerMsg>) {
     let tx = msg_tx.clone();
     spawn(msg_tx.clone(), async move {
-        let job = ImageJob { source_url, image_urls, force };
+        let job = ImageJob { source_url, image_urls, force, only };
         let outcome = translate_images(Path::new(DB_PATH), &CliConfig::wsl_default(), &job, send_status(&tx)).await?;
         Ok(outcome.status_line())
     });

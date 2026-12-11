@@ -124,8 +124,8 @@ fn main() -> eframe::Result<()> {
                     WorkerCmd::ScrapeResume => worker_scrape::resume(&mut paused, &msg_tx).await,
                     WorkerCmd::ScrapeAbandon => worker_scrape::abandon(&mut paused, &msg_tx).await,
                     WorkerCmd::Retranslate { url } => worker_translate::retranslate(url, &msg_tx),
-                    WorkerCmd::TranslateImages { url, image_urls, force } => {
-                        worker_translate::translate_product_images(url, image_urls, force, &msg_tx)
+                    WorkerCmd::TranslateImages { url, image_urls, force, only } => {
+                        worker_translate::translate_product_images(url, image_urls, force, only, &msg_tx)
                     }
                     WorkerCmd::CreateShopify { product } => {
                         let res = worker_web_fill::create_by_web_fill(browser, product, &msg_tx).await;

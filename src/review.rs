@@ -4,7 +4,8 @@
 use crate::db::image_text_store::{self as images_db, StoredBlock, StoredImage};
 use crate::db::translation_store::{approve_all, load_sections, save_edit, SectionRow};
 use crate::translate::cli::CliConfig;
-use crate::translate::image_retext::rerender_image;
+use crate::translate::image_positions::Positions;
+use crate::translate::image_retext::redraw;
 use crate::translate::image_text::refresh_image_text;
 use crate::translate::validate::{validate_text, Report};
 use anyhow::Result;
@@ -133,13 +134,13 @@ pub fn set_block_keep_original(conn: &Connection, data: &ReviewData, block_id: i
     Ok(image.image.idx)
 }
 
-/// P6b：改了譯文後重畫這張圖（只重畫文字圖層），並重建 image_text；回傳圖序號
-pub fn rerender(conn: &Connection, data: &ReviewData, image_id: i64) -> Result<i64> {
+/// 「🖼 重畫這張圖」：從原圖整套重做（有位置來源就先重算字框，裁示 55），並重建 image_text；回傳圖序號與字框是否重算
+pub fn rerender(conn: &Connection, data: &ReviewData, image_id: i64) -> Result<(i64, Positions)> {
     let image = data.images.iter().find(|i| i.image.id == image_id).ok_or_else(|| anyhow::anyhow!("圖片不存在"))?;
-    rerender_image(conn, &image.image)?;
+    let (_, positions) = redraw(conn, &image.image)?;
     let images = images_db::list_images(conn, &data.product_key, &data.images.iter().map(|i| i.image.url.clone()).collect::<Vec<_>>())?;
     refresh_image_text(conn, &data.product_key, &images, &model(), &[])?;
-    Ok(image.image.idx)
+    Ok((image.image.idx, positions))
 }
 
 /// 這張圖上架用的是換字圖（不是使用者上傳的，也沒有整張改用原圖）

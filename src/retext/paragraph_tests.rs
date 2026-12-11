@@ -90,3 +90,35 @@ fn auto_run_ids_never_collide_with_existing_title_runs() {
     assert!(runs[3].is_some() && runs[3] == runs[4] && runs[3] != Some(2), "說明的 run 自成一組：{:?}", runs);
     assert_eq!(crate::retext::runs::members(&gs, 2), vec![0, 1]);
 }
+
+/// 每列有字的 y（依顏色），用來量兩行之間有沒有空白列
+fn ink_rows(layer: &image::RgbaImage) -> Vec<u32> {
+    (0..layer.height()).filter(|y| (0..layer.width()).any(|x| layer.get_pixel(x, *y)[3] > 128)).collect()
+}
+
+#[test]
+fn dense_paragraph_lines_leave_a_gap_between_lines() {
+    // 裁示 55：圖 7 三行框上下緊貼（行距 22～24），中文字筆畫不能把整個行距填滿
+    let fonts = Fonts::load(Path::new(FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
+    let gs = auto_runs(&middle());
+    let caps = caps(&gs, &fonts);
+    let limit = 22.0 * DENSE_FILL / typeset::INK_RATIO;
+    assert!(caps.iter().all(|c| *c <= limit + 0.01), "字級不超過最小行距 22 的 0.8：{:?} > {limit}", caps);
+    // 實際畫第 1、2 行（第 2 行是兩段粗體合起來）：兩行之間至少要有一列沒有筆畫
+    let two = vec![gs[0].clone(), group("約1~2行內(最多全形40字左右)的字數為佳。", r(127, 739, 838, 763), true)];
+    let colors = vec![[0, 0, 0]; two.len()];
+    let (layer, _) = render_text((1000, 1000), &two, &colors, &fonts).unwrap();
+    let rows = ink_rows(&layer);
+    let gaps = rows.windows(2).filter(|w| w[1] > w[0] + 1).count();
+    assert!(gaps >= 1, "兩行之間沒有空白列（黏在一起）：{:?}", (rows.first(), rows.last()));
+}
+
+#[test]
+fn normally_spaced_lines_keep_their_size() {
+    // 行距寬鬆（間距 ≥ 字高 0.25 倍）的段落不受行距限制
+    let fonts = Fonts::load(Path::new(FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
+    let spaced = vec![group("第一行文字內容", r(100, 100, 400, 122), false), group("第二行文字內容", r(100, 132, 400, 154), false)];
+    let caps = caps(&spaced, &fonts);
+    let fit = 22.0 / typeset::INK_RATIO;
+    assert!(caps.iter().all(|c| (*c - fit).abs() < 0.5), "照框高排：{:?} vs {fit}", caps);
+}

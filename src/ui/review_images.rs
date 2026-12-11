@@ -126,7 +126,9 @@ pub(super) fn render_images(ui: &mut egui::Ui, state: &mut ReviewState, actions:
         // 裁示 48：「跳到」捲到那張圖的上緣（先看到圖，出問題的段落用紅框標在圖下方）
         let jumping_here = state.scroll_to.is_some_and(|t| image.blocks.iter().any(|b| t == JumpTo::Block(b.id)));
         let mut jump = Jump { scroll_to: &mut state.scroll_to, focus: state.focus };
-        let shown = frame.show(ui, |ui| render_one(ui, image, &mut state.block_buf, (selected, &mut jump), actions));
+        let note = state.image_note.as_ref().filter(|(id, _)| *id == image.image.id).map(|(_, n)| n.as_str());
+        let hdr = Header { selected, busy: state.busy, note };
+        let shown = frame.show(ui, |ui| render_one(ui, image, &mut state.block_buf, (hdr, &mut jump), actions));
         if jumping_here {
             let gap = shown.response.rect.top() - ui.clip_rect().top();
             state.scroll_tries += 1;
@@ -140,8 +142,17 @@ pub(super) fn render_images(ui: &mut egui::Ui, state: &mut ReviewState, actions:
     }
 }
 
-fn render_header(ui: &mut egui::Ui, image: &ImageReview, selected: bool, actions: &mut Vec<Action>) {
+/// 圖片標題列要的狀態：選取、翻譯或重畫中（不能按重翻）、這張圖最近一次重畫／重翻的結果（裁示 55）
+#[derive(Clone, Copy)]
+struct Header<'a> {
+    selected: bool,
+    busy: bool,
+    note: Option<&'a str>,
+}
+
+fn render_header(ui: &mut egui::Ui, image: &ImageReview, hdr: Header, actions: &mut Vec<Action>) {
     let img = &image.image;
+    let selected = hdr.selected;
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new(format!("圖 {}", img.idx)).strong().size(crate::ui::MIN_FONT_SIZE));
         if has_problem(image) {
@@ -163,7 +174,19 @@ fn render_header(ui: &mut egui::Ui, image: &ImageReview, selected: bool, actions
         if cfg!(not(windows)) {
             ui.weak("（此版本只能拖放）");
         }
+        // 裁示 55：只重翻這一張（呼叫 Claude 一次），按下先確認
+        let retranslate = ui
+            .add_enabled(!hdr.busy, egui::Button::new("🔁 重翻這張"))
+            .on_hover_text("只重翻這一張圖（呼叫 Claude 一次）；這張的譯文修改與勾選會被覆蓋，其他圖不動")
+            .on_disabled_hover_text("翻譯或重畫中，完成後才能重翻");
+        if retranslate.clicked() {
+            actions.push(Action::RetranslateImage(img.id));
+        }
     });
+    if let Some(note) = hdr.note {
+        let color = if note.starts_with('❌') { RED } else if note.contains("⚠️") { AMBER } else { GREEN };
+        ui.colored_label(color, egui::RichText::new(note).strong());
+    }
     if let Some(judgement) = &img.text_judgement {
         ui.colored_label(JUDGE, format!("🤖 Claude 判斷：{}", judgement));
     }
@@ -175,11 +198,11 @@ struct Jump<'a> {
     focus: Option<JumpTo>,
 }
 
-type Selection<'a, 'b> = (bool, &'a mut Jump<'b>);
+type Selection<'a, 'b, 'c> = (Header<'c>, &'a mut Jump<'b>);
 
 fn render_one(ui: &mut egui::Ui, image: &ImageReview, buf: &mut HashMap<i64, String>, sel: Selection, actions: &mut Vec<Action>) {
-    let (selected, jump) = sel;
-    render_header(ui, image, selected, actions);
+    let (hdr, jump) = sel;
+    render_header(ui, image, hdr, actions);
     // 使用者要求的版面（裁示 42）：上排左邊上架用的圖、右邊原圖（直接顯示不收合）；文字對照放兩張圖底下
     ui.columns(2, |cols| {
         // 裁示 43：原圖拖到左邊＝整張改用原圖。不用 dnd_drop_zone（它整欄一直塗灰底，左右看起來不是 50:50，裁示 47）；

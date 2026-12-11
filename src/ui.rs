@@ -14,6 +14,7 @@ mod md_preview;
 mod review;
 mod review_images;
 mod review_rerender;
+mod review_retranslate;
 mod scrape_guard;
 mod scrape_input;
 mod source_label;
@@ -35,7 +36,8 @@ pub enum WorkerCmd {
     Retranslate { url: String },
     /// 翻譯圖片文字：編輯器目前的圖片清單（translation-spec P5，按鈕觸發）
     /// `force`：全部已翻過時，使用者確認後整批重翻（P6 實測後使用者裁示）
-    TranslateImages { url: String, image_urls: Vec<String>, force: bool },
+    /// `only`：「🔁 重翻這張」只翻這個網址的圖（裁示 55）
+    TranslateImages { url: String, image_urls: Vec<String>, force: bool, only: Option<String> },
     /// 建立：開 Shopify 新增商品頁填寫（S3）
     CreateShopify { product: ListedProduct },
     /// 建立（備用）：匯出 CSV
@@ -158,6 +160,10 @@ pub struct ShopifyListerApp {
     confirm_retranslate: Option<String>,
     /// 圖片全部翻過時，「翻譯圖片」先確認整批重翻（網址, 圖片清單）
     confirm_image_retranslate: Option<(String, Vec<String>)>,
+    /// 審閱頁「🔁 重翻這張」等確認的那張圖（裁示 55）
+    confirm_one_image: Option<review_retranslate::OneImage>,
+    /// 正在單張重翻的圖片 id：做完留在圖片分頁、結果標在那張圖上
+    retranslating_image: Option<i64>,
     /// 來源標籤：目前編輯中商品的 `source_site`（P6 #1）
     source_label: Option<String>,
     /// 來源標籤：已上架商品 id → `source_site`（P6 #2）
@@ -238,6 +244,8 @@ impl ShopifyListerApp {
             egui_ctx: cc.egui_ctx.clone(),
             confirm_retranslate: None,
             confirm_image_retranslate: None,
+            confirm_one_image: None,
+            retranslating_image: None,
             source_label: None,
             listed_sites: crate::db::listed_source_sites(),
             x_post: None,
@@ -416,7 +424,8 @@ impl eframe::App for ShopifyListerApp {
                     self.translate_job = None;
                     self.translate_progress = None;
                     self.status_text = res.unwrap_or_else(|e| e);
-                    self.review = None; // 審閱分頁重新載入新譯文
+                    // 審閱分頁重新載入新譯文；單張重翻則留在圖片分頁（裁示 55）
+                    self.review = self.review_after_translate(&self.status_text.clone());
                 }
                 WorkerMsg::ScrapePaused(msg) => {
                     self.is_busy = false;
@@ -605,6 +614,7 @@ impl eframe::App for ShopifyListerApp {
             }
         });
         self.render_translate_confirms(ctx);
+        self.render_one_image_confirm(ctx);
         self.render_scrape_confirm(ctx);
         self.render_x_post_window(ctx);
         self.render_threads_window(ctx);

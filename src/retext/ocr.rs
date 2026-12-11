@@ -3,10 +3,10 @@
 
 use super::mask::Rect;
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct OcrWord {
     pub t: String,
     pub x0: i32,
@@ -15,7 +15,7 @@ pub struct OcrWord {
     pub y1: i32,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct OcrLine {
     pub id: u32,
     pub words: Vec<OcrWord>,

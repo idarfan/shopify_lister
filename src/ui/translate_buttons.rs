@@ -150,7 +150,7 @@ impl ShopifyListerApp {
         self.is_translating = true;
         self.translate_job = Some(TranslateJob::Images);
         self.status_text = if force { "⏳ 正在準備整批重翻圖片文字..." } else { "⏳ 正在準備翻譯圖片文字..." }.to_owned();
-        let _ = self.cmd_tx.send(WorkerCmd::TranslateImages { url, image_urls, force });
+        let _ = self.cmd_tx.send(WorkerCmd::TranslateImages { url, image_urls, force, only: None });
     }
 
     /// 「🌐 翻譯文字」／「✅ 文字已翻譯（重翻）」：文字有使用者修改時先確認（會覆蓋修改，使用者裁示）

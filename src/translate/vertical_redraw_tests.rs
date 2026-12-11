@@ -155,7 +155,7 @@ fn p11_real_translate_one_image() {
     let product = std::env::var("P11_PRODUCT").expect("P11_PRODUCT");
     let image_url = std::env::var("P11_IMAGE_URL").expect("P11_IMAGE_URL");
     let db = Path::new(crate::db::DB_PATH);
-    let job = ImageJob { source_url: product.clone(), image_urls: vec![image_url.clone()], force: true };
+    let job = ImageJob { source_url: product.clone(), image_urls: vec![image_url.clone()], force: true, only: None };
     let rt = tokio::runtime::Runtime::new().unwrap();
     let outcome = rt.block_on(translate_images(db, &CliConfig::wsl_default(), &job, |s| println!("狀態：{}", s))).unwrap();
     println!("結果：{}", outcome.status_line());

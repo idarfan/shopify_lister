@@ -4,7 +4,7 @@
 use super::validate::{Finding, Rule};
 use crate::retext::typeset::Align;
 use crate::retext::Face;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// P4 文字翻譯：一件商品一次呼叫，三個段落
 #[derive(Debug, Deserialize, PartialEq)]
@@ -30,7 +30,8 @@ pub const KIND_PHOTO: &str = "以圖為主";
 pub const KIND_TEXT: &str = "圖文說明";
 pub const IMAGE_KINDS: [&str; 2] = [KIND_PHOTO, KIND_TEXT];
 
-#[derive(Debug, Deserialize, PartialEq)]
+// P18（裁示 55）：數值補回後的區塊存進 image_text_blocks.source_json，重畫時用現行程式重算字框
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ImageBlock {
     pub role: String,
@@ -54,7 +55,7 @@ pub struct ImageBlock {
 }
 
 /// 表格的一格（表頭一行或一列的名稱欄）
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CellText {
     pub ja: String,
@@ -62,7 +63,7 @@ pub struct CellText {
 }
 
 /// OCR 第 `line` 行的第 `from`～`to` 個字（含）
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LineSpan {
     pub line: u32,

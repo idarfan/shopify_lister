@@ -44,6 +44,10 @@ pub(super) struct ReviewState {
     pub(super) scroll_tries: u8,
     /// 開著的大圖視窗（裁示 52）
     pub(super) viewer: Option<super::image_viewer::Viewer>,
+    /// 這張圖最近一次重畫／重翻的結果（圖片 id, 訊息）：顯示在那張圖上方，不只在頂端狀態列（裁示 55）
+    pub(super) image_note: Option<(i64, String)>,
+    /// 翻譯或重畫中（每次畫面更新時設定；「🔁 重翻這張」不能按）
+    pub(super) busy: bool,
 }
 
 /// 「跳到」的目標：文字段落（索引）或圖片區塊（image_text_blocks.id）
@@ -85,6 +89,8 @@ pub(super) enum Action {
     CancelUpload(i64),
     /// P6b：改了譯文後重畫這張圖
     Rerender(i64),
+    /// 裁示 55：只重翻這一張（圖片 id），先跳確認
+    RetranslateImage(i64),
     Select(i64),
     /// 「✔ 已選取」再按一次取消選取（裁示 40 之後的使用者要求：選取鍵雙態）
     Unselect,
@@ -129,15 +135,23 @@ fn load_state(url: &str, urls: &[String]) -> ReviewState {
         focus: None,
         scroll_tries: 0,
         viewer: None,
+        image_note: None,
+        busy: false,
     }
 }
 
 /// 重讀資料，保留目前的子分頁與選取
+/// 單張重翻做完（裁示 55）：留在圖片分頁，結果標在那張圖上方
+pub(super) fn reload_images(state: &ReviewState, image_id: i64, note: &str) -> ReviewState {
+    ReviewState { view: ReviewView::Images, image_note: Some((image_id, note.to_owned())), ..reload(state, Some(note.to_owned())) }
+}
+
 fn reload(state: &ReviewState, note: Option<String>) -> ReviewState {
     ReviewState {
         selected_image: state.selected_image,
         view: state.view,
         focus: state.focus,
+        image_note: state.image_note.clone(),
         note,
         ..load_state(&state.url, &state.urls)
     }
@@ -260,6 +274,7 @@ impl ShopifyListerApp {
         // 翻譯中或重畫中都不能修改（重畫在背景寫 DB，避免同時改到同一張圖）
         let translating = self.is_translating || self.rerender_job.is_some();
         if let Some(state) = self.review.as_mut() {
+            state.busy = translating;
             egui::ScrollArea::vertical().id_salt("review_body").auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_enabled_ui(!translating, |ui| match state.view {
                     ReviewView::Text => render_text_sections(ui, state, &mut actions),
@@ -385,6 +400,20 @@ impl ShopifyListerApp {
                 *state = reload(state, None);
                 return;
             }
+            Action::RetranslateImage(image_id) => {
+                let target = state.data.as_ref().ok().and_then(|d| d.images.iter().find(|i| i.image.id == image_id));
+                if let Some(img) = target {
+                    let (url, urls) = (state.url.clone(), state.urls.clone());
+                    self.confirm_one_image = Some(super::review_retranslate::OneImage {
+                        url,
+                        urls,
+                        image_url: img.image.url.clone(),
+                        image_id,
+                        idx: img.image.idx,
+                    });
+                }
+                return;
+            }
             Action::Select(_) | Action::Unselect => {
                 state.selected_image = next_selection(state.selected_image, &action);
                 return;
@@ -430,10 +459,11 @@ impl ShopifyListerApp {
             return;
         };
         let note = super::review_rerender::done_note(&res, job.elapsed_secs());
+        let image_id = job.image_id;
         self.rerender_job = None;
         self.status_text = note.clone();
         if let Some(state) = self.review.as_ref() {
-            self.review = Some(reload(state, Some(note)));
+            self.review = Some(ReviewState { image_note: Some((image_id, note.clone())), ..reload(state, Some(note)) });
         }
     }
 

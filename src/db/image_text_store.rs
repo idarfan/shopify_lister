@@ -122,7 +122,7 @@ pub fn replace_blocks(
     tx.execute(
         // 重翻後舊的換字結果作廢（新的由呼叫端換字後再寫入）
         "UPDATE product_images SET text_translated_at = datetime('now', 'localtime'), text_judgement = ?2,
-             retext_path = NULL, retext_bg_path = NULL WHERE id = ?1",
+             retext_path = NULL, retext_bg_path = NULL, ocr_json = NULL WHERE id = ?1",
         params![image.id, judgement],
     )?;
     tx.commit().context("寫入圖片文字區塊失敗")?;
@@ -266,6 +266,48 @@ pub fn set_block_retext(conn: &Connection, block_id: i64, style: &BlockStyle) ->
         params![serde_json::to_string(style)?, block_id],
     )
     .context("儲存區塊換字樣式失敗")?;
+    Ok(())
+}
+
+/// P18（裁示 55）：存字框的位置來源。翻譯時緊接在 `replace_blocks` 之後呼叫；`sources` 與區塊同順序
+pub fn save_sources(conn: &Connection, image_id: i64, ocr_json: &str, sources: &[String]) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let ids = block_ids(&tx, image_id)?;
+    if ids.len() != sources.len() {
+        anyhow::bail!("位置來源 {} 筆與區塊 {} 筆對不上", sources.len(), ids.len());
+    }
+    tx.execute("UPDATE product_images SET ocr_json = ?1 WHERE id = ?2", params![ocr_json, image_id])?;
+    for (id, source) in ids.iter().zip(sources) {
+        tx.execute("UPDATE image_text_blocks SET source_json = ?1 WHERE id = ?2", params![source, id])?;
+    }
+    tx.commit().context("儲存位置來源失敗")?;
+    Ok(())
+}
+
+fn block_ids(conn: &Connection, image_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT id FROM image_text_blocks WHERE image_id = ?1 ORDER BY sort_order")?;
+    let ids = stmt.query_map(params![image_id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+    Ok(ids)
+}
+
+/// P18：位置來源（OCR JSON、各區塊 id 與來源 JSON，依順序）；這張圖或任何一個區塊沒存就回 None（舊翻譯）
+pub fn load_sources(conn: &Connection, image_id: i64) -> Result<Option<(String, Vec<(i64, String)>)>> {
+    let ocr: Option<String> = conn.query_row("SELECT ocr_json FROM product_images WHERE id = ?1", params![image_id], |row| row.get(0))?;
+    let Some(ocr) = ocr else { return Ok(None) };
+    let mut stmt = conn.prepare("SELECT id, source_json FROM image_text_blocks WHERE image_id = ?1 ORDER BY sort_order")?;
+    let rows = stmt
+        .query_map(params![image_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().map(|(id, s)| s.map(|s| (id, s))).collect::<Option<Vec<_>>>().map(|rows| (ocr, rows)))
+}
+
+/// P18：重算後的字框（None＝位置對不上，列為未換字）
+pub fn set_block_position(conn: &Connection, block_id: i64, style: Option<&BlockStyle>) -> Result<()> {
+    conn.execute(
+        "UPDATE image_text_blocks SET retext_json = ?1 WHERE id = ?2",
+        params![style.map(serde_json::to_string).transpose()?, block_id],
+    )
+    .context("儲存重算的字框失敗")?;
     Ok(())
 }
 
