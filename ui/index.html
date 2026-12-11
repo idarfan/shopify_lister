@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Shopify 自動上架系統</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">🛍️</div>
+    <div>
+      <div class="brand-title">Shopify 自動上架系統</div>
+      <div class="brand-sub" id="version-label"></div>
+    </div>
+  </div>
+  <nav class="tabs" id="main-tabs">
+    <button type="button" class="tab active" data-tab="editor">📦 新增 / 編輯上架</button>
+    <button type="button" class="tab" data-tab="listed" id="tab-listed">📋 已上架商品 (0)</button>
+    <button type="button" class="tab" data-tab="review" id="tab-review">🌐 翻譯審閱</button>
+  </nav>
+  <div class="cache-box">
+    <span id="cache-label">⚡ 網址快取：0 筆</span>
+    <button type="button" class="btn btn-ghost btn-sm" id="clear-cache" hidden>🗑 清除快取</button>
+  </div>
+</header>
+
+<section class="statusbar" id="statusbar">
+  <span class="status-tag" id="status-tag">就緒</span>
+  <span class="status-text" id="status-text"></span>
+  <span class="progress-cells" id="progress-cells" hidden></span>
+  <span class="status-side">
+    <span id="pending-cleanup"></span>
+    <span id="rate-label"></span>
+  </span>
+</section>
+
+<main>
+  <!-- ══════════ 新增 / 編輯上架 ══════════ -->
+  <section id="panel-editor" class="panel">
+    <div class="editing-banner" id="editing-banner" hidden>
+      <span id="editing-banner-text"></span>
+      <button type="button" class="btn btn-sm" id="cancel-edit">取消修改（切回全新上架）</button>
+    </div>
+
+    <div class="card url-card">
+      <div class="url-row">
+        <label class="url-label" for="url-input">🔗 貼上 Amazon 網址後按 Enter（有快取 0 秒載入）：</label>
+        <input type="text" id="url-input" class="input url-input"
+               placeholder="貼上完整的 https://www.amazon.co.jp/dp/... 後按 Enter（已抓過的商品直接秒讀快取）">
+        <button type="button" class="btn btn-accent" id="force-scrape">🔄 強制重抓</button>
+      </div>
+      <div class="scraping-note" id="scraping-note" hidden></div>
+      <div class="translate-row">
+        <span class="translate-label">🌐 翻譯：</span>
+        <button type="button" class="btn translate-btn" id="btn-translate-text">🌐 翻譯文字</button>
+        <button type="button" class="btn translate-btn" id="btn-translate-images">🖼 翻譯圖片</button>
+        <button type="button" class="btn btn-review" id="btn-goto-review">📝 前往翻譯審閱</button>
+        <button type="button" class="btn btn-post-x" id="btn-xpost" title="產生團購文預覽，確認後填入 X（不會自動發佈）">🐦 填入 X 發文</button>
+        <span class="gate-reason" id="x-gate-reason"></span>
+        <button type="button" class="btn btn-post-threads" id="btn-threads" title="把同一份團購文切成每則 500 字的 Threads 串文預覽，確認後填入 Threads 分頁（不會自動發佈）">🧵 填入 Threads 發文</button>
+        <span class="gate-reason" id="threads-gate-reason"></span>
+        <span class="lock-hint" id="translate-lock-hint"></span>
+      </div>
+      <div class="pause-box" id="pause-box" hidden>
+        <div class="pause-text" id="pause-text"></div>
+        <div class="pause-actions">
+          <button type="button" class="btn btn-primary" id="pause-resume" title="在同一個分頁繼續等，不會重新向 Amazon 要求頁面">⏳ 再等一下</button>
+          <button type="button" class="btn btn-danger-outline" id="pause-abandon">放棄（關掉那個分頁）</button>
+        </div>
+      </div>
+    </div>
+
+    <fieldset id="editor-fieldset" class="plain-fieldset">
+      <div class="card">
+        <div class="form-grid">
+          <div class="field field-wide">
+            <span class="field-label">商品標題</span>
+            <span class="source-chip" id="title-source" hidden></span>
+            <input type="text" id="f-title" class="input">
+            <span class="field-hint">同步產生 Handle 與 SEO 標題</span>
+          </div>
+          <div class="field field-wide">
+            <span class="field-label">產品描述 (Markdown)<br>自動帶入品牌/尺寸/重量等規格 + 特色<br>支援 # 標題 / **粗體** / - 條列</span>
+            <textarea id="f-description" class="input textarea" rows="9"
+              placeholder="抓取後會自動帶入 ## 商品規格（品牌、尺寸、重量等）與 ## 商品特色；支援 Markdown 語法"></textarea>
+            <span class="field-hint">資料庫保存原始 Markdown；送 Shopify 自動轉語意 HTML</span>
+          </div>
+          <label class="field">
+            <span class="field-label">Amazon 原價 (JPY)</span>
+            <input type="number" id="f-price-jpy" class="input" step="any">
+            <span class="field-hint" id="price-jpy-hint"></span>
+          </label>
+          <div class="field">
+            <span class="field-label">日幣即時匯率</span>
+            <div class="inline-row">
+              <input type="number" id="f-rate" class="input" step="0.0001">
+              <button type="button" class="btn btn-ghost" id="btn-rate-update">🔄 更新即時匯率</button>
+            </div>
+            <span class="field-hint" id="rate-hint"></span>
+          </div>
+          <div class="field">
+            <span class="field-label">日幣計價倍率</span>
+            <div class="inline-row preset-row">
+              <span id="multiplier-presets"></span>
+              <span>自由輸入倍數：</span>
+              <input type="number" id="f-multiplier" class="input input-narrow" step="0.05">
+            </div>
+            <span class="field-hint" id="multiplier-hint"></span>
+          </div>
+          <label class="field">
+            <span class="field-label">商品重量 (kg)</span>
+            <input type="number" id="f-weight" class="input" step="0.05" min="0.01" max="500">
+            <span class="field-hint" id="weight-hint"></span>
+          </label>
+          <div class="field">
+            <span class="field-label">轉運國內處理費</span>
+            <div class="inline-row">
+              <input type="number" id="f-forwarding" class="input" step="any" min="0" max="100000">
+              <span>直接輸入：</span>
+              <input type="number" id="f-forwarding-input" class="input input-narrow" step="any">
+              <span>元</span>
+            </div>
+            <span class="field-hint" id="forwarding-hint"></span>
+          </div>
+          <div class="field">
+            <span class="field-label">台灣端配送運費</span>
+            <div class="inline-row preset-row">
+              <span>小件全家：</span>
+              <span id="shipping-presets"></span>
+              <span>自由輸入運費：</span>
+              <input type="number" id="f-shipping" class="input input-narrow" step="any">
+              <span>元</span>
+            </div>
+            <div class="inline-row">
+              <span>中件快調(80~200)：</span>
+              <input type="range" id="f-shipping-range" min="68" max="200" step="1">
+            </div>
+            <span class="field-hint" id="shipping-hint"></span>
+          </div>
+          <div class="field">
+            <span class="field-label">已抓取圖片</span>
+            <div class="calc-value" id="image-count">0 張高解析度圖片（已啟用本機快取）</div>
+            <span class="field-hint">已下載圖片免重抓</span>
+          </div>
+        </div>
+        <div class="price-summary">
+          <span class="price-summary-main">最終 Shopify 售價</span>
+          <span class="price-total" id="price-total">NT$ 0</span>
+          <span class="muted">無條件進位</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">📝 產品描述 Markdown 排版即時預覽（前台呈現效果）</h2>
+          <span class="muted">儲存時保留原始 Markdown，寫入 Shopify 時自動編譯為乾淨 HTML</span>
+        </div>
+        <div class="md-preview" id="md-preview"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title" id="fields61-title">📋 Shopify 商品完整 61 欄位預填 / 編輯總覽</h2>
+          <label class="check-label">
+            <input type="checkbox" id="fields61-only-filled"> 僅顯示有值欄位
+          </label>
+          <button type="button" class="btn btn-ghost btn-sm" id="fields61-restore-all" hidden>↩ 還原全部為自動帶入值</button>
+        </div>
+        <div class="table-wrap">
+          <table class="fields-table">
+            <thead>
+              <tr><th class="col-idx">#</th><th class="col-group">所屬區塊</th><th class="col-name">Shopify 欄位名稱</th><th>可編輯內容（直接修改即生效）</th><th class="col-state">狀態</th></tr>
+            </thead>
+            <tbody id="fields61-body"></tbody>
+          </table>
+        </div>
+        <div id="image-list-wrap" hidden>
+          <div class="image-list-head">
+            <span id="image-list-label"></span>
+            <button type="button" class="btn btn-ghost btn-sm" id="restore-images" hidden>↩ 還原全部圖片</button>
+          </div>
+          <div class="image-list" id="image-list"></div>
+        </div>
+      </div>
+
+      <div class="url-changed-note" id="url-changed-note" hidden></div>
+      <div class="submit-row" id="submit-row"></div>
+    </fieldset>
+  </section>
+
+  <!-- ══════════ 已上架商品 ══════════ -->
+  <section id="panel-listed" class="panel" hidden>
+    <div class="card">
+      <div class="inline-row">
+        <label for="listed-search">搜尋已上架商品：</label>
+        <input type="text" id="listed-search" class="input" placeholder="輸入商品關鍵字過濾..." style="max-width:420px">
+        <button type="button" class="btn btn-ghost btn-sm" id="listed-clear-search" hidden>清除搜尋</button>
+      </div>
+      <div class="listed-list" id="listed-list"></div>
+    </div>
+  </section>
+
+  <!-- ══════════ 翻譯審閱 ══════════ -->
+  <section id="panel-review" class="panel" hidden>
+    <div id="review-root"></div>
+  </section>
+</main>
+
+<!-- 通用確認框 -->
+<div class="modal-backdrop" id="confirm-modal" hidden>
+  <div class="modal modal-confirm" role="alertdialog" aria-modal="true">
+    <h2 class="modal-title" id="confirm-title"></h2>
+    <div class="confirm-lines" id="confirm-lines"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-danger-outline" id="confirm-yes"></button>
+      <button type="button" class="btn btn-ghost" id="confirm-no"></button>
+    </div>
+  </div>
+</div>
+
+<!-- X 團購文預覽 -->
+<div class="modal-backdrop" id="xpost-modal" hidden>
+  <div class="modal modal-wide" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h2 class="modal-title">🐦 填入 X 發文（預覽）</h2>
+      <button type="button" class="btn btn-ghost btn-sm" id="xpost-close">✖ 關閉</button>
+    </div>
+    <fieldset id="xpost-fieldset" class="plain-fieldset"><div id="xpost-root"></div></fieldset>
+  </div>
+</div>
+
+<!-- Threads 串文預覽 -->
+<div class="modal-backdrop" id="threads-modal" hidden>
+  <div class="modal modal-wide" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h2 class="modal-title">🧵 填入 Threads 發文（串文預覽）</h2>
+      <button type="button" class="btn btn-ghost btn-sm" id="threads-close">✖ 關閉</button>
+    </div>
+    <fieldset id="threads-fieldset" class="plain-fieldset"><div id="threads-root"></div></fieldset>
+  </div>
+</div>
+
+<!-- 右鍵選單（複製圖片） -->
+<div class="context-menu" id="context-menu" hidden></div>
+
+<script src="app.js"></script>
+<script src="review.js"></script>
+<script src="post.js"></script>
+</body>
+</html>

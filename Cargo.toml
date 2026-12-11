@@ -1,14 +1,17 @@
 [package]
 name = "shopify_lister"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
+description = "Shopify 單品上架助手核心（抓取、翻譯、換字、Shopify／X／Threads 填寫）；介面在 src-tauri（Tauri 2）"
+
+# 核心邏輯是 lib，介面（Tauri 2）在 src-tauri；v0.9.0 前介面是 egui（src/ui，已移除）
+[lib]
+name = "shopify_lister"
+path = "src/lib.rs"
 
 [dependencies]
-eframe = "0.29"
-# 圖片清單預覽縮圖（2026-12-03 使用者要求）：egui 官方載入器，版本跟 eframe 一致
-egui_extras = { version = "0.29", features = ["http", "image", "file"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-# 審閱頁右鍵「複製圖片」（裁示 43）；eframe 已用同版本，只多開 image-data
+# 審閱頁右鍵「複製圖片」（裁示 43）
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 tokio = { version = "1", features = ["full"] }
 chromiumoxide = { version = "0.7", features = ["tokio-runtime"] }
@@ -25,7 +28,3 @@ unicode-normalization = "0.1.26"
 sha2 = "0.11.3"
 # 圖片換字（translation-spec P6b 使用者裁示）：用 Noto TC 字型把中文畫在原日文位置
 ab_glyph = "0.2.32"
-
-# 翻譯審閱上傳翻譯圖的選檔視窗（translation-spec P6 使用者裁示）；只用在 Windows 版，Linux 開發版只能拖放
-[target.'cfg(windows)'.dependencies]
-rfd = "0.18.0"

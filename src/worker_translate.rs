@@ -7,7 +7,7 @@ use crate::models::{ProductIds, ScrapedProduct};
 use crate::translate::cli::CliConfig;
 use crate::translate::image_text::{translate_images, ImageJob};
 use crate::translate::text::{translate_text, TextJob};
-use crate::ui::WorkerMsg;
+use crate::bridge::WorkerMsg;
 use std::future::Future;
 use std::path::Path;
 use std::sync::mpsc::Sender;

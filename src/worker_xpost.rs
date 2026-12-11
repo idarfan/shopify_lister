@@ -9,7 +9,7 @@ use futures::FutureExt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
-use crate::ui::WorkerMsg;
+use crate::bridge::WorkerMsg;
 use crate::xpost::fill::{absolute, fill_x_post};
 use crate::xpost::images::prepare;
 use chromiumoxide::browser::Browser;

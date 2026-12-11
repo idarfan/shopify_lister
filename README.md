@@ -2,7 +2,7 @@
 
 把 Amazon.co.jp 商品頁整理成 Shopify 商品：抓取標題、圖片、說明、重量，換算售價，再開 Shopify 後台「新增商品」頁自動填寫（只填不存，由使用者檢查後自己按儲存）。
 
-- 技術：Rust（eframe／egui 介面、chromiumoxide 經 CDP 操作 Chrome、reqwest、rusqlite）。
+- 技術：Rust 核心（根目錄 lib crate）＋ Tauri 2 介面（`src-tauri/` + `ui/` 的 HTML/CSS/JS，不用 Node 建置）；chromiumoxide 經 CDP 操作 Chrome、reqwest、rusqlite。
 - 規格：`SPEC-web-fill.md`（網頁填寫）、`SPEC-amazon-scraper.md`（爬蟲）。
 
 ## 使用前準備
@@ -14,20 +14,30 @@
 
 ## 安裝（Windows 11）
 
-在 WSL 執行 `installer/build.sh`：交叉編譯 `x86_64-pc-windows-gnu`，再用 NSIS 產生 `dist/ShopifyLister-Setup-<版號>.exe`。安裝到 `%LOCALAPPDATA%\ShopifyLister`（只裝給目前使用者，不需管理員）。
+在 WSL 執行 `installer/build.sh`：交叉編譯 `x86_64-pc-windows-gnu`（`src-tauri` crate），再用 NSIS 產生 `dist/ShopifyLister-Setup-<版號>.exe`。安裝到 `%LOCALAPPDATA%\ShopifyLister`（只裝給目前使用者，不需管理員）。前端檔案編譯時打包進 exe，不需另外附；圖片換字用的 `assets/fonts` 字型照舊附上。
+
+Tauri 介面在 Windows 需要 WebView2 runtime（Windows 11 內建）。安裝程式不附 WebView2；若程式開不起來，先裝 Microsoft Edge WebView2 Runtime。
 
 ## 開發
 
 ```bash
-cargo build
-cargo test                                   # 單元測試
+cargo test                                   # 核心單元測試（根目錄 lib crate）
 cargo test -- --ignored <名稱>               # 需要 9222 Chrome 與 Shopify 的 e2e
 cargo clippy --all-targets -- -D warnings
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 webkit2gtk-4.1 等系統套件）
 ```
 
-`products.db`、`image_cache/`、`target/`、`dist/` 不進版控。
+`products.db`、`image_cache/`、`image_store/`、`target/`、`src-tauri/target/`、`dist/` 不進版控。
 
 ## 變更記錄
+
+### 2026-12-11 — v0.9.0：介面換 Tauri 2（功能不變）
+
+- egui 介面太醜，換成 Tauri 2 + HTML/CSS/JS 前端（`src-tauri/` + `ui/`，不用 Node 建置、離線可跑，比照 MAX bot 的作法）。核心邏輯（抓取、翻譯、換字、Shopify 填寫、X／Threads 填入）一個都沒改，文案、確認流程、只填不存／只填不發佈等行為與舊版一致。
+- 架構：核心模組抽成根目錄 lib crate；`src/ui` 整層移除，介面純邏輯（翻譯鍵三態、狀態列分類、未存修改判斷、重畫訊息等）搬到 `src/ui_logic/` 繼續有測試；背景 worker 改走 Tauri commands + events 橋接。移除 egui／eframe 依賴，UI 字型改用系統字（微軟正黑體），不再打包 UI 字型；`assets/fonts` 的換字字型照舊附在安裝程式裡。
+- 安裝程式改建 `src-tauri` 的 exe；Windows 需要 WebView2 runtime（Windows 11 內建，安裝程式不附）。第一次安裝搬舊資料時多搬 `image_store\`（原圖／換字圖／上傳圖）。
+- 驗證（Linux）：核心測試、clippy（根 crate 與 src-tauri）、Tauri release build、Xvfb 開啟截圖。**Windows 實機驗證尚未做**（含 WebView2、安裝程式交叉編譯、拖放上傳、選檔視窗、大圖視窗）。
 
 ### 2026-12-11 — v0.8.0：重畫套用新修正、可單張重翻、密行距不黏（裁示 55）
 

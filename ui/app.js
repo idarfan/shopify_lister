@@ -1,0 +1,1041 @@
+"use strict";
+/* Shopify 自動上架系統 — Tauri 前端主程式
+   狀態、文案與行為對照舊 egui 介面（src/ui.rs 與 src/ui/*.rs）。
+   呈現邏輯（翻譯鍵三態、啟用條件、狀態分類、售價、61 欄）由 Rust commands 計算。 */
+
+const { invoke, convertFileSrc } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const { getCurrentWebview } = window.__TAURI__.webview;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* 與 models::normalize_amazon_url 相同（只用來判斷是不是同一件商品） */
+function normalizeAmazonUrl(raw) {
+  const t = String(raw || "").trim();
+  for (const marker of ["/dp/", "/gp/product/"]) {
+    const pos = t.indexOf(marker);
+    if (pos >= 0) {
+      const asin = (t.slice(pos + marker.length).match(/^[A-Za-z0-9]*/) || [""])[0];
+      if (asin.length >= 10) return `https://www.amazon.co.jp/dp/${asin}`;
+    }
+  }
+  return t.split("?")[0];
+}
+
+const NO_PRODUCT_HINT = "畫面上沒有商品資料：先貼上網址按 Enter 抓到商品";
+const PAUSED_HINT = "抓取暫停中：先「再等一下」抓完或「放棄」";
+const NO_URL_HINT = "先輸入商品網址";
+const URL_CHANGED_NOTE = "⚠ 網址已改，畫面上還是原本那件商品：按 Enter 抓新網址，或把網址改回去";
+const SCRAPING_LOCK_NOTE = "⏳ 抓取中：網址欄與商品欄位已鎖定，抓完、暫停或放棄後才能修改";
+const ABANDONED_STATUS = "⚠ 已放棄抓取，保留的分頁已關閉";
+
+const S = {
+  tab: "editor",
+  url: "",
+  title: "",
+  description: "",
+  priceJpy: 0,
+  rate: 0.215,
+  multiplier: 1.3,
+  weightKg: 0.5,
+  forwardingFee: 500,
+  domesticShipping: 68,
+  imageUrls: [],
+  originalImageUrls: [],
+  overrides: {},
+  showOnlyFilled: false,
+  editingId: null,
+  editingTitle: null,       // original_title_for_delete
+  statusText: "正在連接 127.0.0.1:9222 Chrome...",
+  rateStatus: "正在取得即時日幣匯率...",
+  pendingCleanup: null,     // {ok:true,count} | {ok:false,error}
+  cacheCount: 0,
+  lastLoadedFromCache: false,
+  listedProducts: [],
+  listedSites: {},
+  listedSearch: "",
+  isBusy: false,
+  scraping: false,
+  scrapePaused: null,
+  lastAutoScrapedUrl: "",
+  chromeConnected: false,
+  loadedUrl: null,
+  loadedSnapshot: null,
+  sourceLabel: null,
+  fillProgress: null,
+  barColors: [],
+  reviewRgb: [15, 118, 110],
+  platformWindows: true,
+  isTranslating: false,
+  translatingJob: null,
+  retranslatingImage: null,
+  translateBtns: null,
+  gate: null,
+  totalTwd: 0,
+  fields61: null,
+  urlCheck: { ok: false, error: "" },
+};
+
+function snapshot() {
+  return {
+    title: S.title.trim(),
+    description: S.description,
+    price_jpy: S.priceJpy,
+    weight_kg: S.weightKg,
+    image_urls: [...S.imageUrls],
+    overrides: { ...S.overrides },
+  };
+}
+function urlChanged() {
+  return S.loadedUrl !== null &&
+    normalizeAmazonUrl(S.loadedUrl) !== normalizeAmazonUrl(S.url);
+}
+function validUrl() {
+  const u = S.url.trim();
+  return (u.startsWith("http://") || u.startsWith("https://")) &&
+    (u.includes("amazon.co.jp") || u.includes("amzn."));
+}
+function hasProductData() {
+  return S.title.trim() !== "" || S.imageUrls.length > 0;
+}
+function productBlockReason() {
+  if (S.scrapePaused) return PAUSED_HINT;
+  if (!hasProductData()) return NO_PRODUCT_HINT;
+  if (urlChanged()) return URL_CHANGED_NOTE;
+  if (!validUrl()) return NO_URL_HINT;
+  return null;
+}
+function rememberLoaded() {
+  S.loadedSnapshot = snapshot();
+  S.loadedUrl = S.url.trim();
+}
+function rememberSaved(item) {
+  S.loadedSnapshot = {
+    title: item.title,
+    description: item.description_text,
+    price_jpy: item.price_jpy,
+    weight_kg: item.weight_kg,
+    image_urls: [...item.image_urls],
+    overrides: { ...(item.shopify_field_overrides || {}) },
+  };
+  S.loadedUrl = item.amazon_url.trim();
+}
+function forgetLoaded() {
+  S.loadedSnapshot = null;
+  S.loadedUrl = null;
+}
+function clearProductData() {
+  S.title = "";
+  S.description = "";
+  S.priceJpy = 0;
+  S.weightKg = 0.5;
+  S.imageUrls = [];
+  S.originalImageUrls = [];
+  S.overrides = {};
+  S.sourceLabel = null;
+  S.editingId = null;
+  S.editingTitle = null;
+  S.lastLoadedFromCache = false;
+  window.Review.reset();
+  forgetLoaded();
+}
+
+/* ── 狀態列 ─────────────────────────────────────────── */
+let statusSeq = 0;
+async function renderStatus() {
+  const seq = ++statusSeq;
+  $("rate-label").textContent = S.tab === "review" ? "" : S.rateStatus;
+  const pc = S.pendingCleanup;
+  $("pending-cleanup").textContent = !pc || (pc.ok && pc.count === 0) ? ""
+    : pc.ok ? `🧹 上傳圖片待清理 ${pc.count} 筆（關掉的分頁會在下次啟動時清）`
+    : `⚠️ 讀不到待清理清單：${pc.error}`;
+  try {
+    const v = await invoke("status_view", { text: S.statusText, reviewing: S.tab === "review" });
+    if (seq !== statusSeq) return;
+    const tag = $("status-tag");
+    tag.textContent = v.show ? v.level : "就緒";
+    tag.className = "status-tag" + (v.show ? ` tag-${v.level}` : "");
+    $("status-text").textContent = v.show ? v.display : "";
+  } catch (_) { /* 狀態列分類失敗不擋操作 */ }
+  const cells = $("progress-cells");
+  if (S.fillProgress && S.fillProgress.total > 0) {
+    cells.hidden = false;
+    cells.title = S.fillProgress.step;
+    const filledCount = Math.round((S.fillProgress.done / S.fillProgress.total) * S.barColors.length);
+    cells.innerHTML = S.barColors.map((c, i) =>
+      `<span class="progress-cell${i < filledCount ? " filled" : ""}" style="${i < filledCount ? `background:rgb(${c[0]},${c[1]},${c[2]})` : ""}"></span>`).join("");
+  } else {
+    cells.hidden = true;
+    cells.innerHTML = "";
+  }
+}
+function setStatus(text) {
+  S.statusText = text;
+  renderStatus();
+  refreshGate();
+}
+
+/* ── 通用確認框（確認後才執行，與舊版相同） ───────────── */
+let confirmResolve = null;
+function askConfirm(title, lines, yesLabel, noLabel) {
+  return new Promise((resolve) => {
+    confirmResolve = resolve;
+    $("confirm-title").textContent = title;
+    $("confirm-lines").innerHTML = lines.map((l) => `<div>${esc(l)}</div>`).join("");
+    $("confirm-yes").textContent = yesLabel;
+    $("confirm-no").textContent = noLabel;
+    $("confirm-modal").hidden = false;
+    $("confirm-no").focus();
+  });
+}
+function closeConfirm(answer) {
+  $("confirm-modal").hidden = true;
+  if (confirmResolve) { confirmResolve(answer); confirmResolve = null; }
+}
+$("confirm-yes").addEventListener("click", () => closeConfirm(true));
+$("confirm-no").addEventListener("click", () => closeConfirm(false));
+
+/* ── 分頁 ───────────────────────────────────────────── */
+function switchTab(tab) {
+  if (S.scraping && tab !== "editor") return;
+  S.tab = tab;
+  document.querySelectorAll("#main-tabs .tab").forEach((b) =>
+    b.classList.toggle("active", b.dataset.tab === tab));
+  $("panel-editor").hidden = tab !== "editor";
+  $("panel-listed").hidden = tab !== "listed";
+  $("panel-review").hidden = tab !== "review";
+  renderStatus();
+  if (tab === "review") window.Review.enter();
+  if (tab === "listed") renderListed();
+}
+document.querySelectorAll("#main-tabs .tab").forEach((b) =>
+  b.addEventListener("click", () => switchTab(b.dataset.tab)));
+
+function renderChrome() {
+  $("tab-listed").textContent = `📋 已上架商品 (${S.listedProducts.length})`;
+  $("tab-listed").disabled = S.scraping;
+  $("tab-review").disabled = S.scraping;
+  $("cache-label").textContent = `⚡ 網址快取：${S.cacheCount} 筆`;
+  $("clear-cache").hidden = S.cacheCount === 0;
+}
+
+/* ── 編輯器渲染 ─────────────────────────────────────── */
+function renderPresets() {
+  $("multiplier-presets").innerHTML = [1.3, 1.4].map((v) =>
+    `<button type="button" class="preset-btn${Math.abs(S.multiplier - v) < 0.0001 ? " active" : ""}" data-mult="${v}">× ${v.toFixed(1)}</button>`).join(" ");
+  $("multiplier-presets").querySelectorAll("[data-mult]").forEach((b) =>
+    b.addEventListener("click", () => { S.multiplier = parseFloat(b.dataset.mult); syncEditorInputs(); refreshPricing(); }));
+  $("shipping-presets").innerHTML = [68, 72, 78].map((v) =>
+    `<button type="button" class="preset-btn${Math.abs(S.domesticShipping - v) < 0.1 ? " active" : ""}" data-ship="${v}">${v} 元</button>`).join(" ");
+  $("shipping-presets").querySelectorAll("[data-ship]").forEach((b) =>
+    b.addEventListener("click", () => { S.domesticShipping = parseFloat(b.dataset.ship); syncEditorInputs(); refreshPricing(); }));
+}
+
+function syncEditorInputs() {
+  $("url-input").value = S.url;
+  $("f-title").value = S.title;
+  $("f-description").value = S.description;
+  $("f-price-jpy").value = S.priceJpy;
+  $("f-rate").value = S.rate.toFixed(4);
+  $("f-multiplier").value = S.multiplier;
+  $("f-weight").value = S.weightKg;
+  $("f-forwarding").value = S.forwardingFee;
+  $("f-forwarding-input").value = Math.round(S.forwardingFee);
+  $("f-shipping").value = Math.round(S.domesticShipping);
+  $("f-shipping-range").value = Math.min(200, Math.max(68, S.domesticShipping));
+  renderPresets();
+  renderEditorMeta();
+}
+
+function renderEditorMeta() {
+  const chip = $("title-source");
+  chip.hidden = !S.sourceLabel;
+  chip.textContent = S.sourceLabel || "";
+  $("image-count").textContent = `${S.imageUrls.length} 張高解析度圖片（已啟用本機快取）`;
+  const banner = $("editing-banner");
+  banner.hidden = !S.editingTitle;
+  if (S.editingTitle) $("editing-banner-text").textContent = `✏️ 正在修改已上架商品：「${S.editingTitle}」`;
+  $("url-changed-note").hidden = !urlChanged();
+  $("url-changed-note").textContent = URL_CHANGED_NOTE;
+  $("scraping-note").hidden = !S.scraping;
+  $("scraping-note").textContent = SCRAPING_LOCK_NOTE;
+  $("url-input").title = S.scraping ? SCRAPING_LOCK_NOTE : "";
+  const pause = $("pause-box");
+  pause.hidden = !S.scrapePaused;
+  if (S.scrapePaused) $("pause-text").textContent = `⏸ ${S.scrapePaused}`;
+  renderImageList();
+  renderSubmitRow();
+  renderButtons();
+  renderMarkdownPreview();
+}
+
+function renderSubmitRow() {
+  const canSubmit = !S.isBusy && !urlChanged() && S.title.trim() !== "";
+  const row = $("submit-row");
+  if (S.editingId && S.editingTitle) {
+    row.innerHTML = `<button type="button" class="btn btn-relist btn-big" id="btn-relist" ${canSubmit ? "" : "disabled"}>📥 重新匯出 Shopify CSV（匯入時勾選覆寫同 Handle 商品）</button>`;
+    $("btn-relist").addEventListener("click", relist);
+  } else {
+    row.innerHTML = `
+      <button type="button" class="btn btn-primary btn-big" id="btn-create" ${canSubmit ? "" : "disabled"}>🛒 確認運費並開 Shopify 新增商品頁自動填寫</button>
+      <button type="button" class="btn btn-big" id="btn-csv" ${canSubmit ? "" : "disabled"}>📥 匯出 CSV（備用）</button>`;
+    $("btn-create").addEventListener("click", createShopify);
+    $("btn-csv").addEventListener("click", exportCsv);
+  }
+}
+
+function renderButtons() {
+  const busy = S.isBusy;
+  const translating = S.isTranslating;
+  const rerendering = window.Review && window.Review.isRerendering();
+  // 抓取中鎖定網址欄與商品欄位（裁示 31）
+  $("url-input").disabled = S.scraping;
+  $("editor-fieldset").disabled = S.scraping;
+  $("force-scrape").disabled = !S.chromeConnected || busy || !S.urlCheck.ok;
+  $("force-scrape").title = S.urlCheck.ok ? "" : S.urlCheck.error;
+
+  const blocked = productBlockReason();
+  const canTranslate = !busy && !translating && !rerendering && !blocked;
+  const btns = S.translateBtns;
+  const textBtn = $("btn-translate-text");
+  const imgBtn = $("btn-translate-images");
+  if (btns) {
+    textBtn.textContent = btns.text_look.label;
+    textBtn.style.background = `rgb(${btns.text_look.rgb.join(",")})`;
+    imgBtn.textContent = btns.image_look.label;
+    imgBtn.style.background = `rgb(${btns.image_look.rgb.join(",")})`;
+  }
+  textBtn.disabled = !canTranslate;
+  imgBtn.disabled = !(canTranslate && S.imageUrls.length > 0);
+  const reviewBtn = $("btn-goto-review");
+  reviewBtn.style.background = `rgb(${S.reviewRgb.join(",")})`;
+  reviewBtn.style.color = "#fff";
+  reviewBtn.disabled = !!blocked;
+  const lockHint = blocked || (btns ? btns.running_hint : null);
+  // 不能按的原因已顯示在 X／Threads 按鍵旁邊，這裡只顯示「另一顆翻譯中」，
+  // 免得同一句話出現三次（舊版鎖定原因只放 hover 提示）
+  $("translate-lock-hint").textContent = (btns && btns.running_hint) || "";
+  textBtn.title = lockHint || "";
+  imgBtn.title = lockHint || "";
+  reviewBtn.title = blocked || "";
+
+  const gateOk = !blocked && S.gate && S.gate.ok;
+  const gateReason = blocked || (S.gate && !S.gate.ok ? S.gate.reason : "");
+  for (const [btnId, reasonId] of [["btn-xpost", "x-gate-reason"], ["btn-threads", "threads-gate-reason"]]) {
+    const btn = $(btnId);
+    if (!btn.dataset.defaultTitle) btn.dataset.defaultTitle = btn.title;
+    btn.disabled = !gateOk || busy || translating;
+    const el = $(reasonId);
+    el.textContent = gateReason ? `⛔ ${gateReason.split("\n")[0]}` : "";
+    btn.title = gateReason || btn.dataset.defaultTitle;
+  }
+  renderChrome();
+}
+
+/* 翻譯按鍵三態（Rust 讀 DB 計算） */
+let translateBtnsSeq = 0;
+async function refreshTranslateButtons() {
+  const seq = ++translateBtnsSeq;
+  try {
+    const v = await invoke("translate_buttons", {
+      url: S.url.trim(), imageUrls: S.imageUrls, running: S.translatingJob,
+    });
+    if (seq !== translateBtnsSeq) return;
+    S.translateBtns = v;
+  } catch (_) { /* 讀不到就維持舊外觀 */ }
+  renderButtons();
+}
+
+/* X／Threads 啟用條件（Rust 端快取，狀態列文字有變才重查） */
+let gateSeq = 0;
+async function refreshGate() {
+  if (productBlockReason()) { renderButtons(); return; }
+  const seq = ++gateSeq;
+  try {
+    const v = await invoke("post_gate", {
+      url: S.url.trim(), imageUrls: S.imageUrls, statusText: S.statusText,
+    });
+    if (seq !== gateSeq) return;
+    S.gate = v;
+  } catch (_) { /* 維持舊結果 */ }
+  renderButtons();
+}
+
+async function refreshUrlCheck() {
+  try {
+    S.urlCheck = await invoke("check_url", { url: S.url.trim() });
+  } catch (_) { S.urlCheck = { ok: false, error: "" }; }
+  renderButtons();
+}
+
+/* 售價與 61 欄（Rust 計算） */
+let pricingSeq = 0;
+async function refreshPricing() {
+  const seq = ++pricingSeq;
+  try {
+    const p = await invoke("pricing", {
+      priceJpy: S.priceJpy, rate: S.rate, multiplier: S.multiplier,
+      weightKg: S.weightKg, forwardingFeeTwd: S.forwardingFee,
+      domesticShippingTwd: S.domesticShipping,
+    });
+    if (seq !== pricingSeq) return;
+    S.totalTwd = p.total_twd;
+    $("price-jpy-hint").textContent = `折合台幣約 ${p.jpy_twd.toFixed(1)} TWD`;
+    $("rate-hint").textContent = `1 JPY = ${S.rate.toFixed(4)} TWD`;
+    $("multiplier-hint").textContent =
+      `¥${S.priceJpy.toFixed(0)} × ${S.rate.toFixed(4)} × ${S.multiplier} = ${p.base_twd.toFixed(1)} TWD`;
+    $("weight-hint").textContent = `海運 170/kg = ${p.sea_freight_twd.toFixed(1)} TWD`;
+    $("forwarding-hint").textContent = `目前設定：${S.forwardingFee.toFixed(0)} TWD（可拖動或直接輸入）`;
+    $("shipping-hint").textContent = `目前選擇：${S.domesticShipping.toFixed(0)} TWD`;
+    $("price-total").textContent = `NT$ ${p.total_twd.toFixed(0)}`;
+  } catch (_) { /* 忽略 */ }
+  refreshFields61();
+}
+
+let fieldsSeq = 0;
+async function refreshFields61() {
+  const seq = ++fieldsSeq;
+  try {
+    const v = await invoke("fields61", {
+      title: S.title, description: S.description, totalTwd: S.totalTwd,
+      weightKg: S.weightKg, imageUrls: S.imageUrls, amazonUrl: S.url,
+      overrides: S.overrides,
+    });
+    if (seq !== fieldsSeq) return;
+    S.fields61 = v;
+    renderFields61();
+  } catch (_) { /* 忽略 */ }
+}
+
+function renderFields61() {
+  const data = S.fields61;
+  if (!data) return;
+  const overridden = Object.keys(S.overrides).length;
+  $("fields61-title").textContent =
+    `📋 Shopify 商品完整 ${data.rows.length} 欄位預填 / 編輯總覽（已賦值 ${data.populated} 欄 / 已自訂 ${overridden} 欄）`;
+  $("fields61-restore-all").hidden = overridden === 0;
+  const rows = data.rows.filter((r) => !S.showOnlyFilled || r.value !== "");
+  $("fields61-body").innerHTML = rows.map((r) => {
+    const state = r.is_overridden
+      ? `<span class="state-overridden">已自訂</span> <button type="button" class="btn btn-ghost btn-sm" data-restore="${r.index}">還原</button>`
+      : r.value === ""
+        ? `<span class="state-auto">留空</span>`
+        : `<span class="state-custom">自動帶入</span>`;
+    return `<tr>
+      <td class="col-idx">${String(r.index).padStart(2, "0")}</td>
+      <td class="col-group">${esc(r.group)}</td>
+      <td class="col-name">${esc(r.field_name)}</td>
+      <td><input type="text" class="input field61-input" data-index="${r.index}" value="${esc(r.value)}" placeholder="（留空，點擊可輸入自訂內容）"></td>
+      <td class="col-state">${state}</td>
+    </tr>`;
+  }).join("");
+  $("fields61-body").querySelectorAll(".field61-input").forEach((input) => {
+    input.addEventListener("change", () => {
+      const idx = Number(input.dataset.index);
+      const row = S.fields61.rows.find((r) => r.index === idx);
+      if (!row) return;
+      if (input.value === row.default_value) delete S.overrides[idx];
+      else S.overrides[idx] = input.value;
+      refreshFields61();
+    });
+  });
+  $("fields61-body").querySelectorAll("[data-restore]").forEach((b) =>
+    b.addEventListener("click", () => { delete S.overrides[Number(b.dataset.restore)]; refreshFields61(); }));
+}
+
+/* 圖片清單 */
+function renderImageList() {
+  const wrap = $("image-list-wrap");
+  if (S.imageUrls.length === 0 && S.originalImageUrls.length === 0) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  const removed = Math.max(0, S.originalImageUrls.length - S.imageUrls.length);
+  $("image-list-label").textContent = removed > 0
+    ? `🖼 全部抓取圖片清單（上傳 ${S.imageUrls.length} 張，已移除 ${removed} 張）：`
+    : `🖼 全部抓取圖片清單（共 ${S.imageUrls.length} 張）：`;
+  $("restore-images").hidden = removed === 0;
+  $("image-list").innerHTML = S.imageUrls.map((url, i) => `
+    <div class="image-row">
+      <img src="${esc(url)}" alt="圖 ${i + 1}" loading="lazy">
+      <span class="img-idx">圖 ${String(i + 1).padStart(2, "0")}</span>
+      <button type="button" class="btn btn-danger-outline btn-sm" data-remove-img="${i}">🗑 移除這張</button>
+      <span class="img-url">${esc(url)}</span>
+    </div>`).join("");
+  $("image-list").querySelectorAll("[data-remove-img]").forEach((b) =>
+    b.addEventListener("click", () => {
+      S.imageUrls.splice(Number(b.dataset.removeImg), 1);
+      renderEditorMeta();
+      refreshPricing();
+      refreshTranslateButtons();
+      refreshGate();
+    }));
+}
+
+/* Markdown 預覽（與舊版 render_markdown_preview 相同的簡化渲染） */
+function mdInline(text) {
+  return esc(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+}
+function renderMarkdown(md) {
+  const lines = String(md || "").split("\n");
+  let html = "";
+  let inList = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    const bullet = line.startsWith("- ") ? line.slice(2)
+      : line.startsWith("* ") ? line.slice(2)
+      : line.startsWith("・") ? line.slice(1) : null;
+    if (bullet !== null) {
+      if (!inList) { html += "<ul>"; inList = true; }
+      html += `<li>${mdInline(bullet.trim())}</li>`;
+      continue;
+    }
+    if (inList) { html += "</ul>"; inList = false; }
+    if (!line) continue;
+    if (line.startsWith("### ")) html += `<h3>${mdInline(line.slice(4).trim())}</h3>`;
+    else if (line.startsWith("## ")) html += `<h2>${mdInline(line.slice(3).trim())}</h2>`;
+    else if (line.startsWith("# ")) html += `<h2>${mdInline(line.slice(2).trim())}</h2>`;
+    else if (line === "---" || line === "***") html += "<hr>";
+    else if (raw.startsWith("  ")) html += `<p class="cont">${mdInline(line)}</p>`;
+    else html += `<p>${mdInline(line)}</p>`;
+  }
+  if (inList) html += "</ul>";
+  return html;
+}
+function renderMarkdownPreview() {
+  const el = $("md-preview");
+  if (!S.description.trim()) {
+    el.innerHTML = `<p class="md-empty">（尚無產品描述內容，抓取商品或在上方輸入 Markdown 後會即時排版顯示）</p>`;
+  } else {
+    el.innerHTML = renderMarkdown(S.description);
+  }
+}
+
+/* ── 編輯器欄位事件 ─────────────────────────────────── */
+$("f-title").addEventListener("input", (e) => { S.title = e.target.value; renderSubmitRow(); renderButtons(); refreshFields61(); });
+$("f-description").addEventListener("input", (e) => {
+  S.description = e.target.value;
+  renderMarkdownPreview();
+  refreshFields61();
+});
+function bindNumber(id, apply) {
+  $(id).addEventListener("input", (e) => {
+    const v = parseFloat(e.target.value);
+    if (Number.isFinite(v)) apply(v);
+    refreshPricing();
+  });
+}
+bindNumber("f-price-jpy", (v) => { S.priceJpy = v; });
+bindNumber("f-rate", (v) => { if (v > 0) S.rate = v; });
+bindNumber("f-multiplier", (v) => { if (v >= 0) { S.multiplier = v; renderPresets(); } });
+bindNumber("f-weight", (v) => { S.weightKg = v; });
+bindNumber("f-forwarding", (v) => { S.forwardingFee = v; $("f-forwarding-input").value = Math.round(v); });
+bindNumber("f-forwarding-input", (v) => { if (v >= 0) { S.forwardingFee = v; $("f-forwarding").value = v; } });
+bindNumber("f-shipping", (v) => {
+  if (v >= 0) {
+    S.domesticShipping = v;
+    $("f-shipping-range").value = Math.min(200, Math.max(68, v));
+    renderPresets();
+  }
+});
+$("f-shipping-range").addEventListener("input", (e) => {
+  S.domesticShipping = parseFloat(e.target.value) || 0;
+  $("f-shipping").value = Math.round(S.domesticShipping);
+  renderPresets();
+  refreshPricing();
+});
+$("fields61-only-filled").addEventListener("change", (e) => { S.showOnlyFilled = e.target.checked; renderFields61(); });
+$("fields61-restore-all").addEventListener("click", () => { S.overrides = {}; refreshFields61(); });
+$("restore-images").addEventListener("click", () => {
+  S.imageUrls = [...S.originalImageUrls];
+  renderEditorMeta();
+  refreshPricing();
+  refreshTranslateButtons();
+  refreshGate();
+});
+$("btn-rate-update").addEventListener("click", () => {
+  S.rateStatus = "⏳ 正在取得最新匯率...";
+  renderStatus();
+  invoke("fetch_rate", { forceRefresh: true });
+});
+$("clear-cache").addEventListener("click", async () => {
+  try {
+    const v = await invoke("clear_cache");
+    S.cacheCount = 0;
+    S.lastLoadedFromCache = false;
+    setStatus(`🧹 已清除 ${v.deleted} 筆商品抓取快取，下次將重新連線抓取。`);
+  } catch (_) { /* 舊版失敗時不顯示訊息 */ }
+  renderChrome();
+});
+$("cancel-edit").addEventListener("click", () => {
+  resetEditor();
+  setStatus("已切回全新商品上架模式。");
+});
+
+/* ── 抓取 ───────────────────────────────────────────── */
+function triggerScrape(url, forceRefresh) {
+  S.isBusy = true;
+  S.scraping = true;
+  S.lastAutoScrapedUrl = url;
+  setStatus(forceRefresh
+    ? "⏳ 正在重新讀取 Amazon 商品頁（有進度就一直等，完全沒進度滿 90 秒才暫停）..."
+    : "⏳ 正在查詢本機快取 / Amazon 商品資料...");
+  renderEditorMeta();
+  invoke("scrape", { url, forceRefresh });
+}
+
+async function requestScrape(url, forceRefresh) {
+  let check;
+  try {
+    check = await invoke("scrape_guard_check", {
+      loaded: S.loadedSnapshot, loadedUrl: S.loadedUrl,
+      now: snapshot(), currentUrl: S.url,
+    });
+  } catch (_) {
+    triggerScrape(url, forceRefresh);
+    return;
+  }
+  if (check.unsaved) {
+    const yes = await askConfirm("有未存的修改", [
+      "畫面上的商品有還沒存的修改。",
+      "抓取新網址後（不論成功、暫停或失敗），這些修改都會被蓋掉或清掉。確定要抓嗎？",
+    ], "放棄修改並抓取", "取消（保留我的修改）");
+    if (!yes) {
+      S.url = check.url_after_cancel;
+      syncEditorInputs();
+      setStatus("已取消抓取，你的修改保留；網址欄已改回目前這件商品的網址。");
+      refreshUrlCheck();
+      refreshGate();
+      return;
+    }
+  }
+  triggerScrape(url, forceRefresh);
+}
+
+$("url-input").addEventListener("input", (e) => {
+  S.url = e.target.value;
+  refreshUrlCheck();
+  renderEditorMeta();
+  refreshTranslateButtons();
+  refreshGate();
+  window.Post.onUrlChanged();
+});
+$("url-input").addEventListener("keydown", async (e) => {
+  if (e.key !== "Enter" || S.isBusy) return;
+  const trimmed = S.url.trim();
+  const check = await invoke("check_url", { url: trimmed }).catch(() => ({ ok: true }));
+  if (check.ok) requestScrape(trimmed, false);
+  else setStatus(`⚠ ${check.error}`);
+});
+$("force-scrape").addEventListener("click", () => requestScrape(S.url.trim(), true));
+$("pause-resume").addEventListener("click", () => {
+  S.scrapePaused = null;
+  S.isBusy = true;
+  S.scraping = true;
+  setStatus("⏳ 繼續等同一個 Amazon 分頁...");
+  renderEditorMeta();
+  invoke("scrape_resume");
+});
+$("pause-abandon").addEventListener("click", () => {
+  S.scrapePaused = null;
+  renderEditorMeta();
+  invoke("scrape_abandon");
+});
+
+/* ── 翻譯 ───────────────────────────────────────────── */
+$("btn-translate-text").addEventListener("click", async () => {
+  const url = S.url.trim();
+  const edited = await invoke("retranslate_needs_confirm", { url }).catch(() => false);
+  if (edited) {
+    const yes = await askConfirm("確認重翻文字", [
+      "你在「翻譯審閱」改過的文字譯文，重翻後會被新的機器譯文覆蓋。",
+      "確定要重翻嗎？",
+    ], "覆蓋並重翻", "取消（保留我的修改）");
+    if (!yes) { setStatus("已取消重翻，你的修改保留。"); return; }
+  }
+  S.isTranslating = true;
+  S.translatingJob = "text";
+  const v = await invoke("start_retranslate", { url });
+  setStatus(v.status);
+  refreshTranslateButtons();
+  renderButtons();
+});
+
+$("btn-translate-images").addEventListener("click", async () => {
+  const url = S.url.trim();
+  const allDone = S.translateBtns && S.translateBtns.images_all_done;
+  if (allDone) {
+    const yes = await askConfirm("確認整批重翻圖片", [
+      `這 ${S.imageUrls.length} 張圖都已翻過。要整批重翻嗎？（每張約 12 秒，會用到 Claude 額度）`,
+      "重翻會覆蓋你對圖片譯文的修改與「併入說明」勾選；已上傳的翻譯圖保留。",
+    ], "整批重翻", "取消");
+    if (!yes) { setStatus("已取消重翻圖片。"); return; }
+  }
+  S.isTranslating = true;
+  S.translatingJob = "images";
+  const v = await invoke("start_image_translate", {
+    url, imageUrls: S.imageUrls, force: !!allDone, only: null,
+  });
+  if (v.status) setStatus(v.status);
+  refreshTranslateButtons();
+  renderButtons();
+});
+
+$("btn-goto-review").addEventListener("click", () => switchTab("review"));
+$("btn-xpost").addEventListener("click", () => window.Post.openX());
+$("btn-threads").addEventListener("click", () => window.Post.openThreads());
+
+/* ── 建立／匯出／重新上架 ───────────────────────────── */
+function nowTimestamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function buildProduct(id) {
+  return {
+    id,
+    amazon_url: S.url.trim(),
+    title: S.title.trim(),
+    description_text: S.description,
+    price_jpy: S.priceJpy,
+    jpy_to_twd_rate: S.rate,
+    multiplier: S.multiplier,
+    weight_kg: S.weightKg,
+    forwarding_fee_twd: S.forwardingFee,
+    domestic_shipping_twd: S.domesticShipping,
+    final_price_twd: S.totalTwd,
+    image_urls: [...S.imageUrls],
+    shopify_field_overrides: { ...S.overrides },
+    updated_at: nowTimestamp(),
+  };
+}
+function newProductId() {
+  return String(Math.floor(Date.now() / 1000));
+}
+function createShopify() {
+  S.isBusy = true;
+  const item = buildProduct(newProductId());
+  S.fillProgress = null;
+  setStatus(`正在開 Shopify 新增商品頁並填寫、上傳 ${item.image_urls.length} 張圖片（圖多時約 1～3 分鐘），請稍候…`);
+  renderEditorMeta();
+  invoke("create_shopify", { product: item });
+}
+function exportCsv() {
+  S.isBusy = true;
+  setStatus("⏳ 正在生成 Shopify 官方標準 CSV 檔案...");
+  renderEditorMeta();
+  invoke("export_csv", { product: buildProduct(newProductId()) });
+}
+function relist() {
+  S.isBusy = true;
+  setStatus(`⏳ 正在 Shopify 搜尋「${S.editingTitle}」取得編號並刪除後重新上架...`);
+  renderEditorMeta();
+  invoke("relist_shopify", { product: buildProduct(S.editingId) });
+}
+
+function resetEditor() {
+  S.url = "";
+  S.lastAutoScrapedUrl = "";
+  S.title = "";
+  S.description = "";
+  S.priceJpy = 0;
+  S.multiplier = 1.3;
+  S.weightKg = 0.5;
+  S.forwardingFee = 500;
+  S.domesticShipping = 68;
+  S.imageUrls = [];
+  S.originalImageUrls = [];
+  S.overrides = {};
+  S.lastLoadedFromCache = false;
+  S.editingId = null;
+  S.editingTitle = null;
+  S.sourceLabel = null;
+  window.Review.reset();
+  forgetLoaded();
+  syncEditorInputs();
+  refreshPricing();
+  refreshTranslateButtons();
+  refreshUrlCheck();
+}
+
+function loadIntoEditor(item) {
+  S.url = item.amazon_url;
+  S.lastAutoScrapedUrl = item.amazon_url;
+  S.title = item.title;
+  S.description = item.description_text;
+  S.priceJpy = item.price_jpy;
+  S.rate = item.jpy_to_twd_rate;
+  S.multiplier = item.multiplier;
+  S.weightKg = item.weight_kg;
+  S.forwardingFee = item.forwarding_fee_twd;
+  S.domesticShipping = item.domestic_shipping_twd;
+  S.imageUrls = [...item.image_urls];
+  S.originalImageUrls = [...item.image_urls];
+  S.overrides = { ...(item.shopify_field_overrides || {}) };
+  S.lastLoadedFromCache = true;
+  S.editingId = item.id;
+  S.editingTitle = item.title;
+  S.sourceLabel = S.listedSites[item.id] || null;
+  window.Review.reset();
+  rememberLoaded();
+  syncEditorInputs();
+  refreshPricing();
+  refreshTranslateButtons();
+  refreshUrlCheck();
+  refreshGate();
+  switchTab("editor");
+  setStatus(`📝 已從資料庫載入「${item.title}」（0ms 秒開），修改後請點擊下方「重新上架」。`);
+}
+
+/* ── 已上架清單 ─────────────────────────────────────── */
+$("listed-search").addEventListener("input", (e) => {
+  S.listedSearch = e.target.value;
+  $("listed-clear-search").hidden = !S.listedSearch;
+  renderListed();
+});
+$("listed-clear-search").addEventListener("click", () => {
+  S.listedSearch = "";
+  $("listed-search").value = "";
+  $("listed-clear-search").hidden = true;
+  renderListed();
+});
+function renderListed() {
+  if (S.listedProducts.length === 0) {
+    $("listed-list").innerHTML =
+      `<div class="listed-empty">目前尚無已上架紀錄。當你在「新增 / 編輯上架」填入 Shopify 後，商品會自動保存在 SQLite 資料庫中。</div>`;
+    return;
+  }
+  const filter = S.listedSearch.trim().toLowerCase();
+  const items = S.listedProducts.filter((p) => !filter || p.title.toLowerCase().includes(filter));
+  $("listed-list").innerHTML = items.map((p) => `
+    <div class="listed-card">
+      ${p.image_urls.length ? `<img src="${esc(p.image_urls[0])}" alt="" loading="lazy">` : ""}
+      <div class="listed-body">
+        ${S.listedSites[p.id] ? `<span class="source-chip">${esc(S.listedSites[p.id])}</span>` : ""}
+        <div class="listed-title">${esc(p.title)}</div>
+        <div class="listed-meta">售價：NT$ ${p.final_price_twd.toFixed(0)}　|　原價：¥${p.price_jpy.toFixed(0)} × ${p.jpy_to_twd_rate.toFixed(4)} × ${p.multiplier}　|　重量：${p.weight_kg.toFixed(2)}kg　|　台灣運費：${p.domestic_shipping_twd.toFixed(0)}元</div>
+        <div class="listed-meta">最後更新：${esc(p.updated_at)}</div>
+      </div>
+      <div class="listed-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-load="${esc(p.id)}">📝 載入修改 / 重新上架</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" data-delete="${esc(p.id)}">🗑 移除紀錄</button>
+      </div>
+    </div>`).join("");
+  $("listed-list").querySelectorAll("[data-load]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const item = S.listedProducts.find((p) => p.id === b.dataset.load);
+      if (item) loadIntoEditor(item);
+    }));
+  $("listed-list").querySelectorAll("[data-delete]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const v = await invoke("delete_listed", { id: b.dataset.delete });
+      S.listedProducts = v.listed_products;
+      S.listedSites = v.listed_sites;
+      renderListed();
+      renderChrome();
+      setStatus("已從 SQLite 資料庫移除該筆紀錄。");
+    }));
+}
+
+/* ── 背景工作事件 ───────────────────────────────────── */
+async function onWorkerMsg(p) {
+  switch (p.type) {
+    case "connected":
+      S.chromeConnected = p.ok;
+      setStatus(p.text);
+      renderButtons();
+      break;
+    case "rate":
+      if (p.ok) {
+        S.rate = p.rate;
+        $("f-rate").value = p.rate.toFixed(4);
+        S.rateStatus = p.from_cache
+          ? `⚡ 快取匯率：1 JPY = ${p.rate.toFixed(4)} TWD`
+          : `🟢 最新即時匯率：1 JPY = ${p.rate.toFixed(4)} TWD`;
+        refreshPricing();
+      } else {
+        S.rateStatus = `⚠️ ${p.error}（目前預設 ${S.rate.toFixed(4)}）`;
+      }
+      renderStatus();
+      break;
+    case "status":
+      setStatus(p.text);
+      break;
+    case "scraped": {
+      S.isBusy = false;
+      S.scraping = false;
+      S.scrapePaused = null;
+      S.cacheCount = p.cache_count;
+      if (p.ok) {
+        // worker 接著在背景翻譯，結束時送 translated
+        S.isTranslating = true;
+        S.translatingJob = "text";
+        window.Review.reset();
+        S.sourceLabel = (await invoke("source_site", { url: S.url }).catch(() => null)) || null;
+        S.title = p.product.title;
+        S.description = p.product.description_text;
+        S.priceJpy = p.product.price_jpy;
+        S.weightKg = p.product.weight_kg;
+        S.originalImageUrls = [...p.product.image_urls];
+        S.imageUrls = [...p.product.image_urls];
+        S.overrides = {};
+        S.editingId = null;
+        S.editingTitle = null;
+        rememberLoaded();
+        let text;
+        if (p.cached_at) {
+          S.lastLoadedFromCache = true;
+          text = `⚡ 命中本機快取秒開（快取時間：${p.cached_at}，共 ${S.imageUrls.length} 張圖）！若要重抓最新網頁請按「強制重抓」。`;
+        } else {
+          S.lastLoadedFromCache = false;
+          text = `✅ 線上抓取成功並已寫入本機快取（共 ${S.imageUrls.length} 張圖片）！下次貼上同網址將 0 秒載入。`;
+        }
+        if (p.notes && p.notes.length) text += `　⚠️ ${p.notes.join("；")}`;
+        setStatus(text);
+        syncEditorInputs();
+        refreshPricing();
+      } else {
+        clearProductData();
+        setStatus(`❌ 抓取失敗：${p.error}`);
+        syncEditorInputs();
+        refreshPricing();
+      }
+      refreshTranslateButtons();
+      refreshGate();
+      renderChrome();
+      break;
+    }
+    case "scrape_paused":
+      S.isBusy = false;
+      S.scraping = false;
+      setStatus(`⚠ 抓取暫停：${p.message}`);
+      S.scrapePaused = p.message;
+      clearProductData();
+      syncEditorInputs();
+      refreshPricing();
+      renderButtons();
+      break;
+    case "scrape_abandoned":
+      S.isBusy = false;
+      S.scraping = false;
+      S.scrapePaused = null;
+      clearProductData();
+      setStatus(ABANDONED_STATUS);
+      syncEditorInputs();
+      refreshPricing();
+      renderButtons();
+      break;
+    case "created": {
+      S.isBusy = false;
+      // 填完保留最後的圖片進度條；沒有張數的步驟才清掉
+      if (!S.fillProgress || S.fillProgress.total === 0) S.fillProgress = null;
+      if (p.ok) {
+        rememberSaved(p.product);
+        S.listedProducts = p.listed_products;
+        S.listedSites = p.listed_sites;
+        setStatus(p.message);
+      } else {
+        setStatus(`❌ 上架失敗：${p.error}`);
+      }
+      renderEditorMeta();
+      renderStatus();
+      if (S.tab === "listed") renderListed();
+      break;
+    }
+    case "relisted": {
+      S.isBusy = false;
+      if (p.ok) {
+        S.listedProducts = p.listed_products;
+        S.listedSites = p.listed_sites;
+        S.editingId = null;
+        S.editingTitle = null;
+        rememberSaved(p.product);
+        setStatus(p.message);
+      } else {
+        setStatus(`❌ 重新上架失敗：${p.error}`);
+      }
+      renderEditorMeta();
+      if (S.tab === "listed") renderListed();
+      break;
+    }
+    case "pending_cleanup":
+      S.pendingCleanup = p.ok ? { ok: true, count: p.count } : { ok: false, error: p.error };
+      renderStatus();
+      break;
+    case "fill_progress": {
+      setStatus(`正在${p.step}`);
+      // 上傳之後的步驟沒有張數：保留圖片進度條，不被蓋掉
+      const keepUpload = p.total === 0 && S.fillProgress && S.fillProgress.total > 0;
+      if (!keepUpload) S.fillProgress = { step: p.step, done: p.done, total: p.total };
+      renderStatus();
+      break;
+    }
+    case "translated": {
+      S.isTranslating = false;
+      S.translatingJob = null;
+      setStatus(p.text);
+      refreshTranslateButtons();
+      renderButtons();
+      window.Review.onTranslated(p.text);
+      break;
+    }
+    case "x_filled":
+      window.Post.onXFilled(p);
+      break;
+    case "threads_filled":
+      window.Post.onThreadsFilled(p);
+      break;
+  }
+}
+
+/* ── 拖放檔案（審閱頁上傳翻譯圖；其他分頁忽略，與舊版相同） ── */
+async function setupDragDrop() {
+  try {
+    await getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type !== "drop") return;
+      const paths = event.payload.paths || [];
+      if (paths.length === 0 || S.tab !== "review") return;
+      window.Review.onDropFile(paths[0]);
+    });
+  } catch (_) { /* 拖放不可用時仍可按上傳鍵選檔 */ }
+}
+
+/* ── 啟動 ───────────────────────────────────────────── */
+async function init() {
+  const v = await invoke("initial_state");
+  $("version-label").textContent = `v${v.version}`;
+  document.title = `Shopify 自動上架系統 v${v.version}`;
+  S.cacheCount = v.cache_count;
+  S.listedProducts = v.listed_products;
+  S.listedSites = v.listed_sites;
+  S.barColors = v.bar_colors;
+  S.reviewRgb = v.review_rgb;
+  S.platformWindows = v.platform_windows;
+  if (v.cached_rate) {
+    S.rate = v.cached_rate.rate;
+    S.rateStatus = `⚡ 快取匯率：1 JPY = ${v.cached_rate.rate.toFixed(4)} TWD（${v.cached_rate.ts}）`;
+  }
+  await listen("worker-msg", (e) => onWorkerMsg(e.payload));
+  await listen("rerender-done", (e) => window.Review.onRerenderDone(e.payload));
+  syncEditorInputs();
+  refreshPricing();
+  refreshTranslateButtons();
+  refreshUrlCheck();
+  renderStatus();
+  renderChrome();
+  setupDragDrop();
+}
+
+window.App = {
+  S, $, esc, invoke, convertFileSrc, askConfirm, setStatus,
+  switchTab, renderButtons, refreshTranslateButtons, refreshGate,
+  productBlockReason, urlChanged, normalizeAmazonUrl, renderMarkdown, mdInline,
+  syncEditorInputs, refreshPricing,
+  markDescriptionSaved() {
+    if (S.loadedSnapshot) S.loadedSnapshot.description = S.description;
+  },
+};
+init();

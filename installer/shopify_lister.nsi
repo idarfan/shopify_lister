@@ -2,6 +2,8 @@
 ; 使用者裁示（2026-12-03）：只裝給自己（%LOCALAPPDATA%\ShopifyLister，不需管理員）；
 ; 第一次安裝時從舊資料夾 %USERPROFILE%\shopify_lister 搬 products.db 與 image_cache；不放 Chrome 捷徑。
 ; 程式在工作目錄讀寫 products.db、image_cache\、shopify_csv_exports\，捷徑的「開始位置」設成安裝資料夾。
+; v0.9.0 起介面是 Tauri 2（前端打包在 exe 裡）：Windows 端需要 WebView2 runtime，
+; Windows 11 內建；安裝程式不附 WebView2，缺了程式開不起來（要先裝 Microsoft Edge WebView2 Runtime）。
 
 Unicode true
 !include "MUI2.nsh"
@@ -56,9 +58,14 @@ Function MigrateOldData
   IfFileExists "${OLD_DIR}\products.db" 0 done
   DetailPrint "從 ${OLD_DIR} 複製舊資料（舊資料夾保留不動）"
   CopyFiles /SILENT "${OLD_DIR}\products.db" "$INSTDIR"
-  IfFileExists "${OLD_DIR}\image_cache\*.*" 0 done
+  IfFileExists "${OLD_DIR}\image_cache\*.*" 0 store
   CreateDirectory "$INSTDIR\image_cache"
   CopyFiles /SILENT "${OLD_DIR}\image_cache\*.*" "$INSTDIR\image_cache"
+  store:
+  ; image_store\<ASIN>\ 是原圖／換字圖／上傳圖，有子資料夾，CopyFiles 不遞迴，改用 xcopy
+  IfFileExists "${OLD_DIR}\image_store\*.*" 0 done
+  DetailPrint "從 ${OLD_DIR} 複製 image_store（舊資料夾保留不動）"
+  ExecWait 'xcopy /E /I /Y /Q "${OLD_DIR}\image_store" "$INSTDIR\image_store"'
   done:
 FunctionEnd
 

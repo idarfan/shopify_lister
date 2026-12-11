@@ -4,7 +4,7 @@
 //! Threads 目前沒有重複填入提醒。
 
 use crate::cdp::{precheck, CDP_VERSION_URL};
-use crate::ui::WorkerMsg;
+use crate::bridge::WorkerMsg;
 use crate::xpost::images::prepare;
 use crate::xpost::threads_fill::{absolute, fill_threads_post};
 use chromiumoxide::browser::Browser;

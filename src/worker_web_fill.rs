@@ -3,7 +3,7 @@
 use crate::cdp;
 use crate::models::ListedProduct;
 use crate::shopify::{cleanup_pending_on_startup, fill_new_product_page, pending_cleanup_count, FillProgress};
-use crate::ui::WorkerMsg;
+use crate::bridge::WorkerMsg;
 use chromiumoxide::browser::Browser;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;

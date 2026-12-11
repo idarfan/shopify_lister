@@ -1,0 +1,443 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod dto;
+mod post_cmds;
+mod review_cmds;
+
+use dto::{listed_list_json, ButtonLookDto, SnapshotDto};
+use serde_json::{json, Value};
+use shopify_lister::bridge::{spawn_worker, WorkerCmd, WorkerMsg};
+use shopify_lister::db::{
+    clear_all_scrape_cache, delete_product, get_all_products, get_cached_rate,
+    get_scrape_cache_count, listed_source_sites, open_db, scrape_source_site, upsert_product,
+    DB_PATH,
+};
+use shopify_lister::models::{build_shopify_61_fields, calc_total_twd, normalize_amazon_url, ListedProduct};
+use shopify_lister::ui_logic::scrape_guard::{has_unsaved_edits, url_after_cancel, url_changed, ProductSnapshot};
+use shopify_lister::ui_logic::scrape_input::url_submit_check;
+use shopify_lister::ui_logic::status_bar::{cell_color, classify, display_text, show_on_tab, BAR_CELLS};
+use shopify_lister::ui_logic::translate_state::{image_look, running_hint, text_look, ImageProgress, TranslateJob, REVIEW_RGB};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+pub struct AppState {
+    pub cmd_tx: Sender<WorkerCmd>,
+    /// X／Threads 按鍵啟用條件的快取：網址、圖片清單、狀態列文字沒變就不重查 DB（與舊版相同）
+    pub gate_cache: Mutex<Option<post_cmds::GateCache>>,
+    /// X／Threads 預覽開啟時讀的設定（填入要用 x_image_max_bytes，渲染要用範本）
+    pub post_config: Mutex<Option<shopify_lister::xpost::config::XPostConfig>>,
+    /// 審閱頁背景重畫中的工作
+    pub rerender: Mutex<Option<shopify_lister::ui_logic::rerender::RerenderJob>>,
+}
+
+fn send(state: &State<'_, AppState>, cmd: WorkerCmd) {
+    let _ = state.cmd_tx.send(cmd);
+}
+
+/// 啟動時前端要的初始資料（與舊版 ShopifyListerApp::new 相同）
+#[tauri::command]
+fn initial_state() -> Value {
+    let cached = get_cached_rate().map(|(rate, ts)| json!({ "rate": rate, "ts": ts }));
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "cache_count": get_scrape_cache_count(),
+        "cached_rate": cached,
+        "listed_products": listed_list_json(&get_all_products().unwrap_or_default()),
+        "listed_sites": listed_source_sites(),
+        "bar_colors": (0..BAR_CELLS).map(|i| { let c = cell_color(i, BAR_CELLS); json!([c.0, c.1, c.2]) }).collect::<Vec<_>>(),
+        "review_rgb": [REVIEW_RGB.0, REVIEW_RGB.1, REVIEW_RGB.2],
+        "platform_windows": cfg!(windows),
+    })
+}
+
+#[tauri::command]
+fn fetch_rate(state: State<'_, AppState>, force_refresh: bool) {
+    send(&state, WorkerCmd::FetchRate { force_refresh });
+}
+
+#[tauri::command]
+fn scrape(state: State<'_, AppState>, url: String, force_refresh: bool) {
+    send(&state, WorkerCmd::Scrape { url, force_refresh });
+}
+
+#[tauri::command]
+fn scrape_resume(state: State<'_, AppState>) {
+    send(&state, WorkerCmd::ScrapeResume);
+}
+
+#[tauri::command]
+fn scrape_abandon(state: State<'_, AppState>) {
+    send(&state, WorkerCmd::ScrapeAbandon);
+}
+
+/// 網址欄 Enter 檢查（完整 Amazon 商品頁網址才抓）
+#[tauri::command]
+fn check_url(url: String) -> Value {
+    match url_submit_check(&url) {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+/// 抓取前檢查：有未存修改、網址已改（判斷在 ui_logic，與舊版相同）
+#[tauri::command]
+fn scrape_guard_check(
+    loaded: Option<SnapshotDto>,
+    loaded_url: Option<String>,
+    now: SnapshotDto,
+    current_url: String,
+) -> Value {
+    let loaded_snap: Option<ProductSnapshot> = loaded.as_ref().map(ProductSnapshot::from);
+    let now_snap = ProductSnapshot::from(&now);
+    json!({
+        "unsaved": has_unsaved_edits(loaded_snap.as_ref(), &now_snap),
+        "url_changed": url_changed(loaded_url.as_deref(), &current_url),
+        "url_after_cancel": url_after_cancel(loaded_url.as_deref(), &current_url),
+    })
+}
+
+#[tauri::command]
+fn clear_cache() -> Result<Value, String> {
+    let deleted = clear_all_scrape_cache().map_err(|e| format!("{:#}", e))?;
+    Ok(json!({ "deleted": deleted, "cache_count": get_scrape_cache_count() }))
+}
+
+#[tauri::command]
+fn source_site(url: String) -> Option<String> {
+    scrape_source_site(&url)
+}
+
+/// 翻譯按鍵三態與進度（讀 DB；讀不到當作未翻譯，按鈕仍可按）
+#[tauri::command]
+fn translate_buttons(url: String, image_urls: Vec<String>, running: Option<String>) -> Value {
+    let key = normalize_amazon_url(&url);
+    let conn = open_db(Path::new(DB_PATH)).ok();
+    let text_done = conn
+        .as_ref()
+        .and_then(|c| shopify_lister::db::translation_store::text_translation_done(c, &key).ok())
+        .unwrap_or(false);
+    let images = conn
+        .as_ref()
+        .and_then(|c| shopify_lister::db::image_text_store::list_images(c, &key, &image_urls).ok())
+        .map(|list| ImageProgress {
+            stored: list.len(),
+            translated: list.iter().filter(|i| i.text_translated).count(),
+        })
+        .unwrap_or_default();
+    let job = match running.as_deref() {
+        Some("text") => Some(TranslateJob::Text),
+        Some("images") => Some(TranslateJob::Images),
+        _ => None,
+    };
+    json!({
+        "text_done": text_done,
+        "images_stored": images.stored,
+        "images_translated": images.translated,
+        "images_all_done": images.all_done(),
+        "text_look": ButtonLookDto::from(text_look(job, text_done)),
+        "image_look": ButtonLookDto::from(image_look(job, images, image_urls.len())),
+        "running_hint": running_hint(job),
+    })
+}
+
+/// 「🌐 翻譯文字」：文字有使用者修改時要先確認（會覆蓋修改，使用者裁示）
+#[tauri::command]
+fn retranslate_needs_confirm(url: String) -> bool {
+    open_db(Path::new(DB_PATH))
+        .and_then(|c| shopify_lister::db::translation_store::has_text_edits(&c, &normalize_amazon_url(&url)))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn start_retranslate(state: State<'_, AppState>, url: String) -> Value {
+    send(&state, WorkerCmd::Retranslate { url });
+    json!({ "status": "⏳ 正在準備重翻商品文字..." })
+}
+
+#[tauri::command]
+fn start_image_translate(
+    state: State<'_, AppState>,
+    url: String,
+    image_urls: Vec<String>,
+    force: bool,
+    only: Option<String>,
+) -> Value {
+    let status = if only.is_some() {
+        // 單張重翻的狀態文字由前端帶圖號（「⏳ 正在重翻圖 N...」），這裡不覆蓋
+        Value::Null
+    } else if force {
+        json!("⏳ 正在準備整批重翻圖片文字...")
+    } else {
+        json!("⏳ 正在準備翻譯圖片文字...")
+    };
+    send(&state, WorkerCmd::TranslateImages { url, image_urls, force, only });
+    json!({ "status": status })
+}
+
+/// 售價換算（與舊版相同公式，models::calc_total_twd）
+#[tauri::command]
+fn pricing(
+    price_jpy: f64,
+    rate: f64,
+    multiplier: f64,
+    weight_kg: f64,
+    forwarding_fee_twd: f64,
+    domestic_shipping_twd: f64,
+) -> Value {
+    json!({
+        "base_twd": price_jpy * rate * multiplier,
+        "jpy_twd": price_jpy * rate,
+        "sea_freight_twd": weight_kg * 170.0,
+        "total_twd": calc_total_twd(price_jpy, rate, multiplier, weight_kg, forwarding_fee_twd, domestic_shipping_twd),
+    })
+}
+
+/// Shopify 61 欄預填／編輯總覽
+#[tauri::command]
+fn fields61(
+    title: String,
+    description: String,
+    total_twd: f64,
+    weight_kg: f64,
+    image_urls: Vec<String>,
+    amazon_url: String,
+    overrides: BTreeMap<usize, String>,
+) -> Value {
+    let rows = build_shopify_61_fields(&title, &description, total_twd, weight_kg, &image_urls, &amazon_url, &overrides);
+    json!({
+        "rows": rows.iter().map(|r| json!({
+            "index": r.index,
+            "group": r.group,
+            "field_name": r.field_name,
+            "default_value": r.default_value,
+            "value": r.value,
+            "is_custom": r.is_custom,
+            "is_overridden": r.is_overridden,
+        })).collect::<Vec<_>>(),
+        "populated": rows.iter().filter(|r| !r.value.is_empty()).count(),
+    })
+}
+
+#[tauri::command]
+fn create_shopify(state: State<'_, AppState>, product: ListedProduct) {
+    send(&state, WorkerCmd::CreateShopify { product });
+}
+
+#[tauri::command]
+fn export_csv(state: State<'_, AppState>, product: ListedProduct) {
+    send(&state, WorkerCmd::ExportCsv { product });
+}
+
+#[tauri::command]
+fn relist_shopify(state: State<'_, AppState>, product: ListedProduct) {
+    send(&state, WorkerCmd::RelistShopify { product });
+}
+
+#[tauri::command]
+fn delete_listed(id: String) -> Value {
+    let _ = delete_product(&id);
+    json!({
+        "listed_products": listed_list_json(&get_all_products().unwrap_or_default()),
+        "listed_sites": listed_source_sites(),
+    })
+}
+
+/// 狀態列分類與顯示文字（uv 式標示，ui_logic::status_bar）
+#[tauri::command]
+fn status_view(text: String, reviewing: bool) -> Value {
+    let level = classify(&text);
+    json!({
+        "level": level.tag(),
+        "display": display_text(&text),
+        "show": show_on_tab(reviewing, level),
+    })
+}
+
+/// 點左邊上架用的圖：開大圖視窗（裁示 52）
+#[tauri::command]
+async fn open_image_viewer(app: AppHandle, path: String, title: String) -> Result<(), String> {
+    let label = format!(
+        "viewer-{}",
+        path.bytes().fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(u64::from(b)))
+    );
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let url = format!(
+        "viewer.html?path={}&title={}",
+        urlencoding(&path),
+        urlencoding(&title)
+    );
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
+        .title(&title)
+        .inner_size(700.0, 700.0)
+        .position(60.0, 40.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn urlencoding(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// 背景工作回報 → Tauri event。Created／Relisted 成功先存 DB（與舊版相同，不靠前端），
+/// 再把最新已上架清單一起送給前端。
+fn forward_worker_msgs(app: AppHandle, msg_rx: std::sync::mpsc::Receiver<WorkerMsg>) {
+    std::thread::spawn(move || {
+        while let Ok(msg) = msg_rx.recv() {
+            let payload = match msg {
+                WorkerMsg::Connected(ok, text) => json!({ "type": "connected", "ok": ok, "text": text }),
+                WorkerMsg::RateFetched(Ok((rate, from_cache))) => {
+                    json!({ "type": "rate", "ok": true, "rate": rate, "from_cache": from_cache })
+                }
+                WorkerMsg::RateFetched(Err(e)) => json!({ "type": "rate", "ok": false, "error": e }),
+                WorkerMsg::Status(text) => json!({ "type": "status", "text": text }),
+                WorkerMsg::Scraped { res, cache_count } => match res {
+                    Ok((p, cached_at, notes)) => json!({
+                        "type": "scraped", "ok": true, "cache_count": cache_count,
+                        "product": {
+                            "title": p.title, "price_jpy": p.price_jpy,
+                            "description_text": p.description_text, "weight_kg": p.weight_kg,
+                            "image_urls": p.image_urls,
+                        },
+                        "cached_at": cached_at, "notes": notes,
+                    }),
+                    Err(e) => json!({ "type": "scraped", "ok": false, "cache_count": cache_count, "error": e }),
+                },
+                WorkerMsg::ScrapePaused(message) => json!({ "type": "scrape_paused", "message": message }),
+                WorkerMsg::ScrapeAbandoned => json!({ "type": "scrape_abandoned" }),
+                WorkerMsg::Created(res) => created_payload("created", res),
+                WorkerMsg::Relisted(res) => created_payload("relisted", res),
+                WorkerMsg::PendingCleanup(Ok(count)) => {
+                    json!({ "type": "pending_cleanup", "ok": true, "count": count })
+                }
+                WorkerMsg::PendingCleanup(Err(e)) => {
+                    json!({ "type": "pending_cleanup", "ok": false, "error": e })
+                }
+                WorkerMsg::FillProgress(p) => {
+                    json!({ "type": "fill_progress", "step": p.step, "done": p.done, "total": p.total })
+                }
+                WorkerMsg::Translated(res) => {
+                    // 舊版：status_text = res.unwrap_or_else(|e| e)，成功失敗都是狀態列文字
+                    json!({ "type": "translated", "ok": res.is_ok(), "text": res.unwrap_or_else(|e| e) })
+                }
+                WorkerMsg::XFilled { product_key, res } => json!({
+                    "type": "x_filled", "product_key": product_key,
+                    "ok": res.is_ok(), "text": res.unwrap_or_else(|e| e),
+                }),
+                WorkerMsg::ThreadsFilled { product_key, res } => json!({
+                    "type": "threads_filled", "product_key": product_key,
+                    "ok": res.is_ok(), "text": res.unwrap_or_else(|e| e),
+                }),
+            };
+            let _ = app.emit("worker-msg", payload);
+        }
+    });
+}
+
+fn created_payload(kind: &str, res: Result<(ListedProduct, String), String>) -> Value {
+    match res {
+        Ok((saved, msg)) => {
+            let _ = upsert_product(&saved);
+            json!({
+                "type": kind, "ok": true,
+                "product": dto::listed_json(&saved),
+                "message": msg,
+                "listed_products": listed_list_json(&get_all_products().unwrap_or_default()),
+                "listed_sites": listed_source_sites(),
+            })
+        }
+        Err(e) => json!({ "type": kind, "ok": false, "error": e }),
+    }
+}
+
+fn main() {
+    let (cmd_tx, cmd_rx) = channel::<WorkerCmd>();
+    let (msg_tx, msg_rx) = channel::<WorkerMsg>();
+
+    tauri::Builder::default()
+        .manage(AppState {
+            cmd_tx,
+            gate_cache: Mutex::new(None),
+            post_config: Mutex::new(None),
+            rerender: Mutex::new(None),
+        })
+        .setup(move |app| {
+            // 本機圖片（原圖／換字圖／上傳圖）都在工作目錄的 image_store/（舊資料在 image_cache/）：
+            // asset protocol 只開放這兩個資料夾
+            if let Ok(cwd) = std::env::current_dir() {
+                let scope = app.asset_protocol_scope();
+                let _ = scope.allow_directory(cwd.join("image_store"), true);
+                let _ = scope.allow_directory(cwd.join("image_cache"), true);
+            }
+            spawn_worker(cmd_rx, msg_tx);
+            forward_worker_msgs(app.handle().clone(), msg_rx);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            initial_state,
+            fetch_rate,
+            scrape,
+            scrape_resume,
+            scrape_abandon,
+            check_url,
+            scrape_guard_check,
+            clear_cache,
+            source_site,
+            translate_buttons,
+            retranslate_needs_confirm,
+            start_retranslate,
+            start_image_translate,
+            pricing,
+            fields61,
+            create_shopify,
+            export_csv,
+            relist_shopify,
+            delete_listed,
+            status_view,
+            open_image_viewer,
+            review_cmds::review_load,
+            review_cmds::review_edit_text,
+            review_cmds::review_edit_block,
+            review_cmds::review_include,
+            review_cmds::review_accept,
+            review_cmds::review_keep_original,
+            review_cmds::review_use_original,
+            review_cmds::review_cancel_upload,
+            review_cmds::review_upload,
+            review_cmds::review_pick_upload,
+            review_cmds::review_submit,
+            review_cmds::review_rerender,
+            review_cmds::copy_image,
+            post_cmds::post_gate,
+            post_cmds::xpost_open,
+            post_cmds::xpost_render,
+            post_cmds::xpost_evaluate,
+            post_cmds::xpost_cycle_price,
+            post_cmds::xpost_toggle_shipping,
+            post_cmds::xpost_toggle_image,
+            post_cmds::xpost_confirm,
+            post_cmds::xpost_prior,
+            post_cmds::fill_x,
+            post_cmds::threads_open,
+            post_cmds::threads_render,
+            post_cmds::threads_check,
+            post_cmds::threads_confirm,
+            post_cmds::fill_threads,
+            post_cmds::post_filled_status,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

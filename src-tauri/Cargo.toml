@@ -1,0 +1,29 @@
+[package]
+name = "shopify-lister-gui"
+version = "0.9.0"
+edition = "2021"
+description = "Tauri 2 GUI for shopify_lister (frontend in ../ui); core logic in the root library crate"
+license = "MIT"
+
+[[bin]]
+name = "shopify_lister"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol", "protocol-asset"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+anyhow = "1.0"
+rusqlite = { version = "0.32", features = ["bundled"] }
+# 核心邏輯在根目錄 lib crate（../Cargo.toml）
+shopify_lister = { path = ".." }
+
+# 審閱頁上傳翻譯圖的選檔視窗（translation-spec P6 使用者裁示）；只用在 Windows 版，Linux 開發版只能拖放
+[target.'cfg(windows)'.dependencies]
+rfd = "0.18.0"
+
+[profile.release]
+opt-level = 3

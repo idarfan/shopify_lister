@@ -13,3 +13,11 @@
 /assets/fonts/
 /shopify_config.json
 /translate_config.json
+
+# Tauri GUI crate 的建置產物與產生檔
+/src-tauri/target/
+/src-tauri/gen/
+
+# 圖示由 src-tauri/build.rs 還原（base64 嵌在 build.rs），二進位檔不進版控
+/src-tauri/icons/*.png
+/src-tauri/icons/*.ico
