@@ -370,6 +370,16 @@ async function refreshUrlCheck() {
   renderButtons();
 }
 
+/* 貼上網址就判別來源站，標籤顯示在標題左邊（amazon.co.jp／rakuten.co.jp／biccamera.com） */
+let sourceLabelSeq = 0;
+async function refreshSourceLabel() {
+  const seq = ++sourceLabelSeq;
+  const label = (await invoke("source_site", { url: S.url.trim() }).catch(() => null)) || null;
+  if (seq !== sourceLabelSeq) return;
+  S.sourceLabel = label;
+  renderEditorMeta();
+}
+
 /* 售價與 61 欄（Rust 計算） */
 let pricingSeq = 0;
 async function refreshPricing() {
@@ -618,6 +628,7 @@ async function requestScrape(url, forceRefresh) {
 $("url-input").addEventListener("input", (e) => {
   S.url = e.target.value;
   refreshUrlCheck();
+  refreshSourceLabel();
   renderEditorMeta();
   refreshTranslateButtons();
   refreshGate();
