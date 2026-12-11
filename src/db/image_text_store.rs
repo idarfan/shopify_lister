@@ -290,8 +290,11 @@ fn block_ids(conn: &Connection, image_id: i64) -> Result<Vec<i64>> {
     Ok(ids)
 }
 
-/// P18：位置來源（OCR JSON、各區塊 id 與來源 JSON，依順序）；這張圖或任何一個區塊沒存就回 None（舊翻譯）
-pub fn load_sources(conn: &Connection, image_id: i64) -> Result<Option<(String, Vec<(i64, String)>)>> {
+/// P18：位置來源 = OCR JSON ＋ 每個區塊（id，來源 JSON），依順序
+pub type ImageSources = (String, Vec<(i64, String)>);
+
+/// P18：位置來源；這張圖或任何一個區塊沒存就回 None（舊翻譯）
+pub fn load_sources(conn: &Connection, image_id: i64) -> Result<Option<ImageSources>> {
     let ocr: Option<String> = conn.query_row("SELECT ocr_json FROM product_images WHERE id = ?1", params![image_id], |row| row.get(0))?;
     let Some(ocr) = ocr else { return Ok(None) };
     let mut stmt = conn.prepare("SELECT id, source_json FROM image_text_blocks WHERE image_id = ?1 ORDER BY sort_order")?;
