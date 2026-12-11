@@ -8,6 +8,7 @@ pub mod image_retext;
 mod image_runs;
 mod image_values;
 mod image_missed;
+pub mod image_positions;
 mod image_split;
 pub mod image_text;
 mod numbers;

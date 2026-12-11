@@ -51,6 +51,8 @@ pub struct ImageJob {
     pub image_urls: Vec<String>,
     /// 重翻：已翻過的圖也重翻
     pub force: bool,
+    /// 裁示 55「🔁 重翻這張」：只翻這個網址的圖，其他圖不動（image_text 仍依整份 image_urls 重建）
+    pub only: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -240,18 +242,11 @@ async fn translate_one(
     }
     // 規格行漏翻的數值補回（「毛丈:35mm」譯成「毛長」）
     let raw = super::image_values::keep(dedupe(ok.value.blocks), &lines);
-    let styles: Vec<_> = raw
-        .iter()
-        .map(|b| {
-            // 位置對不上 OCR 的區塊不換字（列成未換字），不讓整張圖失敗
-            image_retext::resolve(b, &lines).unwrap_or_else(|why| {
-                outcome.warnings.push(format!("圖 {}「{}」位置對不上（{}），列為未換字", image.idx, b.ja.chars().take(15).collect::<String>(), why));
-                None
-            })
-        })
-        .collect();
-    // 裁示 51：同一行依顏色拆段的標題合成一行排
-    let styles = super::image_runs::link(&raw, styles, &lines);
+    // 位置對不上 OCR 的區塊不換字（列成未換字），不讓整張圖失敗；重畫時用同一套重算（裁示 55）
+    let styles = super::image_positions::styles_for(&raw, &lines, |b, why| {
+        outcome.warnings.push(format!("圖 {}「{}」位置對不上（{}），列為未換字", image.idx, b.ja.chars().take(15).collect::<String>(), why));
+    });
+    let sources = super::image_positions::source_json(&raw, &lines).map_err(|e| format!("圖 {}：{:#}", image.idx, e))?;
     let blocks: Vec<NewBlock> = raw
         .into_iter()
         .zip(styles)
@@ -264,6 +259,7 @@ async fn translate_one(
     {
         let conn = open(db_path)?;
         store::replace_blocks(&conn, key, image, &blocks, &judgement).map_err(db_err)?;
+        store::save_sources(&conn, image.id, &sources.0, &sources.1).map_err(db_err)?;
     }
     outcome.translated += 1;
     if blocks.iter().any(|b| b.retext.is_some()) || !old_files.is_empty() {
@@ -355,7 +351,8 @@ pub async fn translate_images(
     };
     let mut outcome = ImageOutcome { images: images.len(), ..Default::default() };
     for (n, image) in images.iter().enumerate() {
-        if image.text_translated && !job.force {
+        let skipped = job.only.as_ref().is_some_and(|u| *u != image.url);
+        if skipped || (image.text_translated && !job.force) {
             outcome.cached += 1;
             continue;
         }

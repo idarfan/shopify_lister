@@ -88,6 +88,10 @@ pub(super) fn ensure_translation_schema(conn: &Connection) -> Result<()> {
     add_column_if_missing(&tx, "image_text_blocks", "accepted_zh")?;
     // 整張改用原圖（使用者把原圖拖到左邊）：上架用原圖，換字圖與上傳圖保留，可改回（裁示 43）
     add_typed_column_if_missing(&tx, "product_images", "use_original", "INTEGER NOT NULL DEFAULT 0")?;
+    // P18（裁示 55）：字框的位置來源。翻譯時的 OCR 結果（JSON）與 Claude 回的區塊（數值補回後，JSON）；
+    // 重畫時用現行程式重算字框。NULL＝舊翻譯沒存，重畫沿用舊框
+    add_column_if_missing(&tx, "product_images", "ocr_json")?;
+    add_column_if_missing(&tx, "image_text_blocks", "source_json")?;
     tx.commit().context("提交翻譯資料表 migration 失敗")?;
     Ok(())
 }

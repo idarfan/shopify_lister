@@ -203,18 +203,6 @@ pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Resul
     Ok(Built { background: bg_path, composite: out_path, styles: finish(items, &gs, &colors, &overflow) })
 }
 
-/// 改譯文後重畫：沿用背景圖層與原字顏色，只重畫文字；回傳新合成圖路徑與更新後的樣式
-pub fn rerender(background: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Result<(String, Vec<BlockStyle>)> {
-    let fonts = fonts()?;
-    let bg = image::open(background).with_context(|| format!("讀不到背景圖層 {}", background.display()))?.to_rgba8();
-    let colors: Vec<[u8; 3]> = items.iter().map(|(_, s)| s.color.unwrap_or([0, 0, 0])).collect();
-    let gs = groups(items);
-    let (text, overflow) = render_text(bg.dimensions(), &gs, &colors, fonts)?;
-    let dir = background.parent().unwrap_or(Path::new("."));
-    let out = save_png(&band::append(&composite(&bg, &text), &band_entries(items), fonts)?, dir, idx, "")?;
-    Ok((out, finish(items, &gs, &colors, &overflow)))
-}
-
 #[cfg(test)]
 mod restore_tests {
     use super::*;

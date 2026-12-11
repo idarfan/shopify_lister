@@ -15,6 +15,8 @@ const SAME_ROW: f32 = 0.7;
 const HEIGHT_RATIO: f32 = 1.3;
 /// 上下兩行的間距不超過字高的這個倍數才算相鄰行
 const LINE_GAP: f32 = 0.5;
+/// 段落有兩行以上時，字的筆畫高度不超過最小行距的這個倍數（裁示 55：圖 7 行距密，中文字上下黏在一起）
+const DENSE_FILL: f32 = 0.8;
 
 /// 一般排字的單行段（表格、範圍估計、斜字、大小字混排、多行、不畫的都不算）
 fn plain(g: &Group) -> bool {
@@ -117,9 +119,23 @@ pub fn caps(groups: &[Group], fonts: &Fonts) -> Vec<f32> {
         (Some(a), Some(b)) => groups[i].run.is_some_and(|r| groups[j].run == Some(r)) || stacked(a, b),
         _ => false,
     });
+    let pitch = |i: usize| min_pitch(&rects, &rep, rep[i]);
     (0..groups.len())
-        .map(|i| (0..groups.len()).filter(|j| rep[*j] == rep[i]).filter_map(|j| px[j]).fold(f32::INFINITY, f32::min))
+        .map(|i| {
+            let fit = (0..groups.len()).filter(|j| rep[*j] == rep[i]).filter_map(|j| px[j]).fold(f32::INFINITY, f32::min);
+            pitch(i).map_or(fit, |p| fit.min(p * DENSE_FILL / typeset::INK_RATIO))
+        })
         .collect()
+}
+
+/// 同一段落（rep 相同）上下相鄰兩行的最小行距（上緣到上緣）；只有一行就回 None
+fn min_pitch(rects: &[Option<Rect>], rep: &[usize], root: usize) -> Option<f32> {
+    let members: Vec<Rect> = (0..rects.len()).filter(|i| rep[*i] == root).filter_map(|i| rects[i]).collect();
+    members
+        .iter()
+        .flat_map(|a| members.iter().filter(move |b| stacked(a, b)).map(move |b| (b.y0 - a.y0) as f32))
+        .filter(|p| *p > 0.0)
+        .reduce(f32::min)
 }
 
 #[cfg(test)]

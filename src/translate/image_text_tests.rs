@@ -65,7 +65,7 @@ fn fixture(sb: &Sandbox, sizes: &[Option<(u32, u32)>]) -> Fixture {
 }
 
 async fn run(cfg: &CliConfig, f: &Fixture, force: bool) -> ImageOutcome {
-    let job = ImageJob { source_url: format!("{}?th=1", URL), image_urls: f.urls.clone(), force };
+    let job = ImageJob { source_url: format!("{}?th=1", URL), image_urls: f.urls.clone(), force, only: None };
     translate_images(&f.db, cfg, &job, |_| {}).await.unwrap()
 }
 
@@ -229,7 +229,7 @@ async fn p5_real_call_long_image() {
         .unwrap();
     }
     let config = CliConfig::wsl_default();
-    let job = ImageJob { source_url: URL.into(), image_urls: vec![url], force: false };
+    let job = ImageJob { source_url: URL.into(), image_urls: vec![url], force: false, only: None };
     let started = std::time::Instant::now();
     let out = translate_images(&db, &config, &job, |s| println!("status: {}", s)).await.unwrap();
     println!("outcome: {:?}  elapsed_ms: {}", out, started.elapsed().as_millis());
@@ -274,4 +274,23 @@ async fn photo_image_keeps_no_blocks_and_records_judgement() {
     let conn = crate::db::open_db(&f.db).unwrap();
     let images = store::list_images(&conn, URL, &f.urls).unwrap();
     assert_eq!(images[0].text_judgement.as_deref(), Some("以圖為主：包裝盒照片，文字只是包裝印刷"));
+}
+
+/// 裁示 55「🔁 重翻這張」：只呼叫一次、只換那一張；其他圖的區塊與說明譯文都還在
+#[tokio::test]
+async fn retranslate_one_image_leaves_the_others_alone() {
+    let sb = Sandbox::new("p18_one");
+    let f = fixture(&sb, &[Some((300, 300)), Some((300, 300))]);
+    let first = sb.config(&body(&sb, &envelope(serde_json::json!([{"role": "特色", "ja": "日本製", "zh": "日本製造"}]))), 5_000);
+    run(&first, &f, false).await;
+    assert_eq!(sb.calls(), 2);
+    let again = sb.config(&body(&sb, &envelope(serde_json::json!([{"role": "特色", "ja": "国産", "zh": "國產"}]))), 5_000);
+    let job = ImageJob { source_url: URL.into(), image_urls: f.urls.clone(), force: true, only: Some(f.urls[1].clone()) };
+    let out = translate_images(&f.db, &again, &job, |_| {}).await.unwrap();
+    assert_eq!(sb.calls(), 3, "只多呼叫一次");
+    assert_eq!((out.translated, out.cached), (1, 1));
+    let zh: Vec<(i64, String)> = stored_blocks(&f).into_iter().map(|b| (b.image_idx, b.zh)).collect();
+    assert_eq!(zh, vec![(1, "日本製造".to_owned()), (2, "國產".to_owned())], "圖 1 不動、圖 2 換成新譯文");
+    let text = image_text_row(&f).expect("說明譯文仍依整份清單重建").raw_translation.unwrap_or_default();
+    assert!(text.contains("日本製造") && text.contains("國產"), "{text}");
 }

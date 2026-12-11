@@ -8,12 +8,16 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Instant;
+use crate::translate::image_positions::Positions;
+
+/// 重畫結果：成功＝（圖序號, 字框是否用現行程式重算）
+pub(super) type Done = Result<(i64, Positions), String>;
 
 /// 進行中的重畫工作
 pub(super) struct RerenderJob {
     pub image_id: i64,
     pub started: Instant,
-    rx: Receiver<Result<i64, String>>,
+    rx: Receiver<Done>,
 }
 
 impl RerenderJob {
@@ -23,7 +27,7 @@ impl RerenderJob {
     }
 
     /// 還沒做完回 None；做完回結果。執行緒意外結束（沒送結果）也回 Err，按鍵一定會解除
-    pub fn poll(&self) -> Option<Result<i64, String>> {
+    pub fn poll(&self) -> Option<Done> {
         match self.rx.try_recv() {
             Ok(res) => Some(res),
             Err(TryRecvError::Empty) => None,
@@ -35,7 +39,7 @@ impl RerenderJob {
 /// 在背景執行 `work`；做完呼叫 `wake`（叫醒畫面重繪）。panic 會轉成 Err
 pub(super) fn spawn_with<W, F>(image_id: i64, work: W, wake: F) -> RerenderJob
 where
-    W: FnOnce() -> Result<i64, String> + Send + 'static,
+    W: FnOnce() -> Done + Send + 'static,
     F: FnOnce() + Send + 'static,
 {
     let (tx, rx) = mpsc::channel();
@@ -57,9 +61,12 @@ pub(super) fn spawn(data: ReviewData, image_id: i64, ctx: eframe::egui::Context)
 }
 
 /// 做完後顯示的訊息
-pub(super) fn done_note(res: &Result<i64, String>, secs: f32) -> String {
+pub(super) fn done_note(res: &Done, secs: f32) -> String {
     match res {
-        Ok(idx) => format!("✅ 圖 {idx} 已依目前譯文重畫（{secs:.1} 秒）"),
+        Ok((idx, Positions::Recomputed)) => format!("✅ 圖 {idx} 已重畫：字框用現行程式重算，從原圖重新擦字、畫字（{secs:.1} 秒）"),
+        Ok((idx, Positions::NoSource)) => format!(
+            "✅ 圖 {idx} 已從原圖重畫（{secs:.1} 秒）。⚠️ 這張是舊翻譯，沒有存位置來源，字框沿用舊的；新的位置修正要按「🔁 重翻這張」才會套用"
+        ),
         Err(e) => format!("❌ 重畫失敗：{e}"),
     }
 }

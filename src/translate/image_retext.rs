@@ -246,13 +246,6 @@ fn items(blocks: &[StoredBlock]) -> Vec<(i64, String, BlockStyle)> {
         .collect()
 }
 
-/// 上次沒擦（譯文跟原文一樣，或裁示 51 放不下貼回原圖）、現在要畫：背景圖層上還是原字，要整套重做
-fn needs_rebuild(blocks: &[StoredBlock], list: &[(i64, String, BlockStyle)]) -> bool {
-    list.iter().any(|(id, _, now)| {
-        !now.unchanged && blocks.iter().any(|b| b.id == *id && b.retext.as_ref().is_some_and(|s| s.unchanged || s.overflow))
-    })
-}
-
 fn save_styles(conn: &Connection, ids: &[i64], styles: &[BlockStyle]) -> Result<()> {
     for (id, style) in ids.iter().zip(styles) {
         store::set_block_retext(conn, *id, style)?;
@@ -287,30 +280,13 @@ pub fn build_image(conn: &Connection, image: &StoredImage, old_files: &[String])
     Ok(Some(built.composite))
 }
 
-/// 改譯文後重畫：沿用背景圖層只重畫文字；背景圖層不見了就整套重做
-pub fn rerender_image(conn: &Connection, image: &StoredImage) -> Result<Retexted> {
-    let (fresh, blocks) = reload(conn, image)?;
+/// 「🖼 重畫這張圖」（裁示 55）：一律從原圖整套重做（擦字、畫字），不再沿用背景圖層；
+/// 有位置來源就先用現行程式重算字框，舊翻譯沒存位置來源就沿用舊框
+pub fn redraw(conn: &Connection, image: &StoredImage) -> Result<(Retexted, super::image_positions::Positions)> {
+    let positions = super::image_positions::recompute(conn, image.id)?;
+    let fresh = store::get_image(conn, image.id)?;
     let old: Vec<String> = [fresh.retext_path.clone(), fresh.retext_bg_path.clone()].into_iter().flatten().collect();
-    let Some(bg) = fresh.retext_bg_path.clone().filter(|p| Path::new(p).exists()) else {
-        return build_image(conn, &fresh, &old);
-    };
-    let list = items(&blocks);
-    if list.is_empty() || needs_rebuild(&blocks, &list) {
-        return build_image(conn, &fresh, &old);
-    }
-    let pairs: Vec<(String, BlockStyle)> = list.iter().map(|(_, zh, s)| (zh.clone(), s.clone())).collect();
-    let (composite, styles) = files::rerender(Path::new(&bg), fresh.idx, &pairs)?;
-    // 裁示 51：這次有段放不下，背景圖層那段已擦掉，要整套重做（放不下的段貼回原圖）
-    if styles.iter().any(|s| s.overflow) {
-        files::remove_old(&composite);
-        return build_image(conn, &fresh, &old);
-    }
-    store::set_retext(conn, fresh.id, Some(&composite), Some(&bg))?;
-    save_styles(conn, &list.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(), &styles)?;
-    if let Some(prev) = fresh.retext_path.filter(|p| *p != composite) {
-        files::remove_old(&prev);
-    }
-    Ok(Some(composite))
+    Ok((build_image(conn, &fresh, &old)?, positions))
 }
 
 #[cfg(test)]

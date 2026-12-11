@@ -5,7 +5,7 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn wait(job: &RerenderJob) -> Result<i64, String> {
+fn wait(job: &RerenderJob) -> Done {
     let deadline = Instant::now() + WAIT;
     loop {
         if let Some(res) = job.poll() {
@@ -22,12 +22,12 @@ fn spawn_returns_before_work_finishes() {
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let job = spawn_with(7, move || {
         go_rx.recv().ok();
-        Ok(3)
+        Ok((3, Positions::Recomputed))
     }, || {});
     assert_eq!(job.image_id, 7);
     assert!(job.poll().is_none(), "工作還在跑時 poll 回 None（畫面顯示 ⏳）");
     go_tx.send(()).unwrap();
-    assert_eq!(wait(&job), Ok(3));
+    assert_eq!(wait(&job), Ok((3, Positions::Recomputed)));
 }
 
 #[test]
@@ -42,8 +42,8 @@ fn failure_and_panic_both_end_as_error() {
 fn wake_is_called_after_result_is_sent() {
     let woke = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&woke);
-    let job = spawn_with(1, || Ok(2), move || flag.store(true, Ordering::SeqCst));
-    assert_eq!(wait(&job), Ok(2));
+    let job = spawn_with(1, || Ok((2, Positions::NoSource)), move || flag.store(true, Ordering::SeqCst));
+    assert_eq!(wait(&job), Ok((2, Positions::NoSource)));
     let deadline = Instant::now() + WAIT;
     while !woke.load(Ordering::SeqCst) {
         assert!(Instant::now() < deadline);
@@ -53,7 +53,9 @@ fn wake_is_called_after_result_is_sent() {
 
 #[test]
 fn notes() {
-    assert_eq!(done_note(&Ok(4), 0.43), "✅ 圖 4 已依目前譯文重畫（0.4 秒）");
+    assert_eq!(done_note(&Ok((4, Positions::Recomputed)), 0.43), "✅ 圖 4 已重畫：字框用現行程式重算，從原圖重新擦字、畫字（0.4 秒）");
+    let old = done_note(&Ok((3, Positions::NoSource)), 2.0);
+    assert!(old.starts_with("✅ 圖 3 已從原圖重畫（2.0 秒）") && old.contains("🔁 重翻這張"), "{old}");
     assert_eq!(done_note(&Err("x".to_owned()), 1.0), "❌ 重畫失敗：x");
     assert!(running_note(Some(4), 3.2).starts_with("⏳ 正在重畫圖 4（已 3 秒）"));
 }
