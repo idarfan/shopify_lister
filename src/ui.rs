@@ -20,6 +20,7 @@ mod source_label;
 mod status_bar;
 mod translate_buttons;
 mod translate_state;
+mod threads_panel;
 mod xpost_options;
 mod xpost_panel;
 
@@ -42,6 +43,8 @@ pub enum WorkerCmd {
     RelistShopify { product: ListedProduct },
     /// 開自己的 X 分頁逐字填入團購文並附圖，填完就停、絕不發佈（x-post-spec P3）
     FillXPost { product_key: String, text: String, images: Vec<String>, max_image_bytes: u64 },
+    /// 開自己的 Threads 分頁逐則填入串文、第一則附圖，填完就停、絕不發佈（threads-post-spec 第二階段）
+    FillThreadsPost { product_key: String, chunks: Vec<String>, images: Vec<String>, max_image_bytes: u64 },
 }
 
 pub enum WorkerMsg {
@@ -67,6 +70,8 @@ pub enum WorkerMsg {
     Translated(Result<String, String>),
     /// 填入 X 發文結束（狀態列文字；x-post-spec P3）
     XFilled { product_key: String, res: Result<String, String> },
+    /// 填入 Threads 串文結束（狀態列文字；threads-post-spec 第二階段）
+    ThreadsFilled { product_key: String, res: Result<String, String> },
 }
 
 /// 貼網址那一列的輸入框與按鈕字級（使用者要求 20px）
@@ -159,10 +164,14 @@ pub struct ShopifyListerApp {
     listed_sites: std::collections::HashMap<String, String>,
     /// 「填入 X 發文」預覽視窗（x-post-spec P2；None＝沒開）
     x_post: Option<xpost_panel::XPostState>,
+    /// 「填入 Threads 發文」預覽視窗（threads-post-spec T2；None＝沒開）
+    threads_post: Option<threads_panel::ThreadsPostState>,
     /// 「填入 X 發文」按鍵啟用條件的快取
     x_post_gate: Option<xpost_panel::GateCache>,
     /// 正在填入 X（防重複觸發：填入中按鍵停用）
     x_filling: bool,
+    /// 正在填入 Threads（防重複觸發：填入中按鍵停用）
+    threads_filling: bool,
 }
 
 impl ShopifyListerApp {
@@ -232,8 +241,10 @@ impl ShopifyListerApp {
             source_label: None,
             listed_sites: crate::db::listed_source_sites(),
             x_post: None,
+            threads_post: None,
             x_post_gate: None,
             x_filling: false,
+            threads_filling: false,
         }
     }
 
@@ -395,6 +406,10 @@ impl eframe::App for ShopifyListerApp {
                         self.refresh_x_prior(&product_key);
                     }
                     self.status_text = xpost_panel::filled_status(&product_key, res, self.amazon_url.trim());
+                }
+                WorkerMsg::ThreadsFilled { product_key, res } => {
+                    self.threads_filling = false;
+                    self.status_text = threads_panel::filled_status(&product_key, res, self.amazon_url.trim());
                 }
                 WorkerMsg::Translated(res) => {
                     self.is_translating = false;
@@ -592,6 +607,7 @@ impl eframe::App for ShopifyListerApp {
         self.render_translate_confirms(ctx);
         self.render_scrape_confirm(ctx);
         self.render_x_post_window(ctx);
+        self.render_threads_window(ctx);
     }
 }
 

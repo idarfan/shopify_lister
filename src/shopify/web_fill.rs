@@ -237,6 +237,8 @@ fn call_js(src: &str, arg: &impl Serialize) -> Result<String> {
 struct ProbeState {
     state: String,
     href: String,
+    #[serde(default)]
+    detail: Option<String>,
 }
 
 async fn eval_json<T: DeserializeOwned>(page: &Page, expr: &str) -> Result<T> {
@@ -258,9 +260,15 @@ async fn wait_new_product_page_ready(page: &Page, url: &str) -> Result<()> {
     let probe = call_js(PROBE_JS, &url)?;
     let started = Instant::now();
     let mut unexpected_since: Option<Instant> = None;
+    // 2026-12-11：逾時時帶上最後一次 probe 的診斷（title／editor 各是否成立），
+    // 下次再逾時不用靠手動 Console 來猜。detail 只來自頁面 DOM 布林值，不含 token。
+    let mut last_detail = String::from("無 probe 回應");
     loop {
         // 導向途中 JS context 可能被銷毀，單次執行失敗視為仍在載入
         if let Ok(st) = eval_json::<ProbeState>(page, &probe).await {
+            if let Some(d) = &st.detail {
+                last_detail = d.clone();
+            }
             let href = redact_url(&st.href);
             match st.state.as_str() {
                 "ready" => return Ok(()),
@@ -275,7 +283,7 @@ async fn wait_new_product_page_ready(page: &Page, url: &str) -> Result<()> {
             }
         }
         if started.elapsed() >= PAGE_READY_TIMEOUT {
-            return Err(anyhow!(MSG_PAGE_TIMEOUT));
+            return Err(anyhow!("{}（最後狀態：{}）", MSG_PAGE_TIMEOUT, last_detail));
         }
         sleep(PROBE_INTERVAL).await;
     }

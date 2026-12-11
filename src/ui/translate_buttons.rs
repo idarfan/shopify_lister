@@ -118,6 +118,8 @@ impl ShopifyListerApp {
             }
             // x-post-spec P2：放在「前往翻譯審閱」右邊
             self.render_x_post_button(ui, &url, blocked);
+            // threads-post-spec T2：放在「填入 X 發文」右邊，啟用條件與 X 相同
+            self.render_threads_button(ui, &url, blocked);
         });
     }
 

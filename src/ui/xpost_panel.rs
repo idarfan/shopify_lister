@@ -165,6 +165,12 @@ impl ShopifyListerApp {
             Err(reason) => response.on_disabled_hover_text(reason),
             Ok(()) => response.on_hover_text("產生團購文預覽，確認後填入 X（不會自動發佈）"),
         };
+        // 2026-12-11：不能按的原因只放在 hover 提示裡，使用者看不到才以為按鍵壞了。
+        // 改成直接顯示在按鈕旁邊（只顯示第一行，完整原因仍留在 hover 提示裡）。
+        if let Err(reason) = &gate {
+            let first = reason.lines().next().unwrap_or(reason.as_str());
+            ui.label(egui::RichText::new(format!("⛔ {first}")).small().color(RED));
+        }
         if response.clicked() {
             match XPostState::open(url, &self.image_urls) {
                 Ok(state) => self.x_post = Some(state),
@@ -173,7 +179,7 @@ impl ShopifyListerApp {
         }
     }
 
-    fn x_post_gate(&mut self, url: &str) -> Result<(), String> {
+    pub(super) fn x_post_gate(&mut self, url: &str) -> Result<(), String> {
         let key = (url.to_owned(), self.image_urls.clone(), self.status_text.clone());
         if let Some(cache) = self.x_post_gate.as_ref().filter(|c| c.key == key) {
             return cache.result.clone();

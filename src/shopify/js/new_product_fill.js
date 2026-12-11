@@ -53,56 +53,63 @@
 
   if (payload.html !== null) {
     record("描述", () => {
-      // 編輯器 ID 由 React 動態產生，從固定 name 的 textarea 讀當下 ID（同 probe）
-      const ta = document.querySelector('textarea[name="descriptionHtml"]');
-      const edId = ta && ta.id ? ta.id : null;
-      const tm = window.tinymce;
+      // 2026-12-11：Shopify 已移除 TinyMCE，描述編輯器是 contenteditable DIV。
+      // ID 後綴由 React 動態產生（實測 -rn），只用前綴找；雜湊 class 不得用來定位。
       const ed =
-        edId && tm && typeof tm.get === "function" ? tm.get(edId) : null;
-      if (!ed || !ed.initialized) {
-        return { ok: false, detail: "描述編輯器（TinyMCE）未就緒" };
+        document.querySelector(
+          'div[id^="product-description-"][contenteditable="true"]',
+        ) ||
+        document.querySelector('div[role="textbox"][contenteditable="true"]');
+      if (!ed || !ed.isContentEditable) {
+        return { ok: false, detail: "描述編輯器（contenteditable）未就緒" };
       }
-      ed.setContent(payload.html);
-      ed.undoManager.add();
-      ed.setDirty(true);
-      ed.fire("input");
-      ed.fire("change");
-      ed.save();
-      const textarea = document.querySelector(
-        'textarea[name="descriptionHtml"]',
-      );
-      // 成功判定（S1 質詢 1）：編輯器讀回的純文字與要填的 HTML 純文字一致（忽略空白），
-      // 且表單用的 textarea 值等於編輯器內容
+      // 成功判定（沿用 S1 質詢 1 的精神）：編輯器讀回的純文字與要填的 HTML 純文字一致（忽略空白）。
+      // TinyMCE 時代還要比對 textarea 值，現在沒有 textarea，改為比對編輯器 innerHTML。
       const plain = (html) => {
         const tpl = document.createElement("template");
         tpl.innerHTML = html;
         return (tpl.content.textContent || "").replace(/\s+/g, "");
       };
-      const got = ed.getContent();
       const want = plain(payload.html);
+      if (want === "") return { ok: false, detail: "要填的描述為空" };
+      // 方法 A：全選後用 insertHTML 取代（會觸發 React 監聽的 input 事件）。
+      // 方法 B：直接設 innerHTML 再派送 input 事件（insertHTML 失敗或讀回不符時的備援）。
+      // 兩種方法都要經過讀回比對，不符就回失敗，不假裝成功。
+      let method = "";
+      ed.focus();
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(ed);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      let inserted = false;
+      try {
+        inserted = document.execCommand("insertHTML", false, payload.html);
+      } catch (e) {
+        inserted = false;
+      }
+      if (inserted) method = "insertHTML";
+      if (!inserted || plain(ed.innerHTML) !== want) {
+        ed.innerHTML = payload.html;
+        ed.dispatchEvent(
+          new InputEvent("input", { bubbles: true, cancelable: true, composed: true }),
+        );
+        ed.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        method = inserted ? "insertHTML+innerHTML" : "innerHTML";
+      }
+      const got = ed.innerHTML;
       if (got.trim() === "") return { ok: false, detail: "讀回內容為空" };
       if (plain(got) !== want) {
         return {
           ok: false,
           detail:
-            "讀回純文字不符（預期 " +
+            "讀回純文字不符（方法 " +
+            method +
+            "；預期 " +
             want.length +
             " 字，讀回 " +
             plain(got).length +
             " 字）",
-        };
-      }
-      if (!textarea)
-        return { ok: false, detail: "找不到 descriptionHtml textarea" };
-      if (textarea.value !== got) {
-        return {
-          ok: false,
-          detail:
-            "textarea 與編輯器內容不同（textarea " +
-            textarea.value.length +
-            " 字元，編輯器 " +
-            got.length +
-            " 字元）",
         };
       }
       return {
@@ -110,7 +117,9 @@
         detail:
           "純文字 " +
           want.length +
-          " 字一致；textarea 與編輯器皆 " +
+          " 字一致（方法 " +
+          method +
+          "）；編輯器 " +
           got.length +
           " 字元",
       };

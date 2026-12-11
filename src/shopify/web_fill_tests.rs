@@ -405,12 +405,13 @@ const AFTER_FILL_JS: &str = r#"(() => {
     return out; };
   const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const host = document.querySelector('s-internal-text-field[name="title"]');
-  const ta = document.querySelector('textarea[name="descriptionHtml"]');
+  // 2026-12-11：描述編輯器已是 contenteditable DIV，不再是 textarea／TinyMCE
+  const ed = document.querySelector('div[id^="product-description-"][contenteditable="true"]');
   return JSON.stringify({
     title: host.shadowRoot.querySelector('input[name="title"]').value,
     price: document.querySelector('input[name="price"]').value,
     weight: document.querySelector('input[name="weight"]').value,
-    descriptionHtml: ta ? ta.value : null,
+    descriptionHtml: ed ? ed.innerHTML : null,
     saveVisible: deep(document, 'button').some(b => b.innerText.trim() === '儲存' && visible(b)),
   });
 })()"#;
@@ -508,10 +509,19 @@ async fn e2e_manual_save_keeps_product_images() {
 
 #[test]
 fn description_editor_id_is_not_hardcoded() {
-    // 編輯器 ID 由 React 動態產生（實測 -ro、-rn 都出現過），JS 必須從 textarea[name=descriptionHtml] 讀當下 ID
+    // 編輯器 ID 由 React 動態產生（2026-12-11 實測 -rn），JS 只能用前綴 product-description- 找，
+    // 不得寫死完整 ID、不得用雜湊 class 定位，也不得再依賴已移除的 TinyMCE／textarea。
     for (name, src) in [("probe", PROBE_JS), ("fill", FILL_JS)] {
-        assert!(!src.contains("product-description-r"), "{} 寫死了編輯器 ID", name);
-        assert!(src.contains(r#"textarea[name="descriptionHtml"]"#), "{} 沒有從 textarea 讀 ID", name);
+        assert!(!src.contains("product-description-rn"), "{} 寫死了編輯器 ID", name);
+        assert!(!src.contains("product-description-ro"), "{} 寫死了編輯器 ID", name);
+        assert!(!src.contains("_Content_d6iqt_19"), "{} 寫死了雜湊 class", name);
+        assert!(!src.contains("tinymce"), "{} 還在用已移除的 TinyMCE", name);
+        assert!(!src.contains(r#"textarea[name="descriptionHtml"]"#), "{} 還在用已消失的 textarea", name);
+        assert!(
+            src.contains(r#"div[id^="product-description-"]"#),
+            "{} 沒有用 id 前綴找描述編輯器",
+            name
+        );
     }
 }
 

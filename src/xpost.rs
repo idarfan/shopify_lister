@@ -11,6 +11,9 @@ pub mod gate;
 pub mod images;
 pub mod selectors;
 pub mod template;
+pub mod threads;
+pub mod threads_fill;
+pub mod threads_selectors;
 
 #[cfg(test)]
 mod check_tests;

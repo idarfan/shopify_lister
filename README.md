@@ -29,6 +29,15 @@ cargo clippy --all-targets -- -D warnings
 
 ## 變更記錄
 
+### 2026-12-11 — v0.7.11：Shopify 移除 TinyMCE，描述編輯器改成 contenteditable
+
+- Shopify 後台已移除 TinyMCE（`window.tinymce` 不存在、頁面無 iframe、`textarea[name="descriptionHtml"]` 已消失），舊版 probe 等 TinyMCE 初始化，30 秒一定逾時，頁面看起來正常也上架不了。
+- 新描述編輯器是 `<div id="product-description-<動態後綴>" contenteditable role="textbox">`（2026-12-11 使用者 Console 實測）。probe 改成檢查標題 input + 這個 contenteditable DIV，fill 改成全選後 `insertHTML`，失敗時改設 `innerHTML` 再派送 `input` 事件，兩種方法都要讀回純文字比對，不符就回失敗。
+- 逾時錯誤現在會帶最後一次 probe 的診斷（例如 `title=true、editor=false`），下次再逾時不用猜。
+- 描述填值的新方法尚未在 Windows 實機驗證過：填完請先檢查描述欄，再按儲存；若描述欄顯示失敗，請回報狀態列的失敗原因。
+- 「填入 X 發文」不能按的原因，現在直接顯示在按鈕旁邊，不用再把滑鼠停上去才看得到（原因本身不變：仍需全部譯文 approved 且有翻譯好的圖）。
+- 新增「🧵 填入 Threads 發文」按鍵（在 X 按鍵右邊，啟用條件與 X 相同）：把同一份團購文切成每則 500 字的 Threads 串文預覽，每則可複製，圖片只放第一則、最多 20 張；預覽頁按「🧵 填入 Threads 分頁」可自動填入（開自己的 Threads 分頁逐則填、第一則附圖，填完就停、不發佈）。
+
 ### 2026-12-10 — v0.7.10：claude 路徑改由設定檔讀取（公開原始碼前）
 
 - 原本 claude 執行檔路徑寫死在程式裡，而且含使用者帳號；現在改從 `translate_config.json` 的 `claude_path` 讀取。沒有這個檔時會寫出空白範本，並改用 PATH 上的 `claude`。

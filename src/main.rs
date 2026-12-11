@@ -17,6 +17,7 @@ mod test_http;
 mod ui;
 mod worker_scrape;
 mod worker_translate;
+mod worker_threads;
 mod worker_web_fill;
 mod worker_xpost;
 mod xpost;
@@ -148,6 +149,9 @@ fn main() -> eframe::Result<()> {
                     }
                     WorkerCmd::FillXPost { product_key, text, images, max_image_bytes } => {
                         worker_xpost::fill(browser, product_key, text, images, max_image_bytes, &msg_tx).await;
+                    }
+                    WorkerCmd::FillThreadsPost { product_key, chunks, images, max_image_bytes } => {
+                        worker_threads::fill(browser, product_key, chunks, images, max_image_bytes, &msg_tx).await;
                     }
                 }
             }

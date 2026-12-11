@@ -3,9 +3,12 @@
 // state：
 //   "login"      被導到登入頁（accounts.shopify.com 或 admin.shopify.com/login）
 //   "unexpected" 被導到登入頁以外的其他頁面
-//   "loading" 還在載入（about:blank、欄位或 TinyMCE 尚未就緒）
-//   "ready"   標題 input 存在、TinyMCE 已初始化、iframe body#tinymce 存在
+//   "loading" 還在載入（about:blank、欄位或描述編輯器尚未就緒）
+//   "ready"   標題 input 存在、描述編輯器（contenteditable DIV）存在
 // 就緒條件依 docs/shopify-new-product-dom.md「填值前的就緒判斷」。
+// 2026-12-11 變更：Shopify 已移除舊的富文字編輯器（頁面無 iframe、舊的描述 textarea 已消失）。新描述編輯器是
+// <div id="product-description-<動態後綴>" contenteditable role="textbox">，ID 後綴仍由 React 動態產生
+//（實測 -rn；不得寫死完整 ID，只能用 id 前綴 product-description- 找，也不得寫死雜湊 class）。
 (expectedUrl) => {
   const href = location.href;
   if (location.protocol === "about:" || location.href === "") {
@@ -38,29 +41,19 @@
     host && host.shadowRoot
       ? host.shadowRoot.querySelector('input[name="title"]')
       : null;
-  // 描述編輯器 ID 由 React 動態產生（實測後綴 -ro／-rn 都出現過），
-  // 從固定 name 的 textarea 讀當下 ID，不寫死
-  const ta = document.querySelector('textarea[name="descriptionHtml"]');
-  const edId = ta && ta.id ? ta.id : null;
-  const tm = window.tinymce;
-  const ed = edId && tm && typeof tm.get === "function" ? tm.get(edId) : null;
-  const frame = edId ? document.getElementById(edId + "_ifr") : null;
-  let body = null;
-  try {
-    body =
-      frame && frame.contentDocument
-        ? frame.contentDocument.querySelector("body#tinymce")
-        : null;
-  } catch (e) {
-    body = null;
-  }
+  // 描述編輯器：2026-12-11 起是 contenteditable DIV，不再是舊的 iframe 編輯器。
+  // ID 後綴動態產生，只用前綴找；class 是雜湊值，不得用來定位。
+  const editor =
+    document.querySelector(
+      'div[id^="product-description-"][contenteditable="true"]',
+    ) ||
+    document.querySelector('div[role="textbox"][contenteditable="true"]');
   const parts = {
     title: !!title,
-    editor: !!ed,
-    initialized: !!(ed && ed.initialized),
-    body: !!body,
+    editor: !!editor,
+    contenteditable: !!(editor && editor.isContentEditable),
   };
-  const ready = parts.title && parts.initialized && parts.body;
+  const ready = parts.title && parts.editor && parts.contenteditable;
   return JSON.stringify({
     state: ready ? "ready" : "loading",
     href,

@@ -1,5 +1,11 @@
 # Shopify 後台「新增商品」頁 DOM 偵察（web-fill S0）
 
+## 2026-12-11 重偵察摘要（結論 C：編輯器換了）
+
+- 2026-12-11 使用者按「建立」報 30 秒逾時，但分頁已載好。Console 實測：標題 `title: true`；`textarea[name="descriptionHtml"]` 已消失、`window.tinymce` 是 `undefined`、頁面完全沒有 iframe；新編輯器是 `<div id="product-description-rn" contenteditable role="textbox" class="_Content_d6iqt_19">`（只有一個 contenteditable）。
+- 因此舊 probe（等 TinyMCE 初始化 + iframe body）永遠等不到 ready。2026-12-11 v0.7.11 已改：probe 改查 `div[id^="product-description-"][contenteditable="true"]`，fill 改用 `insertHTML`／`innerHTML` + `input` 事件，讀回純文字比對。class 是雜湊值，不得寫死；ID 後綴仍動態，只用前綴定位。
+- 以下 2026-12-02 的內容保留作歷史，TinyMCE 相關段落已過時，以本段為準。
+
 - 偵察日期：2026-12-02（Shopify 後台介面會改版；S1 起若找不到欄位，先重跑偵察核對本文件）
 - 頁面：`https://admin.shopify.com/store/<商店代號>/products/new`（商店代號讀自 `shopify_config.json`）
 - 方式：經 9222 CDP `Target.createTarget` 自開背景分頁 → 導到上述網址 → 每秒以 `Runtime.evaluate` 只讀 DOM（含 shadow root、iframe）並記錄各欄位首次出現秒數，等到標題與描述 iframe 都出現（上限 30 秒）→ `Page.captureScreenshot` → `Target.closeTarget` 關閉自開分頁。**全程未填值、未按任何按鈕。**

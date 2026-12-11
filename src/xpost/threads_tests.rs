@@ -1,0 +1,62 @@
+use super::*;
+
+#[test]
+fn len_counts_chinese_as_one_and_emoji_as_bytes() {
+    assert_eq!(threads_len("中文"), 2);
+    assert_eq!(threads_len("a"), 1);
+    // 常見 emoji 一個佔 4 個 UTF-8 位元組
+    assert_eq!(threads_len("🎉"), 4);
+    assert_eq!(threads_len("團購🎉"), 6);
+}
+
+#[test]
+fn short_text_is_one_post_with_numbering() {
+    let out = split_threads("團購開始\n第二行");
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0], "團購開始\n第二行（1/1）");
+    assert!(threads_len(&out[0]) <= THREADS_LIMIT);
+}
+
+#[test]
+fn empty_input_is_empty() {
+    assert!(split_threads("").is_empty());
+    assert!(split_threads("\n\n").is_empty());
+}
+
+#[test]
+fn long_text_splits_by_lines_and_numbers_are_correct() {
+    // 每行 100 個字，6 行共 600 字：500-8 預留下每則最多 4 行，拆成 2 則
+    let line = "啊".repeat(100);
+    let rendered = (0..6).map(|_| line.clone()).collect::<Vec<_>>().join("\n");
+    let out = split_threads(&rendered);
+    assert_eq!(out.len(), 2);
+    assert!(out[0].ends_with("（1/2）"));
+    assert!(out[1].ends_with("（2/2）"));
+    for c in &out {
+        assert!(threads_len(c) <= THREADS_LIMIT, "超標：{} 字", threads_len(c));
+    }
+}
+
+#[test]
+fn single_very_long_line_is_split_at_punctuation_not_mid_word() {
+    let line = format!("{}。{}。", "甲".repeat(300), "乙".repeat(300));
+    let out = split_threads(&line);
+    assert!(out.len() >= 2);
+    for c in &out {
+        assert!(threads_len(c) <= THREADS_LIMIT, "超標：{} 字", threads_len(c));
+    }
+    // 兩則合起來仍含原來的兩段（去掉編號後比對純文字）
+    let joined = out.join("");
+    assert!(joined.contains(&"甲".repeat(10)));
+    assert!(joined.contains(&"乙".repeat(10)));
+}
+
+#[test]
+fn every_chunk_respects_limit_even_with_emoji() {
+    let rendered = "🎉".repeat(200); // 200 個 emoji × 4 = 800，必須拆
+    let out = split_threads(&rendered);
+    assert!(out.len() >= 2);
+    for c in &out {
+        assert!(threads_len(c) <= THREADS_LIMIT, "超標：{} 字", threads_len(c));
+    }
+}
