@@ -23,6 +23,19 @@ fn over_limit_finds_the_offending_chunk() {
 }
 
 #[test]
+fn entry_click_matches_aria_label_not_only_visible_text() {
+    // 「新串文」入口是只有「＋」圖示的圖示按鈕，名稱只在 aria-label；
+    // 只找 <button> 的可見文字會點不到（2026-12-11 實機回報誤報未登入）
+    let js = click_button_js(COMPOSE_ENTRY_TEXT);
+    assert!(js.contains("aria-label"), "{js}");
+    assert!(js.contains(r#"[role="button"]"#), "{js}");
+    assert!(js.contains(COMPOSE_ENTRY_TEXT), "{js}");
+    // 找不到入口的訊息不能跟未登入混為一談
+    assert_ne!(MSG_ENTRY_NOT_FOUND, MSG_NOT_LOGGED_IN);
+    assert!(!MSG_ENTRY_NOT_FOUND.contains("尚未登入"));
+}
+
+#[test]
 fn selectors_do_not_include_a_publish_button() {
     // 程式絕不點發佈：選擇器檔裡不該出現發佈鍵的定位方式
     let src = include_str!("threads_selectors.rs");

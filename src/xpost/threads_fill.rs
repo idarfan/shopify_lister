@@ -4,13 +4,15 @@
 //! - 只點兩種按鈕：「新串文」（開對話框）、「新增到串文」（加一則，不是發佈）；兩個都用文字比對找，
 //!   絕不用「對話框裡第一個按鈕」這種會點錯的找法。
 //! - 只操作 `browser.new_page` 開的分頁（記下 target id），其他分頁不讀、不切換、不關閉。
-//! - 未登入（網址跳到登入頁，或 10 秒內沒有「新串文」入口／發文框）就停下回報，不嘗試登入。
+//! - 未登入（網址停在登入頁）就停下回報，不嘗試登入；找不到入口／發文框是另一種錯誤，
+//!   訊息分開寫，不誤報未登入（2026-12-11 實機回報：入口是只有「＋」圖示、名稱在
+//!   aria-label 的圖示按鈕，只找可見文字會點不到）。
 //! - 每則填完都讀回比對，不符就停下回報；附圖找不到欄位或縮圖數不對也停下回報，不假裝成功。
 //! - 填完分頁保持開著，讓使用者檢查後自己按發佈。
 
 use super::threads_selectors::{
-    ADD_TO_THREAD_TEXT, ATTACHMENT_IMAGES, COMPOSE_ENTRY_TEXT, COMPOSE_URL, EDITOR_SELECTORS,
-    FILE_INPUT, LOGIN_PATHS, LOGIN_WAIT_SECS,
+    ADD_TO_THREAD_TEXT, ATTACHMENT_IMAGES, COMPOSE_ENTRY_TEXT, COMPOSE_URL, COMPOSE_WAIT_SECS,
+    EDITOR_SELECTORS, FILE_INPUT, LOGIN_PATHS,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chromiumoxide::browser::Browser;
@@ -23,6 +25,8 @@ use std::time::Duration;
 use tokio::time::{sleep, timeout, Instant};
 
 pub const MSG_NOT_LOGGED_IN: &str = "Chrome 尚未登入 Threads：請先在 9222 的 Chrome 登入 Threads 再按一次（程式不會嘗試登入）";
+/// 已開分頁但找不到入口／發文框（不等於未登入，不要誤報）
+pub const MSG_ENTRY_NOT_FOUND: &str = "找不到「新串文」入口或發文框打不開（Threads 可能改版）；分頁保留給你檢查。若分頁顯示未登入，請登入後再按一次";
 const NEW_TAB_TIMEOUT: Duration = Duration::from_secs(15);
 const EVAL_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(500);
@@ -114,10 +118,13 @@ pub(super) async fn eval<T: serde::de::DeserializeOwned>(page: &Page, expr: &str
         .context("Threads 分頁回傳值無法解析")
 }
 
-/// 對話框內的發文框（有對話框就只在對話框裡找，避免數到首頁別的編輯框）
+/// 對話框內的發文框（挑「裡面有發文框」的那個對話框，避免被頁面上其他 dialog 擋住；
+/// 沒有對話框時退回整個文件）
 fn scoped(sel: &str) -> String {
     format!(
-        "(() => {{ const d = document.querySelector('[role=\"dialog\"]'); const root = d || document; return root.querySelectorAll({}); }})()",
+        "(() => {{ const ds = [...document.querySelectorAll('[role=\"dialog\"]')]; \
+         const root = ds.find(d => d.querySelector('div[contenteditable=\"true\"], textarea, [role=\"textbox\"]')) || ds[0] || document; \
+         return root.querySelectorAll({}); }})()",
         js_str(sel)
     )
 }
@@ -134,17 +141,30 @@ fn read_js(sel: &str, idx: usize) -> String {
     )
 }
 
-/// 點文字是 `text` 且未停用的按鈕；回傳是否點到（用文字比對，絕不按位置或順序猜）
+/// 點名稱是 `text` 且未停用的按鈕；回傳是否點到。
+/// 「新串文」入口是只有「＋」圖示的圖示按鈕，名稱只在 aria-label、沒有可見文字，
+/// 所以候選含 [role="button"] 與 a，比對 aria-label 與可見文字，完全相等優先。
+/// 只會被拿來找「新串文」與「新增到串文」，兩者都不會誤中「發佈」。
 fn click_button_js(text: &str) -> String {
     format!(
-        "(() => {{ const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim().includes({}) && !x.disabled); if (!b) return false; b.click(); return true; }})()",
+        "(() => {{ const want = {}; \
+         const els = [...document.querySelectorAll('button, [role=\"button\"], a')]; \
+         const label = x => (x.getAttribute('aria-label') || '').trim(); \
+         const shown = x => x.textContent.trim(); \
+         const usable = x => !x.disabled && x.getAttribute('aria-disabled') !== 'true'; \
+         const b = els.find(x => usable(x) && (label(x) === want || shown(x) === want)) \
+         || els.find(x => usable(x) && (label(x).includes(want) || shown(x).includes(want))); \
+         if (!b) return false; b.click(); return true; }})()",
         js_str(text)
     )
 }
 
-/// 開對話框、等發文框出現；回傳命中的發文框 selector
+/// 開對話框、等發文框出現；回傳命中的發文框 selector。
+/// 網址停在登入頁超過 3 秒才判定未登入（避開登入狀態還原時的短暫跳轉）；
+/// 逾時還找不到發文框是「入口找不到」，不誤報未登入。
 async fn wait_compose_ready(page: &Page) -> Result<&'static str> {
-    let deadline = Instant::now() + Duration::from_secs(LOGIN_WAIT_SECS);
+    let deadline = Instant::now() + Duration::from_secs(COMPOSE_WAIT_SECS);
+    let mut login_since: Option<Instant> = None;
     while Instant::now() < deadline {
         sleep(POLL).await;
         let url: String = match eval(page, "location.href").await {
@@ -152,14 +172,14 @@ async fn wait_compose_ready(page: &Page) -> Result<&'static str> {
             Err(_) => continue,
         };
         if is_login_url(&url) {
-            bail!(MSG_NOT_LOGGED_IN);
-        }
-        // 對話框還沒開：先點「新串文」（對話框已開時這個按鈕不在對話框裡，不會重複點）
-        let opened: bool = eval(page, "!!document.querySelector('[role=\"dialog\"]')").await.unwrap_or(false);
-        if !opened {
-            let _: bool = eval(page, &click_button_js(COMPOSE_ENTRY_TEXT)).await.unwrap_or(false);
+            let since = *login_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_secs(3) {
+                bail!(MSG_NOT_LOGGED_IN);
+            }
             continue;
         }
+        login_since = None;
+        // 發文框已出現（對話框已開）就直接用，不重複點入口
         for sel in EDITOR_SELECTORS {
             if let Ok(n) = eval::<usize>(page, &count_js(sel)).await {
                 if n >= 1 {
@@ -167,8 +187,10 @@ async fn wait_compose_ready(page: &Page) -> Result<&'static str> {
                 }
             }
         }
+        // 還沒開：點「新串文」入口（圖示按鈕，名稱在 aria-label）
+        let _: bool = eval(page, &click_button_js(COMPOSE_ENTRY_TEXT)).await.unwrap_or(false);
     }
-    bail!(MSG_NOT_LOGGED_IN)
+    bail!(MSG_ENTRY_NOT_FOUND)
 }
 
 async fn wait_editor_count(page: &Page, sel: &str, want: usize) -> Result<()> {
