@@ -387,6 +387,8 @@ pub fn threads_check(chunks: Vec<String>) -> Value {
 /// 按「填入 Threads 分頁」：產生確認訊息
 #[tauri::command]
 pub fn threads_confirm(chunks: Vec<String>, images: Vec<String>) -> Value {
+    // 最後一道防線：手改串文若又留下適用情境提示行，確認時整行刪掉
+    let chunks = chunks.iter().map(|c| finalize(c)).collect();
     let pending = ThreadsPendingFill { chunks, images };
     json!({ "message": threads_confirm_message(&pending) })
 }
@@ -400,6 +402,8 @@ pub fn fill_threads(
     images: Vec<String>,
     max_image_bytes: u64,
 ) -> Value {
+    // 與 threads_confirm 同一道防線：實際填入的文字也先整理，提示行不進發文框
+    let chunks = chunks.iter().map(|c| finalize(c)).collect();
     let cmd = WorkerCmd::FillThreadsPost { product_key, chunks, images, max_image_bytes };
     let (filling, status) = dispatch_threads_fill(&state.cmd_tx, cmd);
     json!({ "filling": filling, "status": status })

@@ -4016,7 +4016,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shopify-lister-gui"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "rfd",
@@ -4030,7 +4030,7 @@ dependencies = [
 
 [[package]]
 name = "shopify_lister"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "ab_glyph",
  "anyhow",

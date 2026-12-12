@@ -67,6 +67,9 @@ fn absorb_emoji_tail(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
 /// - 每則結尾加 `（1/n）` 編號，編號長度先預留，所以切分時每則上限用 500 - 8。
 /// - 回傳的每一則都不含編號以外的多餘空白；輸入為空時回傳空 Vec。
 pub fn split_threads(rendered: &str) -> Vec<String> {
+    // 送出前整理與 X 版一致：{適用情境} 沒填時的提示行整行刪掉，不可填進 Threads
+    // （2026-12-11 實機發文漏出提示行：Threads 路徑先前沒跑 finalize）。
+    let rendered = &super::template::finalize(rendered);
     const RESERVED: usize = 8; // 「（12/34）」這類編號預留
     let limit = THREADS_LIMIT - RESERVED;
     let mut chunks: Vec<String> = Vec::new();

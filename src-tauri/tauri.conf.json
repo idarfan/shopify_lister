@@ -17,7 +17,7 @@
         "minHeight": 640,
         "minWidth": 980,
         "resizable": true,
-        "title": "Shopify 單品上架助手 v0.9.0",
+        "title": "Shopify 單品上架助手 v0.9.1",
         "width": 1440
       }
     ],
@@ -43,5 +43,5 @@
   },
   "identifier": "com.shopifylister.app",
   "productName": "Shopify 單品上架助手",
-  "version": "0.9.0"
+  "version": "0.9.1"
 }
