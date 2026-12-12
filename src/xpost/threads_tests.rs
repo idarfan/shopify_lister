@@ -60,3 +60,13 @@ fn every_chunk_respects_limit_even_with_emoji() {
         assert!(threads_len(c) <= THREADS_LIMIT, "超標：{} 字", threads_len(c));
     }
 }
+
+#[test]
+fn scenario_placeholder_line_is_removed_before_splitting() {
+    // 回歸測試（2026-12-11）：適用情境沒填時，提示行不可出現在任何一則串文
+    let rendered = "團購開始\n（適用情境：在這行填寫，不填就整行刪掉）\n第二行";
+    let out = split_threads(rendered);
+    assert_eq!(out.len(), 1);
+    assert!(!out[0].contains("適用情境"), "提示行漏出：{}", out[0]);
+    assert!(out[0].contains("團購開始") && out[0].contains("第二行"));
+}
