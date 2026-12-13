@@ -234,8 +234,12 @@ pub fn layout_measured(
             Align::Center => (rect.x0 as f32 + room.max(0.0) / 2.0, 0.0),
             _ => (rect.x0 as f32, 0.0),
         };
+        let rect_center = (rect.y0 + rect.y1) as f32 / 2.0;
         let center = if lines.len() == 1 {
-            ink_center.unwrap_or((rect.y0 + rect.y1) as f32 / 2.0)
+            // 實測中心被鄰列/裝飾污染時不可整列漂移：夾在框中心 ±0.3 框高內
+            ink_center
+                .map(|c| c.clamp(rect_center - rect.height() as f32 * 0.3, rect_center + rect.height() as f32 * 0.3))
+                .unwrap_or(rect_center)
         } else {
             (rect.y0 + rect.y1) as f32 / 2.0
         };

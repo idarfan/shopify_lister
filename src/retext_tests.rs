@@ -200,3 +200,42 @@ fn unchanged_2026_pixels_survive_neighbour_erase() {
         assert_eq!(background.get_pixel(x, y), img.get_pixel(x, y), "2026 像素被動到 ({},{})", x, y);
     } }
 }
+
+#[test]
+fn duplicate_unchanged_number_is_absorbed_and_erased() {
+    // 規格圖實例：白標籤段譯文含整行、橘數字段判 unchanged。
+    // 不吸收＝原數字還原＋新數字重畫雙層殘影
+    let mut img = RgbaImage::from_pixel(600, 120, Rgba([10, 30, 25, 255]));
+    for y in 40..80 {
+        for x in 60..220 { img.put_pixel(x, y, Rgba([245, 245, 240, 255])); }
+        for x in 240..320 { img.put_pixel(x, y, Rgba([245, 130, 20, 255])); }
+    }
+    let label = measure_group("罐身直徑:約50mm", Rect { x0: 55, y0: 35, x1: 230, y1: 85 }, false);
+    let number = measure_group("50", Rect { x0: 235, y0: 35, x1: 325, y1: 85 }, true);
+    let layers = retext(&img, &[label, number], &fonts()).unwrap();
+    let orange_bg = layers.background.pixels().filter(|p| p.0[0] > 180 && p.0[1] > 80 && p.0[1] < 180 && p.0[2] < 90).count();
+    assert_eq!(orange_bg, 0, "背景不可留原橘數字殘影");
+}
+
+#[test]
+fn kept_2026_inside_neighbour_box_is_not_covered_or_drawn_over() {
+    // 攜帶圖實例：鄰段框包住 2026、譯文「改良款」不含 2026。
+    // 不可判 covered 放棄保護，也不可從框左緣畫字蓋掉它
+    let mut img = RgbaImage::from_pixel(700, 160, Rgba([170, 25, 25, 255]));
+    for i in 0..4 {
+        for y in 50..95 { for x in (40 + i * 45)..(70 + i * 45) {
+            img.put_pixel(x, y, Rgba([250, 210, 60, 255]));
+        } }
+    }
+    for i in 0..3 {
+        for y in 50..95 { for x in (260 + i * 60)..(305 + i * 60) {
+            img.put_pixel(x, y, Rgba([245, 245, 240, 255]));
+        } }
+    }
+    let keep = measure_group("2026", Rect { x0: 35, y0: 45, x1: 225, y1: 100 }, true);
+    let neighbour = measure_group("改良款", Rect { x0: 30, y0: 45, x1: 460, y1: 100 }, false);
+    let layers = retext(&img, &[keep, neighbour], &fonts()).unwrap();
+    for y in 45..100 { for x in 35..225 {
+        assert_eq!(layers.composite.get_pixel(x, y), img.get_pixel(x, y), "2026 被動到 ({},{})", x, y);
+    } }
+}

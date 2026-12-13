@@ -144,8 +144,123 @@ pub struct Layers {
     pub overflow: Vec<String>,
 }
 
+
+/// 譯文比對用：去掉空白
+fn compact_text(t: &str) -> String {
+    t.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// 同列重複段吸收（規格圖/攜帶圖實例）：OCR 依顏色把一行拆成白標籤段＋
+/// 橘數字/橘字尾段，其中一段的譯文是整行、另一段（常被判 unchanged，
+/// 例：橘「50」「簡單」「攜帶方便」）的文字已包含在整行譯文裡。
+/// 不吸收的話：保留段像素被還原、整行譯文又重畫一份＝雙層殘影，
+/// 且整行段只量到標籤高、數字畫得比原字小又低。
+/// 吸收＝整行段框擴成聯集（擦字涵蓋兩段、量測含大字），被吸收段改
+/// unchanged 不再重畫；2026 這種譯文不含它的保留段不受影響。
+fn absorb_duplicate_segments(groups: &[Group]) -> Vec<Group> {
+    let mut out = groups.to_vec();
+    for b in 0..groups.len() {
+        let bt = compact_text(&groups[b].zh);
+        if bt.is_empty() || groups[b].boxes.len() != 1 || !groups[b].pieces.is_empty() {
+            continue;
+        }
+        let bb = groups[b].boxes[0];
+        for a in 0..groups.len() {
+            if a == b {
+                continue;
+            }
+            let g = &groups[a];
+            let at = compact_text(&g.zh);
+            if g.unchanged || g.boxes.len() != 1 || !g.pieces.is_empty() || g.slant.is_some()
+                || at.len() <= bt.len() || !at.contains(&bt)
+            {
+                continue;
+            }
+            let ab = g.boxes[0];
+            let overlap_y = ab.y1.min(bb.y1) - ab.y0.max(bb.y0);
+            let h = ab.height().min(bb.height()).max(1);
+            let gap = (bb.x0 - ab.x1).max(ab.x0 - bb.x1);
+            if overlap_y * 2 < h || gap > ab.height().max(bb.height()) {
+                continue;
+            }
+            // 吸收：聯集框＋字框合併（混排照原大小：標籤小、數字大）
+            let union = Rect {
+                x0: ab.x0.min(bb.x0),
+                y0: ab.y0.min(bb.y0),
+                x1: ab.x1.max(bb.x1),
+                y1: ab.y1.max(bb.y1),
+            };
+            let mut glyphs = out[a].glyphs.clone();
+            if glyphs.is_empty() && (bb.height() as f32) > ab.height() as f32 * 1.15 {
+                // 標籤段沒有逐字框：依譯文單位合成，標籤單位用標籤高、
+                // 被吸收的數字/字尾單位用它自己的框高，混排才照原比例
+                let mut x = ab.x0;
+                let unit_w = (ab.width() / at.chars().count().max(1) as i32).max(1);
+                let mut chars = at.chars().peekable();
+                while let Some(c) = chars.next() {
+                    let mut unit = c.to_string();
+                    if c.is_ascii_alphanumeric() {
+                        while chars.peek().is_some_and(|n| n.is_ascii_alphanumeric()) {
+                            unit.push(chars.next().unwrap());
+                        }
+                    }
+                    let rect = if unit.contains(&bt) || bt.contains(&unit) && unit.chars().any(|c| c.is_ascii_digit()) {
+                        bb
+                    } else {
+                        Rect { x0: x, y0: ab.y0, x1: x + unit_w, y1: ab.y1 }
+                    };
+                    glyphs.push(mixed::GlyphBox { t: unit, rect });
+                    x += unit_w;
+                }
+            } else {
+                glyphs.extend(groups[b].glyphs.iter().cloned());
+                if groups[b].glyphs.is_empty() && !glyphs.is_empty() {
+                    glyphs.push(mixed::GlyphBox { t: groups[b].zh.clone(), rect: bb });
+                }
+                glyphs.sort_by_key(|gl| gl.rect.x0);
+            }
+            out[a].boxes = vec![union];
+            out[a].glyphs = glyphs;
+            out[b].unchanged = true;
+            break;
+        }
+    }
+    out
+}
+
+
+/// 保留段（2026）落在鄰段框內、鄰段譯文不含它時，把鄰段框裁到保留段
+/// 旁邊：否則譯文從框左緣畫起蓋掉 2026，擦字也把紅筆刷帶抹糊
+fn trim_around_kept(groups: &[Group]) -> Vec<Group> {
+    groups
+        .iter()
+        .map(|g| {
+            if g.unchanged || g.boxes.len() != 1 || !g.pieces.is_empty() {
+                return g.clone();
+            }
+            let mut b = g.boxes[0];
+            for o in groups.iter().filter(|o| o.unchanged && o.boxes.len() == 1) {
+                let k = o.boxes[0];
+                let overlap_y = b.y1.min(k.y1) - b.y0.max(k.y0);
+                if overlap_y * 2 < b.height().min(k.height())
+                    || compact_text(&g.zh).contains(&compact_text(&o.zh))
+                {
+                    continue;
+                }
+                if k.x0 <= b.x0 + b.height() / 2 && k.x1 > b.x0 && k.x1 < b.x1 - b.height() / 2 {
+                    b.x0 = k.x1 + 2;
+                } else if k.x1 >= b.x1 - b.height() / 2 && k.x0 < b.x1 && k.x0 > b.x0 + b.height() / 2 {
+                    b.x1 = k.x0 - 2;
+                }
+            }
+            Group { boxes: vec![b], ..g.clone() }
+        })
+        .collect()
+}
+
 /// 每組的框換成緊貼筆畫的框（OCR 框偏移、大約範圍分行）；範圍內找不到字的組 boxes 變空
 pub fn refine(original: &RgbaImage, groups: &[Group]) -> Vec<Group> {
+    let groups = &trim_around_kept(&absorb_duplicate_segments(groups));
     groups
         .iter()
         .enumerate()
@@ -166,7 +281,12 @@ pub fn refine(original: &RgbaImage, groups: &[Group]) -> Vec<Group> {
                         .flat_map(|(j, o)| {
                             o.boxes
                                 .iter()
-                                .filter(move |_| j != i)
+                                .filter(move |_| {
+                                    j != i
+                                        && !(o.unchanged
+                                            && compact_text(&g.zh)
+                                                .contains(&compact_text(&o.zh)))
+                                })
                                 .chain(&o.keep)
                                 .copied()
                         })
@@ -312,23 +432,28 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
     // 否則保留的原文被擦糊（紅筆刷帶上的 2026）
     // 重複區塊：unchanged 段與要翻譯的段同位置重疊時，保護會擋住擦字
     // （「10万本」未擦、「萬瓶」疊上），這種 unchanged 框不保護
-    let changed: Vec<Rect> = groups
-        .iter()
-        .filter(|g| !g.unchanged)
-        .flat_map(|g| g.boxes.iter().copied())
-        .collect();
-    let covered = |b: &Rect| {
-        changed.iter().any(|c| {
-            let overlap =
-                (b.x1.min(c.x1) - b.x0.max(c.x0)).max(0) * (b.y1.min(c.y1) - b.y0.max(c.y0)).max(0);
-            overlap * 4 >= b.width().max(1) * b.height().max(1) * 3
+    // 保留段被「涵蓋」而放棄保護的條件（2026 消失實例）：鄰段框把保留段
+    // 整個包住不算——鄰段譯文不含保留文字（改良款不含 2026）時必須保護；
+    // 只有譯文已包含保留文字（重畫一份，例：整行譯文含橘數字），或兩框
+    // 大小相近、同位置重複區塊，才放棄保護讓它被擦掉
+    let covered = |b: &Rect, zh: &str| {
+        let bt = compact_text(zh);
+        groups.iter().filter(|g| !g.unchanged).any(|g| {
+            let duplicate = !bt.is_empty() && compact_text(&g.zh).contains(&bt);
+            g.boxes.iter().any(|c| {
+                let overlap = (b.x1.min(c.x1) - b.x0.max(c.x0)).max(0)
+                    * (b.y1.min(c.y1) - b.y0.max(c.y0)).max(0);
+                let b_area = b.width().max(1) * b.height().max(1);
+                let c_area = c.width().max(1) * c.height().max(1);
+                overlap * 4 >= b_area * 3 && (duplicate || overlap * 4 >= c_area * 3)
+            })
         })
     };
     let keep_boxes: Vec<Rect> = groups
         .iter()
         .flat_map(|g| {
             g.keep.iter().copied().chain(if g.unchanged {
-                g.boxes.iter().copied().filter(|b| !covered(b)).collect()
+                g.boxes.iter().copied().filter(|b| !covered(b, &g.zh)).collect()
             } else {
                 Vec::new()
             })
@@ -473,7 +598,22 @@ fn flat_fills(
     groups: &[Group],
     backgrounds: &[Vec<[u8; 3]>],
 ) -> Vec<(Rect, [u8; 3])> {
-    groups
+    // 大字深色平底（攜帶圖標題）：修補會拿橘字暗暈當來源填成橘糊塊，
+    // 遮罩內直接填實測背景色
+    let dark_big: Vec<(Rect, [u8; 3])> = groups
+        .iter()
+        .zip(backgrounds)
+        .filter(|(g, _)| g.pieces.is_empty() && !g.unchanged)
+        .flat_map(|(g, bgs)| {
+            g.boxes.iter().zip(bgs.iter()).filter_map(|(b, bg)| {
+                let luma = 0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32;
+                let sat = bg.iter().max().unwrap_or(&0) - bg.iter().min().unwrap_or(&0);
+                (b.height() >= 80 && luma < 80.0 && sat < 60)
+                    .then_some((b.expand_by(mask::PAD), *bg))
+            }).collect::<Vec<_>>()
+        })
+        .collect();
+    let table: Vec<(Rect, [u8; 3])> = groups
         .iter()
         .zip(backgrounds)
         .flat_map(|(g, bgs)| {
@@ -498,7 +638,8 @@ fn flat_fills(
                 .chain(headers.into_iter().flat_map(|b| header_rows(original, &b)))
                 .collect::<Vec<_>>()
         })
-        .collect()
+        .collect();
+    dark_big.into_iter().chain(table).collect()
 }
 
 /// 表頭格逐列填色：取同一列、格子左右外側幾個像素的中位數。表頭第二行常壓在深色表頭與白色內容的交界，

@@ -162,8 +162,13 @@ fn keep(blobs: Vec<Blob>, s: &Search) -> Vec<(i32, i32)> {
         let mid = (b.bounds.y0 + b.bounds.y1) / 2;
         // 小塊（句尾標點）或框外同行的一個字（色帶兩端被 OCR 框切掉的字：
         // 高度跟行高相近、寬度不超過一個字多一點，照片大塊不會符合）
+        // 框外小塊要貼著字框（句尾標點）：離框太遠的是列首圖示裡的圖形，
+        // 吃進來會把框左緣拉到圖示上、新字壓圖示（規格清單實例）
+        let near_seed = b.bounds.x1 >= s.seed.x0 - s.line_h * 7 / 20
+            && b.bounds.x0 <= s.seed.x1 + s.line_h * 7 / 20;
         let small = mid >= s.band.0
             && mid <= s.band.1
+            && near_seed
             && (b.bounds.height() <= s.max_small
                 || (b.bounds.height() * 10 <= s.line_h * 11 && b.bounds.width() * 5 <= s.line_h * 6));
         if b.seeded || small {

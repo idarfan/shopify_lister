@@ -222,7 +222,11 @@ fn mark_halo(
     let bg_to_text = dist(&Rgba([tone.bg[0], tone.bg[1], tone.bg[2], 255]), tone.text);
     for &(x, y, d) in ds {
         let r = near[at(x, y)];
-        let halo = d > HALO_THRESHOLD && r <= HALO;
+        // 飽和字色（橘字）的暗色暈比一般光暈寬，修補會拿它當來源
+        // 把整塊字內部填成橘色糊塊：飽和像素暈範圍加倍
+        let p = img.get_pixel(x as u32, y as u32).0;
+        let vivid = p[..3].iter().max().unwrap_or(&0) - p[..3].iter().min().unwrap_or(&0) > 90;
+        let halo = (d > HALO_THRESHOLD && r <= HALO) || (vivid && d > 15.0 && r <= HALO * 2);
         let shadow = big
             && r <= reach
             && d > BIG_HALO_THRESHOLD
@@ -438,7 +442,34 @@ pub fn mark_text_sized(
             [p[0], p[1], p[2]]
         })
         .collect();
-    let text_color = median_color(core);
+    // 混色行（白標籤＋橘數字）整框一起量時，核心中位數會混成米色、
+    // 第二色也判不出來：飽和與不飽和筆畫都夠多時，主色取不飽和
+    // （白標籤）、第二色取飽和（橘數字），照原色畫（裁示）
+    let sat_of = |x: i32, y: i32| {
+        let p = img.get_pixel(x as u32, y as u32).0;
+        p[..3].iter().max().unwrap_or(&0) - p[..3].iter().min().unwrap_or(&0)
+    };
+    let mut pale_strokes: Vec<&(i32, i32, f32)> =
+        strokes.iter().filter(|&&(x, y, _)| sat_of(x, y) <= 70).collect();
+    pale_strokes.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let pale: Vec<[u8; 3]> = pale_strokes
+        .iter()
+        .take((pale_strokes.len() * 3 / 10).max(1))
+        .map(|&&(x, y, _)| { let p = img.get_pixel(x as u32, y as u32).0; [p[0], p[1], p[2]] })
+        .collect();
+    let pale_len = pale_strokes.len();
+    let vivid: Vec<[u8; 3]> = strokes
+        .iter()
+        .filter(|&&(x, y, _)| sat_of(x, y) > 70)
+        .map(|&(x, y, _)| { let p = img.get_pixel(x as u32, y as u32).0; [p[0], p[1], p[2]] })
+        .collect();
+    let mixed_color = pale_len * 20 >= strokes.len() * 3
+        && vivid.len() * 20 >= strokes.len() * 3;
+    let text_color = if mixed_color {
+        median_color(pale.clone())
+    } else {
+        median_color(core)
+    };
     // 表格格子（外擴小於 PAD）不判斷線：格子貼著表框，背景色取樣會偏，整排白底會被當成線；格子本來就只擴 1～2px
     // 底牌/色帶擴大範圍內的框外筆畫是字尾，不可當框線還原（橘標籤帶殘影）
     let rules = if pad >= PAD && !plate {
@@ -525,8 +556,11 @@ pub fn mark_text_sized(
             [p[0], p[1], p[2]]
         })
         .collect();
-    let second_color =
-        (second.len() >= 20 && second.len() * 20 >= strokes.len()).then(|| median_color(second));
+    let second_color = if mixed_color {
+        Some(median_color(vivid))
+    } else {
+        (second.len() >= 20 && second.len() * 20 >= strokes.len()).then(|| median_color(second))
+    };
     // 量測原字高：只算字框內的筆畫列（光暈/擴張不算），每列至少幾個像素
     // 才算（避開雜點）；跨度就是原字墨跡高，中心是基線對齊位置
     let (ink_height, ink_center) = {
@@ -537,11 +571,25 @@ pub fn mark_text_sized(
             }
         }
         let need = (rect.width() / 100).max(2) as usize;
-        let ys: Vec<i32> = rows
+        let mut ys: Vec<i32> = rows
             .iter()
             .filter(|(_, n)| **n >= need)
             .map(|(y, _)| *y)
             .collect();
+        ys.sort_unstable();
+        // 只取最密列所在的連續帶：框內混入的點線/鄰列殘筆在帶外，
+        // 不可把墨跡高撐大、中心拉偏（規格列整列下移實例）
+        if let Some(&densest) = ys.iter().max_by_key(|y| rows[y]) {
+            let mut top = densest;
+            while ys.contains(&(top - 1)) || ys.contains(&(top - 2)) {
+                top -= if ys.contains(&(top - 1)) { 1 } else { 2 };
+            }
+            let mut bottom = densest;
+            while ys.contains(&(bottom + 1)) || ys.contains(&(bottom + 2)) {
+                bottom += if ys.contains(&(bottom + 1)) { 1 } else { 2 };
+            }
+            ys.retain(|y| *y >= top && *y <= bottom);
+        }
         match (ys.iter().min(), ys.iter().max()) {
             (Some(top), Some(bottom)) if bottom > top => (
                 Some((bottom - top + 1) as f32),
@@ -642,7 +690,14 @@ fn keep_only_decoration(
         // 照框內的淡色門檻會被當字擦糊；框外且離字色夠遠的算裝飾保護
         // （第二種字色在框內，不受影響）
         let outside = x < rect.x0 - 2 || x >= rect.x1 + 2 || y < rect.y0 - 2 || y >= rect.y1 + 2;
+        // 框內飽和色是第二種字色（橘「簡單」），不是裝飾：保護它會把
+        // 原字邊緣原樣放回成橘色殘影
+        let p = img.get_pixel(x as u32, y as u32).0;
+        let vivid_inside = !outside
+            && p[..3].iter().max().unwrap_or(&0) - p[..3].iter().min().unwrap_or(&0) > 70
+            && d > 0.35 * bg_to_text;
         deco[at(x, y)] = free
+            && !vivid_inside
             && d > BIG_HALO_THRESHOLD
             && d_text < bg_to_text
             && (d <= DECO_MAX_RATIO * bg_to_text || (outside && d_text > 0.3 * bg_to_text));

@@ -101,6 +101,7 @@ fn restore_decoration(
     g: &Grid,
     out: &mut RgbaImage,
     max_thick: i32,
+    boxes: &[Rect],
 ) {
     let m = |x: i32, y: i32| mask.get_pixel(x as u32, y as u32).0[0];
     for y in 0..g.h {
@@ -117,6 +118,14 @@ fn restore_decoration(
         for &a in runs[xa as usize]
             .iter()
             .filter(|r| r.1 - r.0 < max_thick)
+            // 字框內的「裝飾」多半是第二種字色的字邊（橘「簡單」上下緣），
+            // 接線會接成整塊橘色糊塊；筆刷線在框外/框緣才接
+            .filter(|r| {
+                let cy = (r.0 + r.1) / 2;
+                let p = img.get_pixel(xa as u32, cy as u32).0;
+                let vivid = p[..3].iter().max().unwrap_or(&0) - p[..3].iter().min().unwrap_or(&0) > 120;
+                !(vivid && boxes.iter().any(|b| xa > b.x0 + 4 && xa < b.x1 - 4 && cy > b.y0 + 4 && cy < b.y1 - 4))
+            })
         {
             if let Some((xb, b)) = continuation(&runs, g, xa, a, max_thick) {
                 fill_band(img, mask, out, (xa, a), (xb, b));
@@ -283,6 +292,6 @@ pub fn inpaint(img: &RgbaImage, mask: &GrayImage, boxes: &[Rect]) -> RgbaImage {
     let mut hs: Vec<i32> = boxes.iter().map(Rect::height).filter(|h| *h > 0).collect();
     hs.sort_unstable();
     let max_thick = hs.get(hs.len() / 2).map_or(12, |h| (h / 6).clamp(6, 24));
-    restore_decoration(img, mask, &g, &mut out, max_thick);
+    restore_decoration(img, mask, &g, &mut out, max_thick, boxes);
     out
 }
