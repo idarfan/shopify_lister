@@ -174,6 +174,22 @@ impl AdminApi {
         parse_product_media(&body)
     }
 
+    /// 設定檔案 alt 文字（SEO-1：fileUpdate，write_files 權限）；逐張回報失敗，不假裝成功
+    pub async fn set_file_alts(&self, items: &[(String, String)]) -> Vec<(String, std::result::Result<(), String>)> {
+        let q = "mutation($files: [FileUpdateInput!]!) { fileUpdate(files: $files) { files { id alt } userErrors { field message code } } }";
+        let files: Vec<Value> = items
+            .iter()
+            .map(|(id, alt)| json!({ "id": id, "alt": alt }))
+            .collect();
+        match self.graphql(q, json!({ "files": files })).await {
+            Ok(body) => parse_file_update(&body, items),
+            Err(e) => items
+                .iter()
+                .map(|(id, _)| (id.clone(), Err(format!("{:#}", e))))
+                .collect(),
+        }
+    }
+
     /// 刪除檔案（永久）；回傳 Shopify 回報已刪除的 ID
     pub async fn delete_files(&self, gids: &[String]) -> Result<Vec<String>> {
         if gids.is_empty() {
@@ -228,6 +244,47 @@ pub(crate) fn parse_file_delete(body: &Value) -> Result<Vec<String>> {
         .as_array()
         .map(|ids| ids.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
         .unwrap_or_default())
+}
+
+pub(crate) fn parse_file_update(
+    body: &Value,
+    items: &[(String, String)],
+) -> Vec<(String, std::result::Result<(), String>)> {
+    let Some(payload) = body.pointer("/data/fileUpdate") else {
+        return items
+            .iter()
+            .map(|(id, _)| (id.clone(), Err(format!("fileUpdate 回應格式不符：{}", body))))
+            .collect();
+    };
+    let errs = payload["userErrors"].as_array().cloned().unwrap_or_default();
+    if errs.is_empty() {
+        return items.iter().map(|(id, _)| (id.clone(), Ok(()))).collect();
+    }
+    // userErrors 的 field 形如 ["files", "0", "alt"]；指不出是哪張就全部標失敗並附原文
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| {
+            let mine: Vec<&Value> = errs
+                .iter()
+                .filter(|e| {
+                    e["field"]
+                        .as_array()
+                        .is_some_and(|f| f.get(1).and_then(Value::as_str) == Some(&i.to_string()))
+                })
+                .collect();
+            if mine.is_empty() && errs.iter().all(|e| e["field"].as_array().is_some_and(|f| f.len() > 1)) {
+                (id.clone(), Ok(()))
+            } else {
+                let shown: Vec<String> = if mine.is_empty() {
+                    errs.iter().map(|e| e.to_string()).collect()
+                } else {
+                    mine.iter().map(|e| e.to_string()).collect()
+                };
+                (id.clone(), Err(format!("fileUpdate 失敗：{}", shown.join("；"))))
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

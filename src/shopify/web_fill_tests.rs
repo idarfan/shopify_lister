@@ -84,11 +84,14 @@ fn embedded_js_files_are_single_arrow_functions() {
 
 #[test]
 fn fill_js_never_clicks_anything() {
-    // 使用者裁示 1：只填不存
+    // 使用者裁示 1：只填不存。SEO-1 例外（2026-12-13 裁示）：只准點開
+    // 「搜尋引擎產品資訊」編輯區那一個 click，不得點儲存／發佈／submit。
+    assert_eq!(FILL_JS.matches(".click(").count(), 1, "只准展開 SEO 編輯區的一個 click");
+    assert!(FILL_JS.contains("搜尋引擎產品資訊"));
     for src in [FILL_JS, images::MEDIA_JS] {
-        assert!(!src.contains(".click("));
         assert!(!src.contains("submit"));
     }
+    assert!(!images::MEDIA_JS.contains(".click("));
 }
 
 #[test]
@@ -579,4 +582,35 @@ fn only_closed_or_left_defers_cleanup() {
     assert!(TabOutcome::Left("x".to_owned()).defers());
     assert!(!TabOutcome::ProductList.defers());
     assert!(!TabOutcome::Saved("gid://shopify/Product/1".to_owned()).defers());
+}
+
+#[test]
+fn payload_seo_fields_from_61_with_override() {
+    let mut product = sample_product();
+    product.amazon_url = "https://www.amazon.co.jp/dp/B0ABC12345".to_owned();
+    let (payload, _) = build_fill_payload(&product);
+    assert_eq!(payload.handle.as_deref(), Some("jp-b0abc12345"));
+    assert!(payload.seo_title.is_some() && payload.seo_description.is_some());
+    product.shopify_field_overrides.insert(1, "custom-handle".to_owned());
+    product.shopify_field_overrides.insert(44, "自訂標題".to_owned());
+    let (payload, _) = build_fill_payload(&product);
+    assert_eq!(payload.handle.as_deref(), Some("custom-handle"));
+    assert_eq!(payload.seo_title.as_deref(), Some("自訂標題"));
+}
+
+#[test]
+fn stage_renamed_copies_with_handle_names() {
+    use images::stage_renamed;
+    let dir = std::env::temp_dir().join(format!("seo_stage_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("01_hash.jpg");
+    let b = dir.join("img02_x.png");
+    std::fs::write(&a, b"a").unwrap();
+    std::fs::write(&b, b"b").unwrap();
+    let out = stage_renamed(&[a.as_path(), b.as_path()], "jp-b0abc12345", &dir.join("tmp")).unwrap();
+    assert_eq!(out[0].file_name().unwrap(), "jp-b0abc12345-01.jpg");
+    assert_eq!(out[1].file_name().unwrap(), "jp-b0abc12345-02.png");
+    assert!(a.exists() && b.exists(), "原圖不動");
+    let _ = std::fs::remove_dir_all(&dir);
 }

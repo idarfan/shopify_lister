@@ -428,3 +428,7 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
 .editing-banner { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
 .btn-relist { background: #b45a14; border-color: #b45a14; color: #fff; }
 .btn-relist:hover:not(:disabled) { background: #9a4a0e; }
+
+/* SEO 字數提示（DESIGN.md 語意色：超標用 warn） */
+.char-hint { color: var(--muted, #6b7280); font-size: 0.85em; white-space: nowrap; }
+.char-over { color: var(--warn, #b45309); font-size: 0.85em; font-weight: 700; white-space: nowrap; }

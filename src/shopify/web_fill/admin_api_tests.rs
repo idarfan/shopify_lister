@@ -52,3 +52,17 @@ fn product_media_ids_are_parsed() {
     assert!(parse_product_media(&json!({"data": {}})).is_err());
     assert!(parse_product_media(&json!({"data": {"product": {}}})).is_err());
 }
+
+#[test]
+fn file_update_parses_per_file_errors() {
+    let items = vec![
+        ("gid://shopify/MediaImage/1".to_owned(), "a".to_owned()),
+        ("gid://shopify/MediaImage/2".to_owned(), "b".to_owned()),
+    ];
+    let ok = json!({"data": {"fileUpdate": {"files": [], "userErrors": []}}});
+    assert!(parse_file_update(&ok, &items).iter().all(|(_, r)| r.is_ok()));
+    let bad = json!({"data": {"fileUpdate": {"files": [], "userErrors": [
+        {"field": ["files", "1", "alt"], "message": "too long", "code": "TOO_LONG"}]}}});
+    let r = parse_file_update(&bad, &items);
+    assert!(r[0].1.is_ok() && r[1].1.is_err());
+}

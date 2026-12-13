@@ -419,6 +419,14 @@ async function refreshFields61() {
   } catch (_) { /* 忽略 */ }
 }
 
+/* SEO 字數提示（#44 n/60、#45 n/160，超標標色不擋存檔） */
+function charHint(r) {
+  const limit = r.index === 44 ? 60 : r.index === 45 ? 160 : 0;
+  if (!limit) return "";
+  const n = [...r.value].length;
+  return ` <span class="${n > limit ? "char-over" : "char-hint"}">${n}/${limit}</span>`;
+}
+
 function renderFields61() {
   const data = S.fields61;
   if (!data) return;
@@ -437,11 +445,21 @@ function renderFields61() {
       <td class="col-idx">${String(r.index).padStart(2, "0")}</td>
       <td class="col-group">${esc(r.group)}</td>
       <td class="col-name">${esc(r.field_name)}</td>
-      <td><input type="text" class="input field61-input" data-index="${r.index}" value="${esc(r.value)}" placeholder="（留空，點擊可輸入自訂內容）"></td>
+      <td><input type="text" class="input field61-input" data-index="${r.index}" value="${esc(r.value)}" placeholder="（留空，點擊可輸入自訂內容）">${charHint(r)}</td>
       <td class="col-state">${state}</td>
     </tr>`;
   }).join("");
   $("fields61-body").querySelectorAll(".field61-input").forEach((input) => {
+    input.addEventListener("input", () => {
+      const idx = Number(input.dataset.index);
+      const limit = idx === 44 ? 60 : idx === 45 ? 160 : 0;
+      if (!limit) return;
+      const hint = input.parentElement.querySelector(".char-hint, .char-over");
+      if (!hint) return;
+      const n = [...input.value].length;
+      hint.textContent = `${n}/${limit}`;
+      hint.className = n > limit ? "char-over" : "char-hint";
+    });
     input.addEventListener("change", () => {
       const idx = Number(input.dataset.index);
       const row = S.fields61.rows.find((r) => r.index === idx);

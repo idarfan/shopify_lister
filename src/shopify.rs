@@ -1,4 +1,4 @@
-use crate::models::{build_shopify_official_csv, generate_handle, ListedProduct};
+use crate::models::{build_shopify_61_fields, build_shopify_official_csv, ListedProduct};
 use anyhow::{Context, Result};
 use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
@@ -31,7 +31,19 @@ pub async fn export_shopify_csv_and_open_import(
             .context("建立 shopify_csv_exports 資料夾失敗")?;
     }
 
-    let handle = generate_handle(title);
+    let handle = build_shopify_61_fields(
+        title,
+        &product.description_text,
+        product.final_price_twd,
+        product.weight_kg,
+        &product.image_urls,
+        &product.amazon_url,
+        &product.shopify_field_overrides,
+    )
+    .into_iter()
+    .find(|r| r.index == 1)
+    .map(|r| r.value)
+    .unwrap_or_else(|| "jp-item".to_owned());
     let ts = Local::now().format("%Y%m%d_%H%M%S");
     let file_name = format!("{}_{}.csv", handle, ts);
     let file_path = export_dir.join(&file_name);
