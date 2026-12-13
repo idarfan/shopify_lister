@@ -305,9 +305,34 @@ pub fn normalize_lists(groups: &[Group]) -> Vec<Group> {
                     }
                 })
                 .collect();
+            // 實測墨跡高取同清單中位數：單列碎段量到的小墨跡不可把
+            // 整列字級拉小（圖10）；中心照同清單「墨跡中心－框中心」
+            // 偏移的中位數，單列量測偏移不整列漂移
+            let mut inks: Vec<f32> = members
+                .iter()
+                .filter_map(|j| groups[*j].ink_height)
+                .filter(|h| *h > 0.0)
+                .collect();
+            inks.sort_by(f32::total_cmp);
+            let ink_height = inks.get(inks.len() / 2).copied().or(g.ink_height);
+            let mut offsets: Vec<f32> = members
+                .iter()
+                .filter_map(|j| {
+                    let o = &groups[*j];
+                    o.ink_center
+                        .map(|c| c - (o.boxes[0].y0 + o.boxes[0].y1) as f32 / 2.0)
+                })
+                .collect();
+            offsets.sort_by(f32::total_cmp);
+            let ink_center = offsets
+                .get(offsets.len() / 2)
+                .map(|off| (rect.y0 + rect.y1) as f32 / 2.0 + off)
+                .or(g.ink_center);
             Group {
                 boxes: vec![rect],
                 glyphs,
+                ink_height,
+                ink_center,
                 ..g.clone()
             }
         })
@@ -352,10 +377,18 @@ pub fn caps(groups: &[Group], fonts: &Fonts) -> Vec<f32> {
     let pitch = |i: usize| min_pitch(&rects, &rep, rep[i]);
     (0..groups.len())
         .map(|i| {
-            let fit = (0..groups.len())
+            // 同清單取偏小字級整組一致，但單一異常列（碎框量到小字級）
+            // 不可把整份清單拉成小字：列數夠多時取下五分位，跳過最
+            // 小的異常值；異常列自己排字時照寬度縮，不連累其他列
+            let mut fits: Vec<f32> = (0..groups.len())
                 .filter(|j| rep[*j] == rep[i])
                 .filter_map(|j| px[j])
-                .fold(f32::INFINITY, f32::min);
+                .collect();
+            fits.sort_by(f32::total_cmp);
+            let fit = fits
+                .get(fits.len() / 5)
+                .copied()
+                .unwrap_or(f32::INFINITY);
             pitch(i).map_or(fit, |p| fit.min(p * DENSE_FILL / typeset::INK_RATIO))
         })
         .collect()
@@ -367,7 +400,9 @@ fn min_pitch(rects: &[Option<Rect>], rep: &[usize], root: usize) -> Option<f32> 
         .filter(|i| rep[*i] == root)
         .filter_map(|i| rects[i])
         .collect();
-    members
+    // 行距同理：重複碎段跟原列只差幾像素的假行距不可把字級壓小，
+    // 列數夠多時取下五分位
+    let mut pitches: Vec<f32> = members
         .iter()
         .flat_map(|a| {
             members
@@ -376,7 +411,9 @@ fn min_pitch(rects: &[Option<Rect>], rep: &[usize], root: usize) -> Option<f32> 
                 .map(move |b| (b.y0 - a.y0) as f32)
         })
         .filter(|p| *p > 0.0)
-        .reduce(f32::min)
+        .collect();
+    pitches.sort_by(f32::total_cmp);
+    pitches.get(pitches.len() / 5).copied()
 }
 
 #[cfg(test)]

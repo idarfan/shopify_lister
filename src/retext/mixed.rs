@@ -27,13 +27,17 @@ fn is_alnum(c: char) -> bool {
 fn units(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut prev_alnum = false;
+    let mut prev_digit = false;
     for c in text.chars().filter(|c| !c.is_whitespace()) {
         let alnum = is_alnum(c);
+        // 數字與單位字母分開（「50mm」→「50」「mm」）：原圖數字大、
+        // 單位跟標籤一樣大，整串同高會寬度膨脹逼整列縮小
         match out.last_mut() {
-            Some(last) if alnum && prev_alnum => last.push(c),
+            Some(last) if alnum && prev_alnum && c.is_ascii_digit() == prev_digit => last.push(c),
             _ => out.push(c.to_string()),
         }
         prev_alnum = alnum;
+        prev_digit = c.is_ascii_digit();
     }
     out
 }
@@ -144,7 +148,18 @@ fn assign(units: &[String], glyphs: &[GlyphBox]) -> Option<Vec<Rect>> {
         .map(|u| {
             if is_alnum_word(u) {
                 a += 1;
-                words.get(a - 1).or(words.last()).or(others.last()).copied()
+                match words.get(a - 1) {
+                    Some(r) => Some(*r),
+                    // OCR 把「50mm」認成一個字框、譯文拆成「50」「mm」：
+                    // 單位字母用一般字高，不跟數字同高
+                    None if u.chars().all(|c| c.is_ascii_alphabetic()) => {
+                        let base = words.last().or(others.last()).copied()?;
+                        let h = median_height(glyphs).unwrap_or(base.height());
+                        let c = (base.y0 + base.y1) / 2;
+                        Some(Rect { y0: c - h / 2, y1: c - h / 2 + h, ..base })
+                    }
+                    None => words.last().or(others.last()).copied(),
+                }
             } else {
                 o += 1;
                 refs.get(o - 1)
@@ -230,8 +245,10 @@ pub fn layout_capped(
             })
             .sum()
     };
-    // 右側的字級是多少左側就多少：先照原字高排，只有清單一致上限或超框時才縮
-    let mut s = base_px(glyphs).map_or(1.0, |base| (cap / base).min(1.0));
+    // 右側的字級是多少左側就多少：先照原字高排，只有清單一致上限或超框時才縮。
+    // cap 是最終基準字級（含超寬縮放的 natural px）：分母要含 measure，
+    // 只除 base 會把量測換算再縮一次，整列字變小（圖10碎段實例）
+    let mut s = base_px(glyphs).map_or(1.0, |base| (cap / (base * measure)).min(1.0));
     while width_at(s) > line.width() as f32 {
         s *= SHRINK_STEP;
         if s < 0.45 {

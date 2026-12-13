@@ -4030,7 +4030,7 @@ dependencies = [
 
 [[package]]
 name = "shopify_lister"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "ab_glyph",
  "anyhow",

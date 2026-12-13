@@ -150,6 +150,44 @@ fn compact_text(t: &str) -> String {
     t.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+fn union_rect(boxes: &[Rect]) -> Option<Rect> {
+    Some(Rect {
+        x0: boxes.iter().map(|b| b.x0).min()?,
+        y0: boxes.iter().map(|b| b.y0).min()?,
+        x1: boxes.iter().map(|b| b.x1).max()?,
+        y1: boxes.iter().map(|b| b.y1).max()?,
+    })
+}
+
+/// 同一組的框被 OCR/Claude 拆成同列碎框（標籤框＋數字框＋單位框）時
+/// 合成聯集一框：不合的話排字只塞第一個碎框、字縮成小字，碎框之間
+/// 的原字（橘數字）沒被擦掉留殘影（圖10重翻實例；整行一框的圖3正常）。
+/// 上下堆疊的多行框、間距太大的欄位不合。
+fn collapse_same_row_boxes(groups: &[Group]) -> Vec<Group> {
+    groups
+        .iter()
+        .map(|g| {
+            if g.boxes.len() < 2 || !g.pieces.is_empty() || g.slant.is_some() || g.region {
+                return g.clone();
+            }
+            let mut boxes = g.boxes.clone();
+            boxes.sort_by_key(|b| b.x0);
+            let same_row = boxes.windows(2).all(|w| {
+                let overlap_y = w[0].y1.min(w[1].y1) - w[0].y0.max(w[1].y0);
+                let h = w[0].height().min(w[1].height()).max(1);
+                let gap = w[1].x0 - w[0].x1;
+                overlap_y * 2 >= h && gap <= 3 * w[0].height().max(w[1].height())
+            });
+            if same_row {
+                if let Some(union) = union_rect(&boxes) {
+                    return Group { boxes: vec![union], ..g.clone() };
+                }
+            }
+            g.clone()
+        })
+        .collect()
+}
+
 /// 同列重複段吸收（規格圖/攜帶圖實例）：OCR 依顏色把一行拆成白標籤段＋
 /// 橘數字/橘字尾段，其中一段的譯文是整行、另一段（常被判 unchanged，
 /// 例：橘「50」「簡單」「攜帶方便」）的文字已包含在整行譯文裡。
@@ -161,26 +199,40 @@ fn absorb_duplicate_segments(groups: &[Group]) -> Vec<Group> {
     let mut out = groups.to_vec();
     for b in 0..groups.len() {
         let bt = compact_text(&groups[b].zh);
-        if bt.is_empty() || groups[b].boxes.len() != 1 || !groups[b].pieces.is_empty() {
+        if bt.is_empty() || groups[b].boxes.is_empty() || !groups[b].pieces.is_empty() {
             continue;
         }
-        let bb = groups[b].boxes[0];
+        let Some(bb) = union_rect(&groups[b].boxes) else {
+            continue;
+        };
         for a in 0..groups.len() {
             if a == b {
                 continue;
             }
             let g = &groups[a];
             let at = compact_text(&g.zh);
-            if g.unchanged || g.boxes.len() != 1 || !g.pieces.is_empty() || g.slant.is_some()
-                || at.len() <= bt.len() || !at.contains(&bt)
+            // 碎段文字已含在整行譯文裡；或碎段是保留的數字/單位段、整行
+            // 譯文也有數字（OCR 碎段文字跟譯文寫法不同，例：「50mm」對
+            // 「約50mm」含得住、「5O」含不住）也吸收。2026 這種鄰段譯文
+            // 沒數字的保留段不吸收，照舊保護。
+            let numeric_fragment = groups[b].unchanged
+                && bt.chars().any(|c| c.is_ascii_digit())
+                && at.chars().any(|c| c.is_ascii_digit());
+            if g.unchanged || g.boxes.is_empty() || !g.pieces.is_empty() || g.slant.is_some()
+                || at.len() <= bt.len() || !(at.contains(&bt) || numeric_fragment)
             {
                 continue;
             }
-            let ab = g.boxes[0];
+            // 已吸收過碎段的整行段用目前聯集框續算，多個碎段全吸收
+            let Some(ab) = union_rect(&out[a].boxes) else {
+                continue;
+            };
             let overlap_y = ab.y1.min(bb.y1) - ab.y0.max(bb.y0);
             let h = ab.height().min(bb.height()).max(1);
             let gap = (bb.x0 - ab.x1).max(ab.x0 - bb.x1);
-            if overlap_y * 2 < h || gap > ab.height().max(bb.height()) {
+            // 標籤框到數字框的間距常有兩三個字寬（約＋空白）：上限太嚴
+            // 就不吸收，整行譯文塞進標籤小框縮成小字、數字留殘影（圖10）
+            if overlap_y * 2 < h || gap > 4 * ab.height().max(bb.height()) {
                 continue;
             }
             // 吸收：聯集框＋字框合併（混排照原大小：標籤小、數字大）
@@ -200,7 +252,12 @@ fn absorb_duplicate_segments(groups: &[Group]) -> Vec<Group> {
                 while let Some(c) = chars.next() {
                     let mut unit = c.to_string();
                     if c.is_ascii_alphanumeric() {
-                        while chars.peek().is_some_and(|n| n.is_ascii_alphanumeric()) {
+                        // 數字與單位字母分開：「50mm」整串用數字框高會把
+                        // mm 也放大、寬度膨脹逼整列縮小；原圖 mm 跟標籤一樣大
+                        while chars
+                            .peek()
+                            .is_some_and(|n| n.is_ascii_alphanumeric() && n.is_ascii_digit() == c.is_ascii_digit())
+                        {
                             unit.push(chars.next().unwrap());
                         }
                     }
@@ -260,7 +317,7 @@ fn trim_around_kept(groups: &[Group]) -> Vec<Group> {
 
 /// 每組的框換成緊貼筆畫的框（OCR 框偏移、大約範圍分行）；範圍內找不到字的組 boxes 變空
 pub fn refine(original: &RgbaImage, groups: &[Group]) -> Vec<Group> {
-    let groups = &trim_around_kept(&absorb_duplicate_segments(groups));
+    let groups = &trim_around_kept(&absorb_duplicate_segments(&collapse_same_row_boxes(groups)));
     groups
         .iter()
         .enumerate()
@@ -503,7 +560,9 @@ pub fn render_text(
     let mut overflow = Vec::new();
     let mut runs_done = Vec::new();
     // 同列緊接的段合成一行、上下相鄰的段落行字級一致（序號不變，overflow 照舊對應 groups）
-    let groups = &paragraph::normalize_lists(&paragraph::auto_runs(
+    // 先清單正規化再合併同列段：碎段先被標成 run 的話清單正規化會
+    // 跳過它們，字級一致/中位墨跡高套不到碎段列（圖10）
+    let groups = &paragraph::auto_runs(&paragraph::normalize_lists(
         &paragraph::clip_to_glyph_span(groups),
     ));
     let caps = paragraph::caps(groups, fonts);

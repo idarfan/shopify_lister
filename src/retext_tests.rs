@@ -239,3 +239,41 @@ fn kept_2026_inside_neighbour_box_is_not_covered_or_drawn_over() {
         assert_eq!(layers.composite.get_pixel(x, y), img.get_pixel(x, y), "2026 被動到 ({},{})", x, y);
     } }
 }
+
+#[test]
+fn fragmented_spec_row_with_wide_gap_is_absorbed_not_shrunk() {
+    // 圖10重翻實例：整行譯文只框到標籤、橘數字段距離兩三個字寬。
+    // 不吸收＝譯文塞進標籤小框縮成小字＋原數字被保護留殘影；
+    // 整行一框（圖3）正常，碎段也要同樣乾淨、同字級
+    let mut img = RgbaImage::from_pixel(700, 160, Rgba([10, 30, 25, 255]));
+    for y in 55..95 {
+        for x in 60..200 { img.put_pixel(x, y, Rgba([245, 245, 240, 255])); }
+        for x in 300..380 { img.put_pixel(x, y, Rgba([245, 130, 20, 255])); }
+    }
+    let label = measure_group("罐身直徑:約50mm", Rect { x0: 55, y0: 50, x1: 205, y1: 100 }, false);
+    let number = measure_group("50mm", Rect { x0: 295, y0: 48, x1: 385, y1: 102 }, true);
+    let layers = retext(&img, &[label, number], &fonts()).unwrap();
+    let orange_bg = layers.background.pixels().filter(|p| p.0[0] > 180 && p.0[1] > 80 && p.0[1] < 180 && p.0[2] < 90).count();
+    assert_eq!(orange_bg, 0, "背景不可留原橘數字殘影");
+    let rows: Vec<u32> = (0..160).filter(|y| (0..700).any(|x| layers.text.get_pixel(x, *y).0[3] > 128)).collect();
+    let ink = rows.last().unwrap() - rows.first().unwrap() + 1;
+    assert!(ink >= 34, "新字不可縮成小字（墨跡高 {}，原字約 40）", ink);
+}
+
+#[test]
+fn same_row_fragment_boxes_collapse_to_union() {
+    // 同一組多個同列碎框（標籤框＋數字框）：合成聯集，碎框之間的
+    // 原字也要擦掉，排字照整行寬度不縮小
+    let mut img = RgbaImage::from_pixel(700, 160, Rgba([10, 30, 25, 255]));
+    for y in 55..95 {
+        for x in 60..380 { img.put_pixel(x, y, Rgba([245, 245, 240, 255])); }
+        for x in 300..380 { img.put_pixel(x, y, Rgba([245, 130, 20, 255])); }
+    }
+    let mut g = measure_group("罐身直徑:約50mm", Rect { x0: 55, y0: 50, x1: 205, y1: 100 }, false);
+    g.boxes.push(Rect { x0: 295, y0: 48, x1: 385, y1: 102 });
+    let refined = refine(&img, &[g.clone()]);
+    assert_eq!(refined[0].boxes.len(), 1, "同列碎框合成一框：{:?}", refined[0].boxes);
+    let layers = retext(&img, &[g], &fonts()).unwrap();
+    let orange_bg = layers.background.pixels().filter(|p| p.0[0] > 180 && p.0[1] > 80 && p.0[1] < 180 && p.0[2] < 90).count();
+    assert_eq!(orange_bg, 0, "碎框之間的原橘數字也要擦掉");
+}
