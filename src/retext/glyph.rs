@@ -4,7 +4,7 @@
 //! 做法：外圈取背景色、框內 Otsu 分出筆畫並取字色；在框外一圈搜尋區內，跟字色相近的像素連成塊，
 //! 碰到框內筆畫的塊算字（補回被切掉的字邊），框旁邊的小塊（例：句尾「。」）也算；碰到搜尋區邊緣的大塊是背景物件，只取框內部分。
 
-use super::mask::{dist, median_color, otsu, Rect, MIN_THRESHOLD};
+use super::mask::{dist, median_color, otsu, Rect, MAX_THRESHOLD, MIN_THRESHOLD};
 use image::RgbaImage;
 
 /// 背景取樣圈的寬度
@@ -18,6 +18,8 @@ const REGION_MARGIN: f32 = 0.15;
 /// 算字的像素離字色要比離背景色近這麼多（倍數）：淡色裝飾線（標題下的筆刷線）介於兩者之間，不算字；
 /// 反鋸齒的字邊會漏掉，擦字時的擴張會蓋到
 const INK_RATIO: f32 = 0.6;
+/// 第二種字色（例：白字行裡的橘色數字）離背景至少是主字色離背景的這個倍數才算字（淡色裝飾線約 0.3）
+const SECOND_INK_RATIO: f32 = 0.55;
 /// 一塊筆畫至少這麼多成在框內才算框裡的字
 const SEED_SHARE: usize = 3;
 /// 分行：連續這麼多列沒有筆畫就算行間
@@ -68,7 +70,8 @@ fn text_color(img: &RgbaImage, rect: &Rect, bg: [u8; 3]) -> Option<(f32, [u8; 3]
         return None;
     }
     let values: Vec<f32> = ds.iter().map(|d| d.2).collect();
-    let threshold = otsu(&values).max(MIN_THRESHOLD);
+    let dark_bg = 0.299 * (bg[0] as f32) + 0.587 * (bg[1] as f32) + 0.114 * (bg[2] as f32) < 80.0;
+    let threshold = if dark_bg { otsu(&values).clamp(MIN_THRESHOLD, MAX_THRESHOLD) } else { otsu(&values).max(MIN_THRESHOLD) };
     let mut strokes: Vec<&(i32, i32, f32)> = ds.iter().filter(|d| d.2 > threshold).collect();
     if strokes.is_empty() {
         return None;
@@ -91,7 +94,10 @@ fn blobs(img: &RgbaImage, s: &Search, bg: [u8; 3], threshold: f32, color: [u8; 3
         for x in a.x0..a.x1 {
             let p = img.get_pixel(x as u32, y as u32);
             let d_bg = dist(p, bg);
-            ink[at(x, y)] = d_bg > threshold && dist(p, color) < INK_RATIO * d_bg;
+            // 混色行（白標籤＋橘數字）：第二種字色離主字色遠，但離背景夠遠（飽和色）也算字；
+            // 淡色裝飾線離背景近，不會被算進來
+            let bg_to_text = dist(&image::Rgba([bg[0], bg[1], bg[2], 255]), color);
+            ink[at(x, y)] = d_bg > threshold && (dist(p, color) < INK_RATIO * d_bg || d_bg > SECOND_INK_RATIO * bg_to_text);
         }
     }
     let mut seen = vec![false; w * h];
@@ -206,7 +212,15 @@ pub fn refine_line(img: &RgbaImage, rect: &Rect) -> Rect {
     match bounds_of(&pixels) {
         // 字在色塊（底牌）上：找到的「筆畫」其實是整塊底牌，照用 OCR 框（實例：圖 17 粉紅底牌被當成字整塊擦掉）
         Some(b) if encloses(&b, rect) && pixels.len() as f32 >= PLATE_COVERAGE * (b.width() * b.height()) as f32 => *rect,
-        Some(b) => b,
+        // 校正後比 OCR 框窄/矮太多＝有一種字色沒被認出來（混色行截短），照用 OCR 框，擦字範圍才蓋得住
+        Some(b) if b.width() * 4 < rect.width() * 3 || b.height() * 10 < rect.height() * 7 => *rect,
+        // 擴張上限：照片亮部（噴霧、毛皮）被當筆畫時框會吃進旁邊圖示；OCR 偏移實測約 0.25 行高內
+        Some(b) => Rect {
+            x0: b.x0.max(rect.x0 - rect.height() * 9 / 20),
+            y0: b.y0.max(rect.y0 - rect.height() / 4),
+            x1: b.x1.min(rect.x1 + rect.height() * 9 / 20),
+            y1: b.y1.min(rect.y1 + rect.height() / 4),
+        },
         None => *rect,
     }
 }

@@ -154,3 +154,69 @@ fn far_away_lines_do_not_clip() {
     let ocr = rect(100, 100, 400, 130);
     assert_eq!(clip_to_neighbours(rect(95, 95, 405, 136), &ocr, &[rect(100, 300, 400, 330), rect(500, 0, 600, 90)]), rect(95, 95, 405, 136));
 }
+
+#[test]
+fn mixed_color_line_keeps_the_orange_tail() {
+    // 實例：深綠底規格清單「使用溫度範圍：-30°C～+45°C」白標籤＋橘數字，
+    // 只認白字時框截短在標籤尾，橘數字整段留在圖上跟新字重疊
+    use crate::retext::{erase, refine, typeset::Align, Face, Group};
+    let mut img = RgbaImage::from_pixel(400, 100, Rgba([8, 32, 24, 255]));
+    for x0 in [20, 55, 90] {
+        fill(&mut img, rect(x0, 35, x0 + 8, 65), [240, 240, 235]);
+        fill(&mut img, rect(x0, 45, x0 + 28, 52), [240, 240, 235]);
+    }
+    for x0 in [180, 215, 250] {
+        fill(&mut img, rect(x0, 32, x0 + 9, 68), [245, 130, 20]);
+        fill(&mut img, rect(x0, 42, x0 + 28, 50), [245, 130, 20]);
+    }
+    fill(&mut img, rect(15, 80, 320, 82), [150, 90, 40]); // 分隔線
+    let g = Group { boxes: vec![rect(20, 32, 285, 68)], zh: "x".into(), align: Align::Left, face: Face::Sans, bold: false, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None };
+    let refined = refine(&img, &[g]);
+    assert!(refined[0].boxes[0].x1 >= 278, "框要蓋到橘數字尾：{:?}", refined[0].boxes);
+    let (_, bg, _) = erase(&img, &refined);
+    let orange = bg.pixels().filter(|p| p.0[0] > 180 && p.0[1] > 70 && p.0[1] < 190 && p.0[2] < 90).count();
+    assert_eq!(orange, 0, "橘數字擦乾淨");
+    assert_eq!(bg.get_pixel(200, 81).0[..3], [150, 90, 40], "分隔線保留");
+}
+
+#[test]
+fn big_mixed_title_erases_both_colors_and_keeps_the_brush_line() {
+    // 實例：圖13 大標「野生動物（橘）への備えに（白）」、圖11「収納が（白）簡単（橘）」：
+    // 大字路徑把第二種字色當裝飾保護，橘字殘影跟新字重疊
+    use crate::retext::{erase, typeset::Align, Face, Group};
+    let mut img = RgbaImage::from_pixel(700, 260, Rgba([10, 30, 22, 255]));
+    fill(&mut img, rect(20, 190, 680, 198), [200, 180, 140]); // 米色筆刷線
+    for x0 in [40, 140, 240] {
+        fill(&mut img, rect(x0, 50, x0 + 18, 170), [245, 130, 20]);
+        fill(&mut img, rect(x0, 90, x0 + 80, 112), [245, 130, 20]);
+    }
+    for x0 in [380, 480, 580] {
+        fill(&mut img, rect(x0, 50, x0 + 18, 170), [245, 245, 240]);
+        fill(&mut img, rect(x0, 90, x0 + 80, 112), [245, 245, 240]);
+    }
+    let g = Group { boxes: vec![rect(40, 50, 660, 170)], zh: "x".into(), align: Align::Left, face: Face::Sans, bold: true, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None };
+    let (_, bg, _) = erase(&img, &[g]);
+    assert!(bg.get_pixel(100, 130).0[0] < 80, "橘字擦掉：{:?}", bg.get_pixel(100, 130).0);
+    assert!(bg.get_pixel(440, 130).0[0] < 80, "白字擦掉：{:?}", bg.get_pixel(440, 130).0);
+    assert_eq!(bg.get_pixel(350, 194).0[..3], [200, 180, 140], "筆刷線保留");
+}
+
+#[test]
+fn overlapping_big_box_does_not_restore_the_line_above() {
+    // 實例：圖13「緊急時の（白）／対策をサポート（橘）」上下框重疊，
+    // 下框的大字裝飾保護把上框已標記的白字改成保護，修補後原字放回
+    use crate::retext::{erase, typeset::Align, Face, Group};
+    let mut img = RgbaImage::from_pixel(500, 340, Rgba([12, 40, 26, 255]));
+    for x0 in [150, 220, 290] {
+        fill(&mut img, rect(x0, 40, x0 + 14, 90), [245, 245, 240]);
+        fill(&mut img, rect(x0, 58, x0 + 56, 72), [245, 245, 240]);
+    }
+    for x0 in [150, 240, 330] {
+        fill(&mut img, rect(x0, 110, x0 + 18, 230), [245, 130, 20]);
+        fill(&mut img, rect(x0, 150, x0 + 72, 172), [245, 130, 20]);
+    }
+    let g = |b: Rect| Group { boxes: vec![b], zh: "x".into(), align: Align::Left, face: Face::Sans, bold: true, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None };
+    let (_, bg, _) = erase(&img, &[g(rect(150, 40, 360, 90)), g(rect(150, 100, 420, 230))]);
+    assert!(bg.get_pixel(180, 80).0[0] < 80, "上行白字擦掉：{:?}", bg.get_pixel(180, 80).0);
+    assert!(bg.get_pixel(200, 200).0[0] < 80, "下行橘字擦掉：{:?}", bg.get_pixel(200, 200).0);
+}
