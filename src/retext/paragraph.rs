@@ -28,12 +28,17 @@ fn similar(a: &Rect, b: &Rect) -> bool {
     hi <= lo * HEIGHT_RATIO
 }
 
-/// b 緊接在 a 右邊、同一列
+/// 同列分段的字高差上限（超大「2%」接小一號「添加」約 1.8 倍；各排各的會重疊）
+const JOIN_HEIGHT_RATIO: f32 = 2.2;
+
+/// b 緊接在 a 右邊、同一列。混色分段的框常互相重疊（橘段末字與白段首字框疊在一起），
+/// 重疊在較矮者字高 0.35 倍內仍算緊接，合成一行排才不會字疊字
 fn joins(a: &Rect, b: &Rect) -> bool {
     let overlap = a.y1.min(b.y1) - a.y0.max(b.y0);
     let h = a.height().min(b.height());
     let gap = b.x0 - a.x1;
-    similar(a, b) && overlap as f32 >= SAME_ROW * h as f32 && gap >= -2 && gap as f32 <= JOIN_GAP * h as f32
+    let ratio = a.height().max(b.height()) as f32 / h.max(1) as f32;
+    ratio <= JOIN_HEIGHT_RATIO && overlap as f32 >= SAME_ROW * h as f32 && gap as f32 >= -0.35 * h as f32 && gap as f32 <= JOIN_GAP * h as f32
 }
 
 /// b 是 a 的下一行（水平有重疊、間距很小）
@@ -104,6 +109,11 @@ fn natural_px(groups: &[Group], i: usize, fonts: &Fonts) -> Option<f32> {
     match g.run {
         Some(run) => {
             let idx = runs::members(groups, run);
+            // 大小字混排分段（2%＋添加）不參與字級一致：聯集字級會把大字壓小
+            let heights: Vec<i32> = idx.iter().filter_map(|k| groups[*k].boxes.first().map(Rect::height)).collect();
+            if heights.iter().max().zip(heights.iter().min()).is_some_and(|(a, b)| *a as f32 > *b as f32 * 1.3) {
+                return None;
+            }
             let text: String = idx.iter().map(|k| groups[*k].zh.as_str()).collect();
             typeset::layout(&font, &text, &[line_rect(groups, i)?], runs::align(groups, &idx)).map(|l| l.px)
         }
@@ -111,12 +121,24 @@ fn natural_px(groups: &[Group], i: usize, fonts: &Fonts) -> Option<f32> {
     }
 }
 
-/// 每段的字級上限：上下相鄰的段落行取最小；不參與的是無限大
+/// 清單列：同欄、左緣對齊、字高相近，列距可以到字高 2.5 倍（規格清單每列有圖示，列距大）。
+/// 裁示：同一清單字體大小要一致，不要每列各自縮放
+fn list_row(a: &Rect, b: &Rect) -> bool {
+    let h = a.height().min(b.height()).max(1) as f32;
+    let gap = (b.y0 - a.y1) as f32;
+    similar(a, b)
+        && (a.x0 - b.x0).abs() as f32 <= 0.6 * h
+        && a.x1.min(b.x1) > a.x0.max(b.x0)
+        && gap >= -0.3 * h
+        && gap <= 2.5 * h
+}
+
+/// 每段的字級上限：上下相鄰的段落行/清單列取最小；不參與的是無限大
 pub fn caps(groups: &[Group], fonts: &Fonts) -> Vec<f32> {
     let px: Vec<Option<f32>> = (0..groups.len()).map(|i| natural_px(groups, i, fonts)).collect();
     let rects: Vec<Option<Rect>> = (0..groups.len()).map(|i| px[i].and(line_rect(groups, i))).collect();
     let rep = components(groups.len(), |i, j| match (&rects[i], &rects[j]) {
-        (Some(a), Some(b)) => groups[i].run.is_some_and(|r| groups[j].run == Some(r)) || stacked(a, b),
+        (Some(a), Some(b)) => groups[i].run.is_some_and(|r| groups[j].run == Some(r)) || stacked(a, b) || list_row(a, b),
         _ => false,
     });
     let pitch = |i: usize| min_pitch(&rects, &rep, rep[i]);

@@ -9,8 +9,13 @@ pub(super) const INK_RATIO: f32 = 0.88;
 /// 放不下時每次縮小的比例與下限
 pub(super) const SHRINK_STEP: f32 = 0.95;
 pub(super) const MIN_SCALE: f32 = 0.6;
+/// 單行（或只超出一點）時寧可再縮小塞進一行，也不要換行溢出/列為放不下
+/// （實例：規格最後一列譯文較長，一個字掉到第二行壓在圖上）
+const SINGLE_LINE_MIN_SCALE: f32 = 0.45;
+/// 譯文在原字級下超出第一行框寬這個倍數以內，優先縮字塞一行而不是換行
+const SINGLE_LINE_PREFER: f32 = 1.35;
 /// 兩端對齊時每個字間最多加寬（字級的倍數），超過就改靠左，避免字距散掉
-const MAX_JUSTIFY_GAP: f32 = 0.25;
+const MAX_JUSTIFY_GAP: f32 = 0.15;
 /// 不可放在行首的標點：允許超出行框這麼多（字級倍數）
 const HANG: f32 = 0.6;
 pub(super) const NO_LINE_START: &str = "，。、）」』：；！？％";
@@ -100,16 +105,43 @@ pub fn layout_capped(font: &FontRef, text: &str, boxes: &[Rect], align: Align, c
         return None;
     }
     let base = (median_height(boxes) / INK_RATIO).min(cap);
+    // 只超出一點就縮字塞進第一行，不換行（換行會壓到下一列/圖上）
+    let width_at_base: f32 = {
+        let scaled = font.as_scaled(scale_for_em(font, base));
+        text.chars().filter(|c| *c != '\n').map(|c| scaled.h_advance(font.glyph_id(c))).sum()
+    };
+    // 第二個框離第一行很遠（清單下一列/碎片框）時更要塞一行：換行會壓到下一列
+    let far_next = boxes.len() > 1 && boxes[1].y0 - boxes[0].y1 > boxes[0].height() * 4 / 5;
+    let prefer_single = boxes.len() == 1
+        || width_at_base <= boxes[0].width() as f32 * SINGLE_LINE_PREFER
+        || (far_next && width_at_base <= boxes[0].width() as f32 * 1.9);
+    let (use_boxes, min_scale) = if prefer_single { (&boxes[..1], SINGLE_LINE_MIN_SCALE) } else { (boxes, MIN_SCALE) };
     let mut px = base;
     let lines = loop {
-        if let Some(lines) = fill(font, px, text, boxes) {
+        if let Some(lines) = fill(font, px, text, use_boxes) {
             break lines;
         }
         px *= SHRINK_STEP;
-        if px < base * MIN_SCALE {
+        if px < base * min_scale {
+            // 塞不進一行就退回原本的多行排法
+            if use_boxes.len() < boxes.len() {
+                let mut px2 = base;
+                let lines = loop {
+                    if let Some(lines) = fill(font, px2, text, boxes) {
+                        break lines;
+                    }
+                    px2 *= SHRINK_STEP;
+                    if px2 < base * MIN_SCALE {
+                        return None;
+                    }
+                };
+                px = px2;
+                break lines;
+            }
             return None;
         }
     };
+    let boxes = if lines.len() == 1 { &boxes[..1] } else { boxes };
     // 字面框中心對齊原行框中心
     let center_offset = IDEO_CENTER * px;
     let mut glyphs = Vec::new();
@@ -130,6 +162,47 @@ pub fn layout_capped(font: &FontRef, text: &str, boxes: &[Rect], align: Align, c
         }
     }
     Some(Layout { px, glyphs, lines_used: lines.len() })
+}
+
+fn saturation(c: [u8; 3]) -> u8 {
+    c.iter().max().unwrap_or(&0) - c.iter().min().unwrap_or(&0)
+}
+
+fn luma(c: [u8; 3]) -> f32 {
+    0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32
+}
+
+/// 數字類字元（規格清單裡橘色的是數字與其符號，單位字母/標籤是白色）
+fn is_number_char(c: char) -> bool {
+    c.is_ascii_digit() || "%°+-～~.,/×".contains(c)
+}
+
+/// 混色行畫字（裁示：原本字是什麼色就應該是什麼色）：主色淺、第二色飽和時
+/// 數字用第二色（白標籤＋橘數字）；主色飽和、第二色淺時非數字用第二色。
+/// 兩色性質不明就全用主色，不亂分
+pub fn draw_colored(layer: &mut RgbaImage, font: &FontRef, layout: &Layout, main: [u8; 3], second: Option<[u8; 3]>) {
+    let Some(second) = second else {
+        return draw(layer, font, layout, main);
+    };
+    let number_color = if luma(main) > 170.0 && saturation(main) < 70 && saturation(second) > 60 {
+        Some(second)
+    } else if saturation(main) > 60 && luma(second) > 170.0 && saturation(second) < 70 {
+        Some(main)
+    } else {
+        None
+    };
+    let Some(number_color) = number_color else {
+        return draw(layer, font, layout, main);
+    };
+    let other_color = if number_color == second { main } else { second };
+    for (color, want_number) in [(other_color, false), (number_color, true)] {
+        let part = Layout {
+            px: layout.px,
+            glyphs: layout.glyphs.iter().filter(|g| is_number_char(g.ch) == want_number).cloned().collect(),
+            lines_used: layout.lines_used,
+        };
+        draw(layer, font, &part, color);
+    }
 }
 
 /// 把排好的字畫到文字圖層（透明底）；覆蓋率當 alpha，已有的取較大值

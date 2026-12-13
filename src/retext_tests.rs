@@ -85,9 +85,8 @@ fn justify_fills_single_line_box() {
     let font = f.get(Face::Sans, true).unwrap();
     let rect = Rect { x0: 1010, y0: 899, x1: 1329, y1: 961 };
     let lay = typeset::layout(&font, "奢華食譜", &[rect], Align::Justify).unwrap();
-    let last = lay.glyphs.last().unwrap();
-    assert!((last.x + lay.px - 1329.0).abs() < 1.0, "最後一字貼齊框右緣：{} + {}", last.x, lay.px);
-    assert!(lay.glyphs.windows(2).all(|w| w[1].x - w[0].x > lay.px), "字距有加寬");
+    // 字距加寬有上限（0.15 字級）：譯文比原文短很多時不可把字距撐散（底部橫幅實例）
+    assert!(lay.glyphs.windows(2).all(|w| w[1].x - w[0].x <= lay.px * 1.16), "字距不散：{:?}", lay.glyphs.iter().map(|g| g.x).collect::<Vec<_>>());
 }
 
 /// P6b 樣品：`RETEXT_POC_DIR` 內有 `original.png` 與 `groups.json`，輸出各圖層與左右對照圖。
@@ -124,4 +123,31 @@ fn punctuation_never_starts_a_line() {
     let lay = typeset::layout(&font, "▼隔水加熱後開封時，內容物很燙，請小心避免燙傷。", &boxes, Align::Left).unwrap();
     let line2: String = lay.glyphs.iter().filter(|g| g.baseline > 690.0).map(|g| g.ch).collect();
     assert!(!line2.starts_with(['，', '。']), "第二行：{}", line2);
+}
+
+#[test]
+fn long_spec_row_shrinks_to_one_line_instead_of_wrapping() {
+    // 實例：規格最後一列譯文較長，一個字掉到第二行壓在圖上；
+    // 應縮字級塞進同一行
+    let f = fonts();
+    let font = f.get(Face::Sans, false).unwrap();
+    let boxes = [Rect { x0: 120, y0: 240, x1: 460, y1: 266 }, Rect { x0: 120, y0: 310, x1: 460, y1: 336 }];
+    let lay = typeset::layout(&font, "產品尺寸(參考):直徑約5cm×高約22cm", &boxes, Align::Left).unwrap();
+    assert_eq!(lay.lines_used, 1, "整行在一行內");
+    assert!(lay.glyphs.iter().all(|g| g.baseline < 300.0), "不可掉到第二行");
+}
+
+#[test]
+fn numbers_are_drawn_in_the_original_orange() {
+    // 裁示：原本字是什麼色就應該是什麼色（白標籤＋橘數字，不要全白）
+    let f = fonts();
+    let font = f.get(Face::Sans, false).unwrap();
+    let rect = Rect { x0: 0, y0: 0, x1: 500, y1: 40 };
+    let lay = typeset::layout(&font, "內容量:300 ml", &[rect], Align::Left).unwrap();
+    let mut layer = RgbaImage::new(500, 80);
+    typeset::draw_colored(&mut layer, &font, &lay, [245, 245, 240], Some([245, 130, 20]));
+    let orange = layer.pixels().filter(|p| p.0[3] > 128 && p.0[0] > 200 && p.0[1] > 90 && p.0[1] < 180).count();
+    let white = layer.pixels().filter(|p| p.0[3] > 128 && p.0[0] > 200 && p.0[1] > 200).count();
+    assert!(orange > 100, "數字橘色像素 {}", orange);
+    assert!(white > 100, "標籤白色像素 {}", white);
 }

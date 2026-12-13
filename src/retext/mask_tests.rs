@@ -79,3 +79,69 @@ fn grey_antialiased_strokes_are_erased_not_smeared() {
     mark_text_sized(&img, &rect(40, 40, 165, 80), PAD, 40, &mut mask);
     assert_eq!(mask.get_pixel(43, 60).0[0], 255, "灰筆畫要擦");
 }
+
+#[test]
+fn red_brush_band_is_background_not_strokes() {
+    // 實例：紅色筆刷帶「2026改良モデル」黃白字，深淺不一的紅底被當筆畫擦糊
+    let mut img = RgbaImage::from_pixel(600, 200, Rgba([8, 28, 20, 255]));
+    for y in 60..110 {
+        for x in 40..560 {
+            let c = if (x + y) % 3 == 0 { [165, 22, 18] } else if (x / 40) % 2 == 0 { [205, 32, 24] } else { [185, 26, 20] };
+            img.put_pixel(x, y, Rgba([c[0], c[1], c[2], 255]));
+        }
+    }
+    for x0 in [80, 130, 180] {
+        fill(&mut img, rect(x0, 72, x0 + 8, 100), [250, 205, 40]); // 黃字 2026
+    }
+    for x0 in [260, 320, 380, 440] {
+        fill(&mut img, rect(x0, 72, x0 + 8, 100), [250, 250, 248]); // 白字
+        fill(&mut img, rect(x0, 82, x0 + 36, 88), [250, 250, 248]);
+    }
+    let ocr = rect(75, 68, 500, 104);
+    let mut mask = GrayImage::new(600, 200);
+    let got = mark_text_sized(&img, &ocr, PAD, ocr.height(), &mut mask);
+    assert!(got.background[0] > 140 && got.background[1] < 70, "背景是紅色帶：{:?}", got.background);
+    assert_eq!(mask.get_pixel(540, 85).0[0], 0, "色帶（字以外）不可擦");
+    assert_eq!(mask.get_pixel(84, 85).0[0], 255, "黃字要擦");
+    assert_eq!(mask.get_pixel(264, 85).0[0], 255, "白字要擦");
+}
+
+#[test]
+fn gold_logo_below_big_title_is_kept() {
+    // 實例：規格圖標題「產品規格」下方金色山形 logo 被擦糊
+    use crate::retext::{erase, typeset::Align, Face, Group};
+    let mut img = RgbaImage::from_pixel(700, 340, Rgba([6, 24, 18, 255]));
+    for x0 in [60, 180, 300, 420] {
+        fill(&mut img, rect(x0, 40, x0 + 20, 140), [248, 248, 246]);
+        fill(&mut img, rect(x0, 80, x0 + 90, 102), [248, 248, 246]);
+    }
+    // 山形 logo：厚三角＋橫線，在標題正下方
+    for y in 160..195 {
+        let half = (y - 160) * 2;
+        fill(&mut img, rect(250 - half, y, 250 + half, y + 1), [196, 152, 62]);
+    }
+    fill(&mut img, rect(60, 198, 560, 202), [196, 152, 62]);
+    let g = Group { boxes: vec![rect(60, 40, 540, 140)], zh: "x".into(), align: Align::Left, face: Face::Serif, bold: true, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None, second_color: None };
+    let (_, bg, _) = erase(&img, &[g]);
+    assert_eq!(bg.get_pixel(250, 175).0[..3], [196, 152, 62], "logo 山形保留");
+    assert_eq!(bg.get_pixel(400, 200).0[..3], [196, 152, 62], "logo 橫線保留");
+    assert!(bg.get_pixel(100, 120).0[0] < 80, "標題白字擦掉");
+}
+
+#[test]
+fn second_colour_is_sampled_from_orange_numbers() {
+    // 裁示：原本字是什麼色就應該是什麼色（白標籤＋橘數字）
+    let mut img = RgbaImage::from_pixel(500, 120, Rgba([8, 32, 24, 255]));
+    for x0 in [40, 90, 140] {
+        fill(&mut img, rect(x0, 40, x0 + 10, 80), [245, 245, 240]);
+        fill(&mut img, rect(x0, 55, x0 + 36, 62), [245, 245, 240]);
+    }
+    for x0 in [240, 290, 340] {
+        fill(&mut img, rect(x0, 36, x0 + 12, 84), [245, 130, 20]);
+        fill(&mut img, rect(x0, 52, x0 + 36, 60), [245, 130, 20]);
+    }
+    let mut mask = GrayImage::new(500, 120);
+    let got = mark_text_sized(&img, &rect(40, 36, 385, 84), PAD, 48, &mut mask);
+    let second = got.second_color.expect("要取樣到橘色第二字色");
+    assert!(second[0] > 180 && second[1] > 70 && second[1] < 190 && second[2] < 90, "第二字色是橘色：{:?}", second);
+}

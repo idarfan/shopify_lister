@@ -18,6 +18,7 @@ fn group(zh: &str, b: Rect, bold: bool) -> Group {
         unchanged: false,
         slant: None,
         run: None,
+        second_color: None,
     }
 }
 
@@ -121,4 +122,51 @@ fn normally_spaced_lines_keep_their_size() {
     let caps = caps(&spaced, &fonts);
     let fit = 22.0 / typeset::INK_RATIO;
     assert!(caps.iter().all(|c| (*c - fit).abs() < 0.5), "照框高排：{:?} vs {fit}", caps);
+}
+
+#[test]
+fn overlapping_mixed_height_segments_join_and_do_not_overlap() {
+    // 實例：圖7 超大橘「2%」接白「添加」、圖13「野生動物（橘）防範必備（白）」：
+    // 段框互相重疊/字高差大，各排各的會字疊字、白段 justify 字距散掉
+    let fonts = Fonts::load(Path::new(FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
+    let mut a = group("2%", r(60, 100, 300, 230), true);
+    a.align = Align::Justify;
+    let mut b = group("添加", r(285, 150, 445, 225), true);
+    b.align = Align::Justify;
+    let gs = auto_runs(&[a, b]);
+    assert!(gs[0].run.is_some() && gs[0].run == gs[1].run, "大小字分段要合成一行：{:?}", gs.iter().map(|g| g.run).collect::<Vec<_>>());
+    let colors = [[245, 130, 20], [245, 245, 240]];
+    let (layer, overflow) = render_text((600, 400), &gs, &colors, &fonts).unwrap();
+    assert!(overflow.is_empty(), "{:?}", overflow);
+    let (_, orange_end, orange_h) = ink(&layer, colors[0]);
+    let (white_start, _, white_h) = ink(&layer, colors[1]);
+    assert!(white_start > orange_end, "橘段末字與白段首字不可重疊：{} → {}", orange_end, white_start);
+    assert!(orange_h > white_h + 20, "2% 照原圖比添加大：{} vs {}", orange_h, white_h);
+
+    let mut c = group("野生動物", r(55, 100, 360, 175), true);
+    c.align = Align::Justify;
+    let mut d = group("防範必備", r(350, 100, 720, 175), true);
+    d.align = Align::Justify;
+    let gs = auto_runs(&[c, d]);
+    assert!(gs[0].run.is_some() && gs[0].run == gs[1].run);
+    let (layer, _) = render_text((800, 300), &gs, &colors, &fonts).unwrap();
+    let (_, orange_end, _) = ink(&layer, colors[0]);
+    let (white_start, white_end, _) = ink(&layer, colors[1]);
+    assert!(white_start > orange_end, "物與防不可重疊：{} → {}", orange_end, white_start);
+    assert!(white_end - white_start < 340, "白段字距不可散掉：寬 {}", white_end - white_start);
+}
+
+#[test]
+fn spec_list_rows_share_one_font_size() {
+    // 裁示：同一清單字體大小要一致。規格列列距大（圖示列），
+    // 最後一列譯文較長要整組一起縮，不可只有那列變小
+    let fonts = Fonts::load(Path::new(FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
+    let rows = vec![
+        group("罐身直徑:約50mm", r(120, 100, 420, 126), false),
+        group("內容量:300 ml", r(120, 170, 420, 196), false),
+        group("產品尺寸(參考):直徑約5cm×高約22cm", r(120, 240, 460, 266), false),
+    ];
+    let caps = caps(&rows, &fonts);
+    assert!(caps.iter().all(|c| c.is_finite()), "{:?}", caps);
+    assert!(caps.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01), "清單列字級一致：{:?}", caps);
 }

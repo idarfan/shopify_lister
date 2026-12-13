@@ -85,6 +85,20 @@ fn plate_background(img: &RgbaImage, rect: &Rect, outer: [u8; 3]) -> [u8; 3] {
     if inside.is_empty() {
         return outer;
     }
+    // 不規則色帶（紅色筆刷帶＋黃白字）：色帶深淺不一，量化分桶每桶都不到 55%；
+    // 改看框內中位色周圍（色差 <70）佔多少，佔大半且延伸到框外就是底牌背景，
+    // 只擦字、不擦色帶（否則整條帶被當筆畫擦糊、2026 跟著糊掉）
+    let median = median_color(inside.clone());
+    let near_median = |c: &[u8; 3]| dist(&Rgba([c[0], c[1], c[2], 255]), median) < 70.0;
+    let share = inside.iter().filter(|c| near_median(c)).count();
+    let near_share = near.iter().filter(|c| near_median(c)).count();
+    if share * 2 >= inside.len()
+        && !near.is_empty()
+        && near_share * 5 >= near.len()
+        && dist(&Rgba([median[0], median[1], median[2], 255]), outer) >= MIN_THRESHOLD
+    {
+        return median;
+    }
     let key = |c: [u8; 3]| (c[0] / 32, c[1] / 32, c[2] / 32);
     let mut counts: std::collections::HashMap<(u8, u8, u8), usize> = std::collections::HashMap::new();
     inside.iter().for_each(|c| *counts.entry(key(*c)).or_insert(0) += 1);
@@ -208,6 +222,9 @@ pub struct BoxMask {
     pub pixels: usize,
     /// 框外一圈的背景色（中位數）
     pub background: [u8; 3],
+    /// 第二種字色（混色行：白標籤＋橘數字）；沒有明顯第二色時 None。
+    /// 裁示：原本字是什麼色就應該是什麼色，數字照原色畫
+    pub second_color: Option<[u8; 3]>,
 }
 
 /// 在 `mask` 上標出這個框的筆畫（255），回傳字色與筆畫像素數
@@ -338,11 +355,23 @@ pub fn mark_text_sized(img: &RgbaImage, rect: &Rect, pad: i32, line_h: i32, mask
         }
     }
     if big {
-        keep_only_decoration(img, &ds, &inner, &near, mask, Tone { bg: background, text: text_color, line_h });
+        keep_only_decoration(img, &ds, rect, &inner, &near, mask, Tone { bg: background, text: text_color, line_h });
     }
     protect(mask, &inner, &deco_lines);
     unmark_rules(mask, &before, rect, &inner, &rules);
-    BoxMask { text_color, pixels: strokes.len(), background }
+    // 第二種字色：離主色遠、離背景也遠的筆畫夠多（橘數字佔一成上下）才算
+    // 只取飽和像素：抗鋸齒/照片混入會把橘色沖淡成米色
+    let saturated = |p: &Rgba<u8>| p.0[..3].iter().max().unwrap_or(&0) - p.0[..3].iter().min().unwrap_or(&0) > 70;
+    let second: Vec<[u8; 3]> = strokes
+        .iter()
+        .filter(|&&(x, y, d)| d > threshold && dist(img.get_pixel(x as u32, y as u32), text_color) > 90.0 && saturated(img.get_pixel(x as u32, y as u32)))
+        .map(|&(x, y, _)| {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            [p[0], p[1], p[2]]
+        })
+        .collect();
+    let second_color = (second.len() >= 20 && second.len() * 20 >= strokes.len()).then(|| median_color(second));
+    BoxMask { text_color, pixels: strokes.len(), background, second_color }
 }
 
 /// 大字：整個字框（含陰影範圍）都重補，只留下裝飾（比背景淺、偏向字色那一側、不是筆畫、且成片的像素，例：標題下的筆刷線），
@@ -378,30 +407,41 @@ fn column_runs(deco: &[bool], w: usize, h: usize) -> Vec<(usize, usize, usize)> 
 /// 筆刷線是細長的橫帶：同一欄裡連續超過 `max` 像素的候選段，是字的光暈黏在線上（白字字腳壓在米色筆刷線上會留下淺色三角）。
 /// 字腳在線的上方，所以只留下段底部「一般線粗」（細段粗細的中位數）那一截，上面的不算裝飾
 /// 貼著字筆畫（離筆畫 `touch` 內）的段也一樣只留底部一般線粗：字腳光暈較薄時不會超過 `max`，但會在線上方留下小三角
-fn drop_thick_runs(deco: &mut [bool], w: usize, h: usize, max: usize, near: &[i32], touch: i32) -> usize {
+fn drop_thick_runs(deco: &mut [bool], w: usize, h: usize, max: usize, near: &[i32], touch: i32, rect_y: (usize, usize)) -> usize {
     let runs = column_runs(deco, w, h);
     let mut thin: Vec<usize> = runs.iter().map(|(_, s, e)| e - s).filter(|t| *t <= max).collect();
     thin.sort_unstable();
     let line = thin.get(thin.len() / 2).copied().unwrap_or(max);
     let touches = |x: usize, s: usize, e: usize| (s..e).any(|y| near[y * w + x] <= touch);
-    for (x, s, e) in runs.into_iter().filter(|&(x, s, e)| e - s > max || (e - s > line && touches(x, s, e))) {
+    // 伸到字框下方/上方的裝飾（標題下的山形 logo）整塊保留，不照筆刷線厚度裁掉上半
+    let outside = |s: usize, e: usize| e > rect_y.1 + 2 || s + 2 < rect_y.0;
+    for (x, s, e) in runs.into_iter().filter(|&(x, s, e)| !outside(s, e) && (e - s > max || (e - s > line && touches(x, s, e)))) {
         (s..e - line).for_each(|y| deco[y * w + x] = false);
     }
     line
 }
 
-fn keep_only_decoration(img: &RgbaImage, ds: &[(i32, i32, f32)], inner: &Rect, near: &[i32], mask: &mut GrayImage, tone: Tone) {
+fn keep_only_decoration(img: &RgbaImage, ds: &[(i32, i32, f32)], rect: &Rect, inner: &Rect, near: &[i32], mask: &mut GrayImage, tone: Tone) {
     let bg_to_text = dist(&Rgba([tone.bg[0], tone.bg[1], tone.bg[2], 255]), tone.text);
     let (w, h) = (inner.width() as usize, inner.height() as usize);
     let at = |x: i32, y: i32| (y - inner.y0) as usize * w + (x - inner.x0) as usize;
     let mut deco = vec![false; w * h];
     for &(x, y, d) in ds {
         let free = mask.get_pixel(x as u32, y as u32).0[0] == 0;
-        deco[at(x, y)] = free && d > BIG_HALO_THRESHOLD && d <= DECO_MAX_RATIO * bg_to_text && dist(img.get_pixel(x as u32, y as u32), tone.text) < bg_to_text;
+        let d_text = dist(img.get_pixel(x as u32, y as u32), tone.text);
+        // 字框外的飽和色裝飾（標題下金色山形 logo、色帶邊）離背景遠，
+        // 照框內的淡色門檻會被當字擦糊；框外且離字色夠遠的算裝飾保護
+        // （第二種字色在框內，不受影響）
+        let outside = x < rect.x0 - 2 || x >= rect.x1 + 2 || y < rect.y0 - 2 || y >= rect.y1 + 2;
+        deco[at(x, y)] = free
+            && d > BIG_HALO_THRESHOLD
+            && d_text < bg_to_text
+            && (d <= DECO_MAX_RATIO * bg_to_text || (outside && d_text > 0.3 * bg_to_text));
     }
     // 字的光暈會延伸到陰影範圍（行高 1/5）
     let touch = HALO.max(tone.line_h / 5);
-    drop_thick_runs(&mut deco, w, h, (tone.line_h / DECO_MAX_THICK) as usize, near, touch);
+    let rect_y = ((rect.y0 - inner.y0).max(0) as usize, (rect.y1 - inner.y0).max(0) as usize);
+    drop_thick_runs(&mut deco, w, h, (tone.line_h / DECO_MAX_THICK) as usize, near, touch, rect_y);
     // 筆刷線被字切成好幾小段，每段都要留著當接線的錨點（門檻太高會整段被擦掉、中間缺一截）
     let keep = large_components(&deco, w, h, tone.line_h as usize);
     // 深色字沒有大片柔光，只重補筆畫陰影範圍內（範圍外的豆子插圖、斜線末端、紙箱邊整塊重補會拖出污痕）；
@@ -410,6 +450,13 @@ fn keep_only_decoration(img: &RgbaImage, ds: &[(i32, i32, f32)], inner: &Rect, n
     let reach = HALO.max(tone.line_h / 5);
     for &(x, y, _) in ds {
         if mask.get_pixel(x as u32, y as u32).0[0] != 0 || (dark_text && near[at(x, y)] > reach) {
+            continue;
+        }
+        // 字框外擴 PAD 以外、又不是陰影（站在背景另一側）的像素不整片重補：
+        // 標題下 logo、旁邊圖示的暗部被抹掉會糊（陰影照擦）
+        let outside = x < rect.x0 - PAD || x >= rect.x1 + PAD || y < rect.y0 - PAD || y >= rect.y1 + PAD;
+        let shadow = dist(img.get_pixel(x as u32, y as u32), tone.text) > bg_to_text;
+        if outside && !shadow && !keep[at(x, y)] {
             continue;
         }
         let v = if keep[at(x, y)] { super::inpaint::PROTECTED } else { 255 };

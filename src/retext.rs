@@ -64,6 +64,9 @@ pub struct Group {
     /// 裁示 51：同一行被拆成幾段的標題，同一個 run 的各段合成一行排（各用自己的顏色）
     #[serde(default)]
     pub run: Option<u32>,
+    /// 第二種字色（擦字時取樣，混色行白標籤＋橘數字）；畫字時數字照原色
+    #[serde(default)]
+    pub second_color: Option<[u8; 3]>,
 }
 
 /// 表格的一格譯文
@@ -149,6 +152,8 @@ pub struct Colors {
     pub per_box: Vec<Vec<[u8; 3]>>,
     /// 原字筆畫粗（筆畫佔字框 HEAVY_COVERAGE 以上）
     pub heavy: Vec<bool>,
+    /// 每組的第二種字色（混色行數字色）
+    pub second: Vec<Option<[u8; 3]>>,
 }
 
 /// 原字筆畫佔字框的比例到這裡就算粗體（實測：粗體 0.21～0.38、明體細字 0.14～0.15；「各種4袋入り」0.38，Claude 判成細體）
@@ -159,6 +164,15 @@ pub fn with_weights(groups: &[Group], heavy: &[bool]) -> Vec<Group> {
     groups.iter().zip(heavy.iter().chain(std::iter::repeat(&false))).map(|(g, h)| Group { bold: g.bold || *h, ..g.clone() }).collect()
 }
 
+/// 把擦字取樣的第二字色填進各組（畫字時數字照原色）
+pub fn with_second_colors(groups: &[Group], second: &[Option<[u8; 3]>]) -> Vec<Group> {
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| Group { second_color: second.get(i).copied().flatten().or(g.second_color), ..g.clone() })
+        .collect()
+}
+
 /// 做出遮罩與背景，記下每組的字色（之後改譯文只重畫文字圖層）；`groups` 要先經過 `refine`
 pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, Colors) {
     let (w, h) = original.dimensions();
@@ -166,6 +180,7 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
     let mut per_box = Vec::new();
     let mut marks_bg = Vec::new();
     let mut heavy = Vec::new();
+    let mut second = Vec::new();
     let main = groups
         .iter()
         .map(|g| {
@@ -173,6 +188,7 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
                 per_box.push(Vec::new());
                 marks_bg.push(Vec::new());
                 heavy.push(false);
+                second.push(None);
                 return [0, 0, 0];
             }
             let pad = |i: usize| match g.pieces.get(i) {
@@ -195,19 +211,25 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
             };
             let ink: usize = marks.iter().map(|m| m.pixels).sum();
             heavy.push(area > 0 && ink as f32 / area as f32 >= HEAVY_COVERAGE);
+            second.push(marks.iter().filter_map(|m| m.second_color).next());
             // 組的字色取筆畫最多的那個框（避免框內只有標點時取色偏掉）
             marks.iter().max_by_key(|m| m.pixels).map(|m| m.text_color).unwrap_or([0, 0, 0])
         })
         .collect();
-    // 項目符號那塊不擦（遮罩清掉，修補也不動它）
-    for k in groups.iter().flat_map(|g| &g.keep) {
+    // 項目符號、譯文同原文的段（例：2026）不擦：鄰段擦字外擴碰到也清掉，
+    // 否則保留的原文被擦糊（紅筆刷帶上的 2026）
+    let keep_boxes: Vec<Rect> = groups
+        .iter()
+        .flat_map(|g| g.keep.iter().copied().chain(if g.unchanged { g.boxes.clone() } else { Vec::new() }))
+        .collect();
+    for k in &keep_boxes {
         for y in k.y0.max(0)..k.y1.min(h as i32) {
             for x in k.x0.max(0)..k.x1.min(w as i32) {
                 mask.put_pixel(x as u32, y as u32, image::Luma([0]));
             }
         }
     }
-    let colors = Colors { main, per_box, heavy };
+    let colors = Colors { main, per_box, heavy, second };
     let flat = flat_fills(original, groups, &marks_bg);
     let boxes: Vec<Rect> = groups.iter().flat_map(|g| g.boxes.iter().copied()).collect();
     let mut background = inpaint::inpaint(original, &mask, &boxes);
@@ -262,7 +284,7 @@ pub fn render_text(size: (u32, u32), groups: &[Group], colors: &[[u8; 3]], fonts
             _ => None,
         };
         match mixed.or_else(|| typeset::layout_capped(&font, &g.zh, &g.boxes, g.align, caps[i])) {
-            Some(layout) => typeset::draw(&mut layer, &font, &layout, *color),
+            Some(layout) => typeset::draw_colored(&mut layer, &font, &layout, *color, g.second_color),
             None => overflow.push(i),
         }
     }
@@ -360,7 +382,7 @@ pub fn composite(background: &RgbaImage, text: &RgbaImage) -> RgbaImage {
 pub fn retext(original: &RgbaImage, groups: &[Group], fonts: &Fonts) -> Result<Layers> {
     let groups = &with_box_colors(&refine(original, groups), &[]);
     let (mask, background, colors) = erase(original, groups);
-    let groups = &with_weights(&with_box_colors(groups, &colors.per_box), &colors.heavy);
+    let groups = &with_second_colors(&with_weights(&with_box_colors(groups, &colors.per_box), &colors.heavy), &colors.second);
     let (text, overflow) = render_text(original.dimensions(), groups, &colors.main, fonts)?;
     let overflow = overflow.iter().map(|i| groups[*i].zh.clone()).collect();
     let composite = composite(&background, &text);

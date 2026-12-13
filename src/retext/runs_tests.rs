@@ -17,6 +17,7 @@ fn group(zh: &str, b: Rect, run: Option<u32>) -> Group {
         unchanged: false,
         slant: None,
         run,
+        second_color: None,
     }
 }
 

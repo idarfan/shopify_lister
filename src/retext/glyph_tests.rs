@@ -102,7 +102,7 @@ fn big_title_keeps_the_brush_line_and_the_rule_below() {
         fill(&mut img, rect(x0, 60, x0 + 150, 160), [255, 255, 255]); // 三個字，字間有空隙
     }
     fill(&mut img, rect(20, 178, 780, 181), [255, 255, 255]); // 框外的同色線
-    let g = Group { boxes: vec![rect(100, 60, 650, 160)], zh: "x".into(), align: Align::Center, face: Face::Serif, bold: false, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None };
+    let g = Group { boxes: vec![rect(100, 60, 650, 160)], zh: "x".into(), align: Align::Center, face: Face::Serif, bold: false, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None, second_color: None };
     let (_, bg, _) = erase(&img, &[g]);
     let px = |x: u32, y: u32| bg.get_pixel(x, y).0;
     assert_eq!(px(375, 100)[..3], [213, 184, 125], "字擦掉補成背景");
@@ -118,7 +118,7 @@ fn unchanged_translation_leaves_the_original_pixels() {
     use crate::retext::{erase, typeset::Align, Face, Group};
     let mut img = canvas(400, 200);
     fill(&mut img, rect(100, 60, 250, 160), [255, 255, 255]);
-    let g = Group { boxes: vec![rect(100, 60, 250, 160)], zh: "x".into(), align: Align::Center, face: Face::Serif, bold: false, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: true, slant: None, run: None };
+    let g = Group { boxes: vec![rect(100, 60, 250, 160)], zh: "x".into(), align: Align::Center, face: Face::Serif, bold: false, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: true, slant: None, run: None, second_color: None };
     let (mask, bg, _) = erase(&img, &[g]);
     assert!(mask.pixels().all(|p| p.0[0] == 0), "沒有要擦的像素");
     assert_eq!(bg.get_pixel(150, 100).0, img.get_pixel(150, 100).0, "原字保留");
@@ -170,7 +170,7 @@ fn mixed_color_line_keeps_the_orange_tail() {
         fill(&mut img, rect(x0, 42, x0 + 28, 50), [245, 130, 20]);
     }
     fill(&mut img, rect(15, 80, 320, 82), [150, 90, 40]); // 分隔線
-    let g = Group { boxes: vec![rect(20, 32, 285, 68)], zh: "x".into(), align: Align::Left, face: Face::Sans, bold: false, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None };
+    let g = Group { boxes: vec![rect(20, 32, 285, 68)], zh: "x".into(), align: Align::Left, face: Face::Sans, bold: false, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None, second_color: None };
     let refined = refine(&img, &[g]);
     assert!(refined[0].boxes[0].x1 >= 278, "框要蓋到橘數字尾：{:?}", refined[0].boxes);
     let (_, bg, _) = erase(&img, &refined);
@@ -194,7 +194,7 @@ fn big_mixed_title_erases_both_colors_and_keeps_the_brush_line() {
         fill(&mut img, rect(x0, 50, x0 + 18, 170), [245, 245, 240]);
         fill(&mut img, rect(x0, 90, x0 + 80, 112), [245, 245, 240]);
     }
-    let g = Group { boxes: vec![rect(40, 50, 660, 170)], zh: "x".into(), align: Align::Left, face: Face::Sans, bold: true, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None };
+    let g = Group { boxes: vec![rect(40, 50, 660, 170)], zh: "x".into(), align: Align::Left, face: Face::Sans, bold: true, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None, second_color: None };
     let (_, bg, _) = erase(&img, &[g]);
     assert!(bg.get_pixel(100, 130).0[0] < 80, "橘字擦掉：{:?}", bg.get_pixel(100, 130).0);
     assert!(bg.get_pixel(440, 130).0[0] < 80, "白字擦掉：{:?}", bg.get_pixel(440, 130).0);
@@ -215,8 +215,31 @@ fn overlapping_big_box_does_not_restore_the_line_above() {
         fill(&mut img, rect(x0, 110, x0 + 18, 230), [245, 130, 20]);
         fill(&mut img, rect(x0, 150, x0 + 72, 172), [245, 130, 20]);
     }
-    let g = |b: Rect| Group { boxes: vec![b], zh: "x".into(), align: Align::Left, face: Face::Sans, bold: true, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None };
+    let g = |b: Rect| Group { boxes: vec![b], zh: "x".into(), align: Align::Left, face: Face::Sans, bold: true, region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None, second_color: None };
     let (_, bg, _) = erase(&img, &[g(rect(150, 40, 360, 90)), g(rect(150, 100, 420, 230))]);
     assert!(bg.get_pixel(180, 80).0[0] < 80, "上行白字擦掉：{:?}", bg.get_pixel(180, 80).0);
     assert!(bg.get_pixel(200, 200).0[0] < 80, "下行橘字擦掉：{:?}", bg.get_pixel(200, 200).0);
+}
+
+#[test]
+fn band_ends_outside_the_ocr_box_are_covered() {
+    // 實例：綠色色帶兩端原字殘影——OCR 框比文字窄，行首/行尾字在框外
+    let mut img = RgbaImage::from_pixel(700, 160, Rgba([10, 40, 28, 255]));
+    for x0 in [60, 130, 200, 270, 340, 410, 480, 550] {
+        fill(&mut img, rect(x0, 60, x0 + 10, 100), [245, 245, 240]);
+        fill(&mut img, rect(x0, 75, x0 + 44, 82), [245, 245, 240]);
+    }
+    // OCR 框只蓋中間（兩端各少一個字寬）
+    let refined = refine_line(&img, &rect(115, 60, 565, 100));
+    assert!(refined.x0 <= 65, "框要擴到行首字：{:?}", refined);
+    assert!(refined.x1 >= 590, "框要擴到行尾字：{:?}", refined);
+}
+
+#[test]
+fn neighbour_above_does_not_clip_the_title_left_edge() {
+    // 實例：大標「驅熊噴霧」左緣被切——上一行段框與大標頂端重疊時被誤判同列裁切
+    let ocr = rect(60, 100, 560, 190);
+    let above = rect(40, 55, 300, 125);
+    let got = clip_to_neighbours(rect(45, 100, 560, 190), &ocr, &[above]);
+    assert_eq!(got.x0, 45, "左緣不可被上一行裁掉");
 }

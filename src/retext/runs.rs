@@ -2,9 +2,16 @@
 //! 各段各排會被自己的小框限制（「母親節」塞不進「母の日」的框）；同一個 run 合成一行，在各段框的聯集內置中、字級一致，每段用自己的顏色。
 
 use super::mask::Rect;
-use super::typeset::{self, Align, Layout};
+use super::typeset::{self, scale_for_em, Align, Layout, Placed, IDEO_CENTER, INK_RATIO};
 use super::{Fonts, Group};
+use ab_glyph::{Font, ScaleFont};
 use image::RgbaImage;
+
+/// 段間字高差超過這個倍數就各段照自己的字高排（超大「2%」接「添加」），
+/// 用聯集高度排會把小段放大、或各排各的在框重疊處字疊字
+const MIXED_SEGMENT_RATIO: f32 = 1.3;
+/// 混排段之間的間距（後段字級的倍數）
+const SEGMENT_GAP: f32 = 0.06;
 
 /// 這個 run 的成員（依 groups 順序）
 pub fn members(groups: &[Group], run: u32) -> Vec<usize> {
@@ -54,12 +61,73 @@ pub fn draw(layer: &mut RgbaImage, fonts: &Fonts, groups: &[Group], colors: &[[u
     let texts: Vec<&str> = idx.iter().map(|i| groups[*i].zh.as_str()).collect();
     let all_zh = || idx.clone();
     let Some(rect) = union(groups, &idx) else { return all_zh() };
+    // 大小字混排的分段：各段照自己框高排、依序緊接，整行等比縮小塞進聯集寬
+    let heights: Vec<i32> = idx.iter().map(|i| groups[*i].boxes.iter().map(Rect::height).max().unwrap_or(0)).collect();
+    let (h_min, h_max) = (heights.iter().min().copied().unwrap_or(0), heights.iter().max().copied().unwrap_or(0));
+    if h_min > 0 && h_max as f32 > h_min as f32 * MIXED_SEGMENT_RATIO {
+        return draw_mixed_segments(layer, fonts, groups, colors, &idx, &rect, cap);
+    }
     let text: String = texts.concat();
     let Some(layout) = typeset::layout_capped(font, &text, std::slice::from_ref(&rect), align(groups, &idx), cap) else { return all_zh() };
     let counts: Vec<usize> = texts.iter().map(|t| t.chars().filter(|c| *c != '\n').count()).collect();
     for (part, i) in split(&layout, &counts).iter().zip(&idx) {
         let own = fonts.get(groups[*i].face, groups[*i].bold).unwrap_or_else(|_| font.clone());
         typeset::draw(layer, &own, part, colors.get(*i).copied().unwrap_or([0, 0, 0]));
+    }
+    Vec::new()
+}
+
+/// 大小字混排分段（例：橘色超大「2%」接白色「添加」）：各段字級照自己框高，
+/// 從聯集左緣依序緊接排（段間留小間距），總寬超出聯集就整行等比縮小；
+/// 各段垂直中心對齊自己原框。回傳放不下的段序號（空＝成功）
+fn draw_mixed_segments(layer: &mut RgbaImage, fonts: &Fonts, groups: &[Group], colors: &[[u8; 3]], idx: &[usize], rect: &Rect, cap: f32) -> Vec<usize> {
+    // 每段：譯文、自己的框、字級上限內的基準字級
+    let segs: Vec<(&str, Rect, f32)> = idx
+        .iter()
+        .filter_map(|i| {
+            let b = groups[*i].boxes.first().copied()?;
+            Some((groups[*i].zh.as_str(), b, (b.height() as f32 / INK_RATIO).min(cap)))
+        })
+        .collect();
+    if segs.len() != idx.len() {
+        return idx.to_vec();
+    }
+    let width_at = |s: f32| -> f32 {
+        segs.iter()
+            .enumerate()
+            .map(|(k, (text, _, px))| {
+                let Ok(font) = fonts.get(groups[idx[k]].face, groups[idx[k]].bold) else { return 0.0 };
+                let scaled = font.as_scaled(scale_for_em(&font, px * s));
+                text.chars().filter(|c| *c != '\n').map(|c| scaled.h_advance(font.glyph_id(c))).sum::<f32>()
+                    + if k + 1 < segs.len() { SEGMENT_GAP * px * s } else { 0.0 }
+            })
+            .sum()
+    };
+    let mut s = 1.0f32;
+    while width_at(s) > rect.width() as f32 {
+        s *= typeset::SHRINK_STEP;
+        if s < 0.45 {
+            return idx.to_vec();
+        }
+    }
+    let total = width_at(s);
+    let mut x = match align(groups, idx) {
+        Align::Left => rect.x0 as f32,
+        _ => rect.x0 as f32 + (rect.width() as f32 - total).max(0.0) / 2.0,
+    };
+    for (k, (text, b, px)) in segs.iter().enumerate() {
+        let i = idx[k];
+        let Ok(font) = fonts.get(groups[i].face, groups[i].bold) else { return idx.to_vec() };
+        let size = px * s;
+        let scaled = font.as_scaled(scale_for_em(&font, size));
+        let baseline = (b.y0 + b.y1) as f32 / 2.0 + IDEO_CENTER * size;
+        let mut glyphs = Vec::new();
+        for c in text.chars().filter(|c| *c != '\n') {
+            glyphs.push(Placed { ch: c, x, baseline, size: Some(size) });
+            x += scaled.h_advance(font.glyph_id(c));
+        }
+        typeset::draw(layer, &font, &Layout { px: size, glyphs, lines_used: 1 }, colors.get(i).copied().unwrap_or([0, 0, 0]));
+        x += SEGMENT_GAP * size;
     }
     Vec::new()
 }

@@ -51,18 +51,21 @@ fn colour_split_title_becomes_one_run_with_ocr_boxes() {
 }
 
 #[test]
-fn parts_that_do_not_match_the_line_stay_separate() {
+fn parts_that_do_not_match_the_line_still_join_when_adjacent() {
+    // 原文與 OCR 對不上（セール 不在行裡）但框同列緊接：仍合成一行排，
+    // 段界才不會重疊（混色大標實例）；框沿用 resolve 的，不重算
     let blocks = vec![block("標題", "母の日", "母親節", 0, 2), block("標題", "セール", "特賣", 3, 5)];
     let lines = vec![title_line()];
     let out = link(&blocks, resolved(&blocks, &lines), &lines);
-    assert!(out.iter().all(|s| s.as_ref().unwrap().run.is_none()));
+    assert!(out.iter().all(|s| s.as_ref().unwrap().run == Some(0)));
 }
 
 #[test]
-fn non_heading_or_single_part_is_not_linked() {
+fn non_heading_parts_link_but_single_part_does_not() {
+    // 混色小行（特色）也要合成一行；單段不標 run
     let lines = vec![title_line()];
     let blocks = vec![block("特色", "母の日", "母親節", 0, 2), block("特色", "ギフト", "禮品", 3, 5)];
-    assert!(link(&blocks, resolved(&blocks, &lines), &lines).iter().all(|s| s.as_ref().unwrap().run.is_none()));
+    assert!(link(&blocks, resolved(&blocks, &lines), &lines).iter().all(|s| s.as_ref().unwrap().run == Some(0)));
     let one = vec![block("標題", "母の日ギフトラッピング", "母親節禮品包裝", 0, 10)];
     assert!(link(&one, resolved(&one, &lines), &lines)[0].as_ref().unwrap().run.is_none());
 }

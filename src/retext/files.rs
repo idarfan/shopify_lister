@@ -3,7 +3,7 @@
 
 use super::band::{self, Entry};
 use super::typeset::Align;
-use super::{composite, erase, refine, render_text, with_box_colors, with_weights, Piece, Face, Fonts, Group, Rect, FONT_DIR};
+use super::{composite, erase, refine, render_text, with_box_colors, with_second_colors, with_weights, Piece, Face, Fonts, Group, Rect, FONT_DIR};
 use anyhow::{anyhow, Context, Result};
 use image::{ImageFormat, RgbaImage};
 use sha2::{Digest, Sha256};
@@ -129,6 +129,7 @@ fn groups(items: &[(String, BlockStyle)]) -> Vec<Group> {
             unchanged: s.unchanged || is_vertical(s),
             slant: s.slant,
             run: s.run,
+            second_color: None,
         })
         .collect()
 }
@@ -191,7 +192,7 @@ pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Resul
     let img = image::open(original).with_context(|| format!("讀不到原圖 {}", original.display()))?.to_rgba8();
     let gs = refine(&img, &groups(items));
     let (mask, background, colors) = erase(&img, &gs);
-    let gs = with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy);
+    let gs = with_second_colors(&with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy), &colors.second);
     let colors = colors.main;
     let (text, overflow) = render_text(img.dimensions(), &gs, &colors, fonts)?;
     // 裁示 51：放不下的段不擦，擦掉的筆畫貼回原圖（保留日文）
@@ -223,6 +224,7 @@ mod restore_tests {
             unchanged: false,
             slant: None,
             run: None,
+            second_color: None,
         }
     }
 

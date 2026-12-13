@@ -10,7 +10,7 @@ use image::RgbaImage;
 /// 背景取樣圈的寬度
 const RING: i32 = 3;
 /// OCR 框左右多搜尋行高的這個倍數（補句尾標點、偏移）
-const SEARCH_X: f32 = 0.5;
+const SEARCH_X: f32 = 1.6;
 /// OCR 框上下多搜尋行高的這個倍數
 const SEARCH_Y: f32 = 0.35;
 /// Claude 給的大約範圍往外多搜尋（範圍高度的倍數，至少 8 像素）
@@ -33,6 +33,8 @@ struct Search {
     /// 小塊要落在這個高度範圍內才算同一行的字
     band: (i32, i32),
     max_small: i32,
+    /// 行高（框外同行字判定用）
+    line_h: i32,
 }
 
 /// 一塊相連的筆畫
@@ -158,7 +160,12 @@ fn keep(blobs: Vec<Blob>, s: &Search) -> Vec<(i32, i32)> {
             continue;
         }
         let mid = (b.bounds.y0 + b.bounds.y1) / 2;
-        let small = b.bounds.height() <= s.max_small && mid >= s.band.0 && mid <= s.band.1;
+        // 小塊（句尾標點）或框外同行的一個字（色帶兩端被 OCR 框切掉的字：
+        // 高度跟行高相近、寬度不超過一個字多一點，照片大塊不會符合）
+        let small = mid >= s.band.0
+            && mid <= s.band.1
+            && (b.bounds.height() <= s.max_small
+                || (b.bounds.height() * 10 <= s.line_h * 11 && b.bounds.width() * 5 <= s.line_h * 6));
         if b.seeded || small {
             out.extend(b.pixels);
         }
@@ -168,7 +175,16 @@ fn keep(blobs: Vec<Blob>, s: &Search) -> Vec<(i32, i32)> {
 
 /// 校正後的框不可越過同一列別組的框（同一行黑字段接橘字段時，各自校正會互相吃進去）
 pub fn clip_to_neighbours(refined: Rect, ocr: &Rect, others: &[Rect]) -> Rect {
-    let same_row = |o: &Rect| (o.y1.min(ocr.y1) - o.y0.max(ocr.y0)) * 2 >= o.height().min(ocr.height());
+    // 真正同一列：垂直中心落在對方框內（上一行的段框與大標頂端重疊不算同列，
+    // 否則大標左緣會被上一段裁掉一截）
+    let same_row = |o: &Rect| {
+        let overlap = o.y1.min(ocr.y1) - o.y0.max(ocr.y0);
+        overlap * 2 >= o.height().min(ocr.height())
+            && (o.y0 + o.y1) / 2 >= ocr.y0
+            && (o.y0 + o.y1) / 2 < ocr.y1
+            && (ocr.y0 + ocr.y1) / 2 >= o.y0
+            && (ocr.y0 + ocr.y1) / 2 < o.y1
+    };
     let same_column = |o: &Rect| o.x1.min(ocr.x1) > o.x0.max(ocr.x0);
     // 上下行（行距很密的段落）：校正後不可越過兩行框的中線（實例：B0DGLNL2H1 圖 7 一行吃進上下行，字被放大、疊在一起）
     let refined = others.iter().filter(|o| !same_row(o) && same_column(o)).fold(refined, |r, o| {
@@ -207,20 +223,28 @@ pub fn refine_line(img: &RgbaImage, rect: &Rect) -> Rect {
     let (mx, my) = ((lh as f32 * SEARCH_X) as i32, (lh as f32 * SEARCH_Y) as i32);
     let area = Rect { x0: (rect.x0 - mx).max(0), y0: (rect.y0 - my).max(0), x1: (rect.x1 + mx).min(w as i32), y1: (rect.y1 + my).min(h as i32) };
     let seed = rect.expand(super::mask::PAD, w, h);
-    let s = Search { area, seed, clip: *rect, band: (rect.y0, rect.y1), max_small: lh * 3 / 5 };
+    let s = Search { area, seed, clip: *rect, band: (rect.y0, rect.y1), max_small: lh * 3 / 5, line_h: lh };
     let pixels = find(img, &s);
     match bounds_of(&pixels) {
         // 字在色塊（底牌）上：找到的「筆畫」其實是整塊底牌，照用 OCR 框（實例：圖 17 粉紅底牌被當成字整塊擦掉）
         Some(b) if encloses(&b, rect) && pixels.len() as f32 >= PLATE_COVERAGE * (b.width() * b.height()) as f32 => *rect,
         // 校正後比 OCR 框窄/矮太多＝有一種字色沒被認出來（混色行截短），照用 OCR 框，擦字範圍才蓋得住
         Some(b) if b.width() * 4 < rect.width() * 3 || b.height() * 10 < rect.height() * 7 => *rect,
-        // 擴張上限：照片亮部（噴霧、毛皮）被當筆畫時框會吃進旁邊圖示；OCR 偏移實測約 0.25 行高內
-        Some(b) => Rect {
-            x0: b.x0.max(rect.x0 - rect.height() * 9 / 20),
-            y0: b.y0.max(rect.y0 - rect.height() / 4),
-            x1: b.x1.min(rect.x1 + rect.height() * 9 / 20),
-            y1: b.y1.min(rect.y1 + rect.height() / 4),
-        },
+        // 擴張上限：OCR 框常把行首/行尾字切掉大半（色帶兩端殘影、大標左緣被切、
+        // 「10万本」只框到「万本」），左右放寬到 1.4 行高才蓋得住；筆畫判定已要求
+        // 跟字色相近或飽和第二字色，照片亮部吃進來的機率低。上下 0.4 行高
+        // （橘數字比標籤高，頂端殘影）。垂直範圍與原框取聯集：基線中心不漂移，
+        // 列與圖示的對齊照原圖
+        Some(b) => {
+            // 中心偏太多＝OCR 框本身偏移，照筆畫框走，不取聯集（會吞到下一行）
+            let centred = ((b.y0 + b.y1) - (rect.y0 + rect.y1)).abs() * 5 <= rect.height();
+            Rect {
+                x0: b.x0.max(rect.x0 - rect.height() * 7 / 5),
+                y0: if centred { b.y0.max(rect.y0 - rect.height() * 2 / 5).min(rect.y0) } else { b.y0.max(rect.y0 - rect.height() * 2 / 5) },
+                x1: b.x1.min(rect.x1 + rect.height() * 7 / 5),
+                y1: if centred { b.y1.min(rect.y1 + rect.height() * 2 / 5).max(rect.y1) } else { b.y1.min(rect.y1 + rect.height() * 2 / 5) },
+            }
+        }
         None => *rect,
     }
 }
@@ -238,7 +262,10 @@ pub fn rows_in_region(img: &RgbaImage, region: &Rect) -> Vec<Rect> {
     let (w, h) = img.dimensions();
     let m = ((region.height() as f32 * REGION_MARGIN) as i32).max(8);
     let area = region.expand(m, w, h);
-    let s = Search { area, seed: area, clip: *region, band: (area.y0, area.y1), max_small: area.height() };
+    // 左右不夾在 region 內：Claude 範圍常比色帶文字窄，兩端字被夾掉留殘影；
+    // 上下仍夾，避免吃進上下行
+    let clip = Rect { x0: area.x0, y0: region.y0, x1: area.x1, y1: region.y1 };
+    let s = Search { area, seed: area, clip, band: (area.y0, area.y1), max_small: area.height(), line_h: area.height() };
     split_rows(find(img, &s))
 }
 
