@@ -260,6 +260,10 @@ pub struct BoxMask {
     /// 第二種字色（混色行：白標籤＋橘數字）；沒有明顯第二色時 None。
     /// 裁示：原本字是什麼色就應該是什麼色，數字照原色畫
     pub second_color: Option<[u8; 3]>,
+    /// 實測原字墨跡高（筆畫列跨度，排除光暈/擴張；量測制字級依據）
+    pub ink_height: Option<f32>,
+    /// 實測筆畫垂直中心（基線對齊用）
+    pub ink_center: Option<f32>,
 }
 
 /// 在 `mask` 上標出這個框的筆畫（255），回傳字色與筆畫像素數
@@ -523,11 +527,36 @@ pub fn mark_text_sized(
         .collect();
     let second_color =
         (second.len() >= 20 && second.len() * 20 >= strokes.len()).then(|| median_color(second));
+    // 量測原字高：只算字框內的筆畫列（光暈/擴張不算），每列至少幾個像素
+    // 才算（避開雜點）；跨度就是原字墨跡高，中心是基線對齊位置
+    let (ink_height, ink_center) = {
+        let mut rows: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
+        for &(x, y, _) in &strokes {
+            if rect.contains(x, y) {
+                *rows.entry(y).or_insert(0) += 1;
+            }
+        }
+        let need = (rect.width() / 100).max(2) as usize;
+        let ys: Vec<i32> = rows
+            .iter()
+            .filter(|(_, n)| **n >= need)
+            .map(|(y, _)| *y)
+            .collect();
+        match (ys.iter().min(), ys.iter().max()) {
+            (Some(top), Some(bottom)) if bottom > top => (
+                Some((bottom - top + 1) as f32),
+                Some((*top + *bottom + 1) as f32 / 2.0),
+            ),
+            _ => (None, None),
+        }
+    };
     BoxMask {
         text_color,
         pixels: strokes.len(),
         background,
         second_color,
+        ink_height,
+        ink_center,
     }
 }
 

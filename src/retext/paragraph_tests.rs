@@ -18,7 +18,7 @@ fn group(zh: &str, b: Rect, bold: bool) -> Group {
         unchanged: false,
         slant: None,
         run: None,
-        second_color: None,
+        second_color: None, ink_height: None, ink_center: None,
     }
 }
 

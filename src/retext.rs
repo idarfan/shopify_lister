@@ -67,6 +67,12 @@ pub struct Group {
     /// 第二種字色（擦字時取樣，混色行白標籤＋橘數字）；畫字時數字照原色
     #[serde(default)]
     pub second_color: Option<[u8; 3]>,
+    /// 實測原字墨跡高（擦字時量筆畫；量測制字級依據，框高只當上限）
+    #[serde(default)]
+    pub ink_height: Option<f32>,
+    /// 實測筆畫垂直中心（基線對齊）
+    #[serde(default)]
+    pub ink_center: Option<f32>,
 }
 
 /// 表格的一格譯文
@@ -189,6 +195,8 @@ pub struct Colors {
     pub heavy: Vec<bool>,
     /// 每組的第二種字色（混色行數字色）
     pub second: Vec<Option<[u8; 3]>>,
+    /// 每組實測原字墨跡高與筆畫中心（量測制）
+    pub measured: Vec<(Option<f32>, Option<f32>)>,
 }
 
 /// 原字筆畫佔字框的比例到這裡就算粗體（實測：粗體 0.21～0.38、明體細字 0.14～0.15；「各種4袋入り」0.38，Claude 判成細體）
@@ -202,6 +210,22 @@ pub fn with_weights(groups: &[Group], heavy: &[bool]) -> Vec<Group> {
         .map(|(g, h)| Group {
             bold: g.bold || *h,
             ..g.clone()
+        })
+        .collect()
+}
+
+/// 把擦字實測的原字高/中心填進各組（量測制：字級照量的，不照框高推估）
+pub fn with_measured(groups: &[Group], measured: &[(Option<f32>, Option<f32>)]) -> Vec<Group> {
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let (h, c) = measured.get(i).copied().unwrap_or((None, None));
+            Group {
+                ink_height: h.or(g.ink_height),
+                ink_center: c.or(g.ink_center),
+                ..g.clone()
+            }
         })
         .collect()
 }
@@ -226,6 +250,7 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
     let mut marks_bg = Vec::new();
     let mut heavy = Vec::new();
     let mut second = Vec::new();
+    let mut measured = Vec::new();
     let main = groups
         .iter()
         .map(|g| {
@@ -234,6 +259,7 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
                 marks_bg.push(Vec::new());
                 heavy.push(false);
                 second.push(None);
+                measured.push((None, None));
                 return [0, 0, 0];
             }
             let pad = |i: usize| match g.pieces.get(i) {
@@ -264,6 +290,16 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
             let ink: usize = marks.iter().map(|m| m.pixels).sum();
             heavy.push(area > 0 && ink as f32 / area as f32 >= HEAVY_COVERAGE);
             second.push(marks.iter().filter_map(|m| m.second_color).next());
+            // 量測制：各框實測墨跡高取中位數，中心取墨跡最高那框的
+            let mut hs: Vec<f32> = marks.iter().filter_map(|m| m.ink_height).collect();
+            hs.sort_by(f32::total_cmp);
+            let ink_h = hs.get(hs.len() / 2).copied();
+            let ink_c = marks
+                .iter()
+                .filter(|m| m.ink_height.is_some())
+                .max_by_key(|m| m.pixels)
+                .and_then(|m| m.ink_center);
+            measured.push((ink_h, ink_c));
             // 組的字色取筆畫最多的那個框（避免框內只有標點時取色偏掉）
             marks
                 .iter()
@@ -310,6 +346,7 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         per_box,
         heavy,
         second,
+        measured,
     };
     let flat = flat_fills(original, groups, &marks_bg);
     let boxes: Vec<Rect> = groups
@@ -318,6 +355,14 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         .collect();
     let mut background = inpaint::inpaint(original, &mask, &boxes);
     paint_flat(&mut background, &mask, &flat);
+    // 保留段（2026 等）像素原樣還原：鄰段擦字擴張/修補不許碰（裁示）
+    for k in &keep_boxes {
+        for y in k.y0.max(0)..k.y1.min(h as i32) {
+            for x in k.x0.max(0)..k.x1.min(w as i32) {
+                background.put_pixel(x as u32, y as u32, *original.get_pixel(x as u32, y as u32));
+            }
+        }
+    }
     (mask, background, colors)
 }
 
@@ -376,17 +421,19 @@ pub fn render_text(
         let mixed = match (g.boxes.as_slice(), g.glyphs.is_empty()) {
             // 已存的舊資料可能有不算混排的字框：畫的時候再判一次
             ([line], false) if mixed::is_mixed(&g.glyphs) => {
-                mixed::layout_capped(&font, &g.zh, line, &g.glyphs, g.align, caps[i])
+                mixed::layout_capped(&font, &g.zh, line, &g.glyphs, g.align, caps[i], g.ink_height)
             }
             _ => None,
         };
         match mixed.or_else(|| {
-            typeset::layout_capped(
+            typeset::layout_measured(
                 &font,
                 &g.zh,
                 &g.boxes,
                 g.align,
                 caps[i].min(mixed::glyph_cap(&g.glyphs)),
+                g.ink_height,
+                g.ink_center,
             )
         }) {
             Some(layout) => {
@@ -529,9 +576,12 @@ pub fn composite(background: &RgbaImage, text: &RgbaImage) -> RgbaImage {
 pub fn retext(original: &RgbaImage, groups: &[Group], fonts: &Fonts) -> Result<Layers> {
     let groups = &with_box_colors(&refine(original, groups), &[]);
     let (mask, background, colors) = erase(original, groups);
-    let groups = &with_second_colors(
-        &with_weights(&with_box_colors(groups, &colors.per_box), &colors.heavy),
-        &colors.second,
+    let groups = &with_measured(
+        &with_second_colors(
+            &with_weights(&with_box_colors(groups, &colors.per_box), &colors.heavy),
+            &colors.second,
+        ),
+        &colors.measured,
     );
     let (text, overflow) = render_text(original.dimensions(), groups, &colors.main, fonts)?;
     let overflow = overflow.iter().map(|i| groups[*i].zh.clone()).collect();

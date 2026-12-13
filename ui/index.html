@@ -18,6 +18,7 @@
     <button type="button" class="tab active" data-tab="editor">📦 新增 / 編輯上架</button>
     <button type="button" class="tab" data-tab="listed" id="tab-listed">📋 已上架商品 (0)</button>
     <button type="button" class="tab" data-tab="review" id="tab-review">🌐 翻譯審閱</button>
+    <button type="button" class="tab" data-tab="analytics" id="tab-analytics">📊 訪客分析</button>
   </nav>
   <div class="cache-box">
     <span id="cache-label">⚡ 網址快取：0 筆</span>
@@ -204,6 +205,37 @@
   <!-- ══════════ 翻譯審閱 ══════════ -->
   <section id="panel-review" class="panel" hidden>
     <div id="review-root"></div>
+  </section>
+
+  <!-- ══════════ 訪客分析（SEO-5：報表入口，點連結在 Chrome 看真數據） ══════════ -->
+  <section id="panel-analytics" class="panel" hidden>
+    <div id="analytics-root"></div>
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">🔗 團購文 UTM 連結產生器</h2>
+        <span class="muted">貼文帶這個連結，之後才分得出哪一篇貼文帶來的訪客（只產生連結，不自動發佈）</span>
+      </div>
+      <div class="inline-row">
+        <label>商品 Handle 或站內路徑：<input type="text" id="utm-target" class="input" placeholder="jp-b0xxxx 或 /collections/all（空白＝首頁）" style="max-width:360px"></label>
+        <label>來源：
+          <select id="utm-source" class="input" style="max-width:150px">
+            <option value="threads">Threads</option>
+            <option value="x">X</option>
+            <option value="facebook">Facebook</option>
+            <option value="instagram">Instagram</option>
+            <option value="line">LINE</option>
+          </select>
+        </label>
+        <label>活動：<input type="text" id="utm-campaign" class="input" value="groupbuy" style="max-width:180px"></label>
+        <label>內容（區分貼文）：<input type="text" id="utm-content" class="input" placeholder="例：2026-12-13-bear-spray" style="max-width:260px"></label>
+        <button type="button" class="btn btn-primary" id="utm-generate">產生連結</button>
+      </div>
+      <div class="inline-row" style="margin-top:10px">
+        <input type="text" id="utm-result" class="input" readonly placeholder="產生的連結會出現在這裡">
+        <button type="button" class="btn btn-ghost" id="utm-copy">複製</button>
+      </div>
+      <div class="muted" id="utm-note"></div>
+    </div>
   </section>
 </main>
 

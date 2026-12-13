@@ -4,7 +4,7 @@
 //! 單位從左到右緊接排開，整行放不下就等比縮小（下限同一般排字）。
 
 use super::mask::Rect;
-use super::typeset::{scale_for_em, Align, Layout, Placed, IDEO_CENTER, INK_RATIO, SHRINK_STEP};
+use super::typeset::{px_for_ink, scale_for_em, Align, Layout, Placed, IDEO_CENTER, INK_RATIO, SHRINK_STEP};
 use ab_glyph::{Font, FontRef, ScaleFont};
 
 /// 原圖一個字（英數連續算一個）的 OCR 文字與字框
@@ -192,7 +192,7 @@ pub fn layout(
     glyphs: &[GlyphBox],
     align: Align,
 ) -> Option<Layout> {
-    layout_capped(font, text, line, glyphs, align, f32::INFINITY)
+    layout_capped(font, text, line, glyphs, align, f32::INFINITY, None)
 }
 
 /// 同 `layout`，但基準字級不超過 cap（同清單字級一致用）；
@@ -204,15 +204,24 @@ pub fn layout_capped(
     glyphs: &[GlyphBox],
     align: Align,
     cap: f32,
+    ink_h: Option<f32>,
 ) -> Option<Layout> {
     let units = units(text);
     let refs = assign(&units, glyphs)?;
+    // 量測制：實測墨跡高對齊一般字（中位字框高）換算，各單位照比例縮放，
+    // 大字（2%）與小字（添加）都照原字實測比例，不照框高推估
+    let measure = ink_h
+        .filter(|h| *h > 0.0)
+        .zip(median_height(glyphs))
+        .map_or(1.0, |(h, med)| {
+            (px_for_ink(font, text, h) * INK_RATIO / med as f32).clamp(0.7, 1.05)
+        });
     let width_at = |s: f32| -> f32 {
         units
             .iter()
             .zip(&refs)
             .map(|(u, r)| {
-                let px = r.height() as f32 / INK_RATIO * s;
+                let px = r.height() as f32 / INK_RATIO * measure * s;
                 let scaled = font.as_scaled(scale_for_em(font, px));
                 u.chars()
                     .map(|c| scaled.h_advance(font.glyph_id(c)))
@@ -236,7 +245,7 @@ pub fn layout_capped(
     };
     let mut placed = Vec::new();
     for (u, r) in units.iter().zip(&refs) {
-        let px = r.height() as f32 / INK_RATIO * s;
+        let px = r.height() as f32 / INK_RATIO * measure * s;
         let scaled = font.as_scaled(scale_for_em(font, px));
         let baseline = (r.y0 + r.y1) as f32 / 2.0 + IDEO_CENTER * px;
         for c in u.chars() {
@@ -250,7 +259,7 @@ pub fn layout_capped(
         }
         x += UNIT_GAP * px;
     }
-    let px = base_px(glyphs)? * s;
+    let px = base_px(glyphs)? * measure * s;
     Some(Layout {
         px,
         glyphs: placed,

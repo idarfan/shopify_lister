@@ -191,11 +191,19 @@ fn natural_px(groups: &[Group], i: usize, fonts: &Fonts) -> Option<f32> {
             .map(|l| l.px)
         }
         None if mixed::is_mixed(&g.glyphs) => {
-            mixed::layout(&font, &g.zh, &g.boxes[0], &g.glyphs, g.align).map(|l| l.px)
+            mixed::layout_capped(&font, &g.zh, &g.boxes[0], &g.glyphs, g.align, f32::INFINITY, g.ink_height).map(|l| l.px)
         }
         None => {
-            typeset::layout_capped(&font, &g.zh, &g.boxes, g.align, mixed::glyph_cap(&g.glyphs))
-                .map(|l| l.px)
+            typeset::layout_measured(
+                &font,
+                &g.zh,
+                &g.boxes,
+                g.align,
+                mixed::glyph_cap(&g.glyphs),
+                g.ink_height,
+                g.ink_center,
+            )
+            .map(|l| l.px)
         }
     }
 }

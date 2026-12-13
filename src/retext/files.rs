@@ -3,7 +3,7 @@
 
 use super::band::{self, Entry};
 use super::typeset::Align;
-use super::{composite, erase, refine, render_text, with_box_colors, with_second_colors, with_weights, Piece, Face, Fonts, Group, Rect, FONT_DIR};
+use super::{composite, erase, refine, render_text, with_box_colors, with_measured, with_second_colors, with_weights, Piece, Face, Fonts, Group, Rect, FONT_DIR};
 use anyhow::{anyhow, Context, Result};
 use image::{ImageFormat, RgbaImage};
 use sha2::{Digest, Sha256};
@@ -57,6 +57,11 @@ pub struct BlockStyle {
     /// 裁示 51：同一行拆段的標題合成一行排
     #[serde(default)]
     pub run: Option<u32>,
+    /// 實測原字墨跡高/中心（量測制字級；去字時量得，重畫沿用）
+    #[serde(default)]
+    pub ink_height: Option<f32>,
+    #[serde(default)]
+    pub ink_center: Option<f32>,
 }
 
 /// 這段是不是直書：有判斷結果就用；舊資料（框已被撐寬）看框是不是並排的高欄
@@ -129,7 +134,7 @@ fn groups(items: &[(String, BlockStyle)]) -> Vec<Group> {
             unchanged: s.unchanged || is_vertical(s),
             slant: s.slant,
             run: s.run,
-            second_color: None,
+            second_color: None, ink_height: s.ink_height, ink_center: s.ink_center,
         })
         .collect()
 }
@@ -148,6 +153,8 @@ fn finish(items: &[(String, BlockStyle)], gs: &[Group], colors: &[[u8; 3]], over
             color: Some(*c),
             rendered: Some(zh.clone()),
             overflow: overflow.contains(&i),
+            ink_height: g.ink_height,
+            ink_center: g.ink_center,
             vertical: Some(is_vertical(s)),
             ..s.clone()
         })
@@ -192,7 +199,7 @@ pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Resul
     let img = image::open(original).with_context(|| format!("讀不到原圖 {}", original.display()))?.to_rgba8();
     let gs = refine(&img, &groups(items));
     let (mask, background, colors) = erase(&img, &gs);
-    let gs = with_second_colors(&with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy), &colors.second);
+    let gs = with_measured(&with_second_colors(&with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy), &colors.second), &colors.measured);
     let colors = colors.main;
     let (text, overflow) = render_text(img.dimensions(), &gs, &colors, fonts)?;
     // 裁示 51：放不下的段不擦，擦掉的筆畫貼回原圖（保留日文）
@@ -224,7 +231,7 @@ mod restore_tests {
             unchanged: false,
             slant: None,
             run: None,
-            second_color: None,
+            second_color: None, ink_height: None, ink_center: None,
         }
     }
 

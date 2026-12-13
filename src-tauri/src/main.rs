@@ -240,6 +240,49 @@ fn product_seo(url: String) -> Value {
     }
 }
 
+/// 訪客分析分頁資料（SEO-5）：報表連結分區＋API 未啟用說明；設定檔讀不到就回錯誤原因
+#[tauri::command]
+fn analytics_data() -> Value {
+    match shopify_lister::shopify::store_config() {
+        Ok(config) => json!({
+            "ok": true,
+            "store_handle": config.store_handle,
+            "ga4_configured": config.ga4_property_id.chars().all(|c| c.is_ascii_digit())
+                && !config.ga4_property_id.is_empty(),
+            "sections": shopify_lister::analytics::report_sections(&config),
+            "api_note": shopify_lister::analytics::API_ACCESS_NOTE,
+        }),
+        Err(e) => json!({ "ok": false, "error": format!("{:#}", e) }),
+    }
+}
+
+/// 在 9222 Chrome 開報表連結（只准三個官方後台，見 analytics::open_link_allowed）
+#[tauri::command]
+fn open_analytics_link(state: State<'_, AppState>, url: String) -> Value {
+    let config = match shopify_lister::shopify::store_config() {
+        Ok(c) => c,
+        Err(e) => return json!({ "ok": false, "error": format!("{:#}", e) }),
+    };
+    if !shopify_lister::analytics::open_link_allowed(&url, &config.store_handle) {
+        return json!({ "ok": false, "error": "這個連結不在允許開啟的報表清單內" });
+    }
+    send(&state, WorkerCmd::OpenAnalyticsLink { url });
+    json!({ "ok": true })
+}
+
+/// 團購文 UTM 連結產生（只產生連結，不發佈）
+#[tauri::command]
+fn utm_link(target: String, source: String, campaign: String, content: String) -> Value {
+    let config = match shopify_lister::shopify::store_config() {
+        Ok(c) => c,
+        Err(e) => return json!({ "ok": false, "error": format!("{:#}", e) }),
+    };
+    match shopify_lister::analytics::utm_link(&config, &target, &source, "", &campaign, &content) {
+        Ok(url) => json!({ "ok": true, "url": url }),
+        Err(e) => json!({ "ok": false, "error": format!("{:#}", e) }),
+    }
+}
+
 #[tauri::command]
 fn create_shopify(state: State<'_, AppState>, product: ListedProduct) {
     send(&state, WorkerCmd::CreateShopify { product });
@@ -422,6 +465,9 @@ fn main() {
             pricing,
             fields61,
             product_seo,
+            analytics_data,
+            open_analytics_link,
+            utm_link,
             create_shopify,
             export_csv,
             relist_shopify,

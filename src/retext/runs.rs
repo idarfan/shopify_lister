@@ -2,7 +2,7 @@
 //! 各段各排會被自己的小框限制（「母親節」塞不進「母の日」的框）；同一個 run 合成一行，在各段框的聯集內置中、字級一致，每段用自己的顏色。
 
 use super::mask::Rect;
-use super::typeset::{self, scale_for_em, Align, Layout, Placed, IDEO_CENTER, INK_RATIO};
+use super::typeset::{self, px_for_ink, scale_for_em, Align, Layout, Placed, IDEO_CENTER, INK_RATIO};
 use super::{Fonts, Group};
 use ab_glyph::{Font, ScaleFont};
 use image::RgbaImage;
@@ -100,12 +100,19 @@ pub fn draw(
     let mut hs = heights.clone();
     hs.sort_unstable();
     let cap = cap.min(hs[hs.len() / 2] as f32 / INK_RATIO * 1.05);
-    let Some(layout) = typeset::layout_capped(
+    // 量測制：各段實測墨跡高取中位數當整行字級依據，中心取第一段實測中心
+    let mut inks: Vec<f32> = idx.iter().filter_map(|i| groups[*i].ink_height).collect();
+    inks.sort_by(f32::total_cmp);
+    let ink_h = inks.get(inks.len() / 2).copied();
+    let ink_c = idx.iter().find_map(|i| groups[*i].ink_center);
+    let Some(layout) = typeset::layout_measured(
         font,
         &text,
         std::slice::from_ref(&rect),
         align(groups, &idx),
         cap,
+        ink_h,
+        ink_c,
     ) else {
         return all_zh();
     };
@@ -145,7 +152,15 @@ fn draw_mixed_segments(
         .iter()
         .filter_map(|i| {
             let b = groups[*i].boxes.first().copied()?;
-            Some((groups[*i].zh.as_str(), b, b.height() as f32 / INK_RATIO))
+            // 量測制：段字級照實測墨跡高（框高只當上限），不用框高推估
+            let font = fonts.get(groups[*i].face, groups[*i].bold).ok()?;
+            let px = groups[*i]
+                .ink_height
+                .filter(|h| *h > 0.0)
+                .map_or(b.height() as f32 / INK_RATIO, |h| {
+                    px_for_ink(&font, &groups[*i].zh, h).min(b.height() as f32 / INK_RATIO)
+                });
+            Some((groups[*i].zh.as_str(), b, px))
         })
         .collect();
     if segs.len() != idx.len() {
@@ -208,7 +223,7 @@ fn draw_mixed_segments(
         };
         let size = px * s;
         let scaled = font.as_scaled(scale_for_em(&font, size));
-        let baseline = (b.y0 + b.y1) as f32 / 2.0 + IDEO_CENTER * size;
+        let baseline = groups[i].ink_center.unwrap_or((b.y0 + b.y1) as f32 / 2.0) + IDEO_CENTER * size;
         let mut glyphs = Vec::new();
         for c in text.chars().filter(|c| *c != '\n') {
             glyphs.push(Placed {

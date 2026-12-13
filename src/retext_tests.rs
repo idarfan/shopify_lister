@@ -73,7 +73,7 @@ fn layout_stays_inside_boxes_and_shrinks_when_needed() {
     for g in &lay.glyphs {
         assert!(g.x >= 100.0 && g.x < 1000.0 + lay.px * 0.6, "{:?}", g);
     }
-    assert!((lay.px - 36.0 / 0.88).abs() < 0.01 || lay.px < 36.0 / 0.88, "字高對齊原行高");
+    assert!(lay.px <= 36.0 / 0.95 + 0.01, "字高對齊原行高（實測墨跡比 0.95）：{}", lay.px);
     // 太長放不下時縮小，仍放不下就回 None（列給使用者）
     let tiny = [Rect { x0: 0, y0: 0, x1: 120, y1: 30 }];
     assert!(typeset::layout(&font, text, &tiny, Align::Left).is_none());
@@ -150,4 +150,53 @@ fn numbers_are_drawn_in_the_original_orange() {
     let white = layer.pixels().filter(|p| p.0[3] > 128 && p.0[0] > 200 && p.0[1] > 200).count();
     assert!(orange > 100, "數字橘色像素 {}", orange);
     assert!(white > 100, "標籤白色像素 {}", white);
+}
+
+fn measure_group(zh: &str, b: Rect, unchanged: bool) -> Group {
+    Group { boxes: vec![b], zh: zh.into(), align: Align::Left, face: Face::Sans, bold: true,
+        region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![],
+        unchanged, slant: None, run: None, second_color: None, ink_height: None, ink_center: None }
+}
+
+#[test]
+fn measured_ink_height_drives_font_size_not_box_height() {
+    // 量測制：原字墨跡高 60px、框被筆刷帶撐到 100px 高，
+    // 新字墨跡高要量到約 60px（±5%），不可照框高變大壓色帶
+    let mut img = RgbaImage::from_pixel(700, 180, Rgba([12, 40, 32, 255]));
+    for i in 0..5 {
+        stroke(&mut img, 60 + i * 90, 120 + i * 90, 60, 120);
+    }
+    // 筆畫改白字
+    for p in img.pixels_mut() {
+        if p.0[0] == 20 { *p = Rgba([245, 245, 240, 255]); }
+    }
+    let g = measure_group("防熊噴霧器", Rect { x0: 50, y0: 20, x1: 560, y1: 120 }, false);
+    let layers = retext(&img, &[g], &fonts()).unwrap();
+    let rows: Vec<u32> = (0..180).filter(|y| (0..700).any(|x| layers.text.get_pixel(x, *y).0[3] > 128)).collect();
+    let ink = rows.last().unwrap() - rows.first().unwrap() + 1;
+    assert!((57..=63).contains(&ink), "新字墨跡高 {}px，應約原字 60px", ink);
+}
+
+#[test]
+fn unchanged_2026_pixels_survive_neighbour_erase() {
+    // 2026 保留段：鄰段在紅筆刷帶上擦字擴張/修補，不可碰保留段像素
+    let mut img = RgbaImage::from_pixel(600, 160, Rgba([170, 25, 25, 255]));
+    // 黃色 2026 筆畫
+    for i in 0..4 {
+        for y in 50..90 { for x in (40 + i * 45)..(70 + i * 45) {
+            img.put_pixel(x, y, Rgba([250, 210, 60, 255]));
+        } }
+    }
+    // 白色鄰段字
+    for i in 0..3 {
+        for y in 50..90 { for x in (260 + i * 60)..(305 + i * 60) {
+            img.put_pixel(x, y, Rgba([245, 245, 240, 255]));
+        } }
+    }
+    let keep = measure_group("2026", Rect { x0: 35, y0: 45, x1: 225, y1: 95 }, true);
+    let neighbour = measure_group("改良款式", Rect { x0: 240, y0: 45, x1: 460, y1: 95 }, false);
+    let (_, background, _) = erase(&img, &[keep, neighbour]);
+    for y in 45..95 { for x in 35..225 {
+        assert_eq!(background.get_pixel(x, y), img.get_pixel(x, y), "2026 像素被動到 ({},{})", x, y);
+    } }
 }

@@ -10,6 +10,7 @@ use tokio::time::timeout;
 
 // 商店代號從設定檔 shopify_config.json 讀（公開原始碼前從程式裡拿掉）
 mod store;
+pub use store::{store_config, StoreConfig};
 pub(crate) use store::store_products_url;
 
 // web-fill：直接開 Shopify 新增商品頁填寫（SPEC-web-fill.md）。對外只提供下列項目（使用者裁示 6）。

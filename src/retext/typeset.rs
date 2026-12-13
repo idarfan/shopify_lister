@@ -4,8 +4,29 @@ use super::mask::Rect;
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use image::{Rgba, RgbaImage};
 
-/// 日文字的墨跡高度約為字級的 0.88 倍（OCR 外框貼著墨跡）【未驗證：依 Noto CJK 字面框推估】
-pub(super) const INK_RATIO: f32 = 0.88;
+/// 漢字墨跡高度約為字級的 0.95 倍（實測 Noto Sans/Serif TC 粗細四款、100/200px：0.925～0.96；
+/// 舊值 0.88 是推估，新字天生大約 8%，使用者裁示改量測制）
+pub(super) const INK_RATIO: f32 = 0.95;
+
+/// 量測制換算：量這段字實際渲染的墨跡高（取漢字/英數字元在 100px 字級下的
+/// outline 高度中位數），回傳讓墨跡高＝實測原字高 `ink_h` 的字級。
+/// 量不到（純標點）就用 INK_RATIO。裁示：原字級是多少就用多少，用量的
+pub fn px_for_ink(font: &FontRef, text: &str, ink_h: f32) -> f32 {
+    let mut ratios: Vec<f32> = text
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .filter_map(|c| {
+            font.outline_glyph(font.glyph_id(c).with_scale(scale_for_em(font, 100.0)))
+                .map(|o| o.px_bounds().height() / 100.0)
+        })
+        .filter(|r| *r > 0.3)
+        .collect();
+    if ratios.is_empty() {
+        return ink_h / INK_RATIO;
+    }
+    ratios.sort_by(f32::total_cmp);
+    ink_h / ratios[ratios.len() / 2]
+}
 /// 放不下時每次縮小的比例與下限
 pub(super) const SHRINK_STEP: f32 = 0.95;
 pub(super) const MIN_SCALE: f32 = 0.6;
@@ -113,10 +134,29 @@ pub fn layout_capped(
     align: Align,
     cap: f32,
 ) -> Option<Layout> {
+    layout_measured(font, text, boxes, align, cap, None, None)
+}
+
+/// 同 `layout_capped`，但字級以實測原字墨跡高 `ink_h` 為準（量測制），
+/// 框高只當上限夾制；`ink_center` 是實測筆畫的垂直中心，基線對齊它
+/// （框被筆刷帶撐高時新字不跟著往上壓色帶）
+pub fn layout_measured(
+    font: &FontRef,
+    text: &str,
+    boxes: &[Rect],
+    align: Align,
+    cap: f32,
+    ink_h: Option<f32>,
+    ink_center: Option<f32>,
+) -> Option<Layout> {
     if boxes.is_empty() || text.trim().is_empty() {
         return None;
     }
-    let base = (median_height(boxes) / INK_RATIO).min(cap);
+    let box_cap = median_height(boxes) / INK_RATIO;
+    let base = ink_h
+        .filter(|h| *h > 0.0)
+        .map_or(box_cap, |h| px_for_ink(font, text, h).min(box_cap))
+        .min(cap);
     // 只超出一點就縮字塞進第一行，不換行（換行會壓到下一列/圖上）
     let width_at_base: f32 = {
         let scaled = font.as_scaled(scale_for_em(font, base));
@@ -194,7 +234,12 @@ pub fn layout_capped(
             Align::Center => (rect.x0 as f32 + room.max(0.0) / 2.0, 0.0),
             _ => (rect.x0 as f32, 0.0),
         };
-        let baseline = (rect.y0 + rect.y1) as f32 / 2.0 + center_offset;
+        let center = if lines.len() == 1 {
+            ink_center.unwrap_or((rect.y0 + rect.y1) as f32 / 2.0)
+        } else {
+            (rect.y0 + rect.y1) as f32 / 2.0
+        };
+        let baseline = center + center_offset;
         for (ch, adv) in line {
             glyphs.push(Placed {
                 ch: *ch,

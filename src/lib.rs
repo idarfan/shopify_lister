@@ -5,6 +5,7 @@
 //! 按鍵三態、狀態列分類、確認框文案等，換介面時原樣搬過來繼續測）。
 
 pub mod amazon;
+pub mod analytics;
 pub mod bridge;
 pub mod cdp;
 pub mod db;

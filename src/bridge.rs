@@ -36,6 +36,8 @@ pub enum WorkerCmd {
     FillXPost { product_key: String, text: String, images: Vec<String>, max_image_bytes: u64 },
     /// 開自己的 Threads 分頁逐則填入串文、第一則附圖，填完就停、絕不發佈（threads-post-spec 第二階段）
     FillThreadsPost { product_key: String, chunks: Vec<String>, images: Vec<String>, max_image_bytes: u64 },
+    /// 訪客分析分頁：在 9222 Chrome 開新分頁看報表（SEO-5；只開分頁，不讀內容）
+    OpenAnalyticsLink { url: String },
 }
 
 pub enum WorkerMsg {
@@ -184,6 +186,27 @@ pub fn spawn_worker(cmd_rx: Receiver<WorkerCmd>, msg_tx: Sender<WorkerMsg>) {
                     }
                     WorkerCmd::FillThreadsPost { product_key, chunks, images, max_image_bytes } => {
                         worker_threads::fill(browser, product_key, chunks, images, max_image_bytes, &msg_tx).await;
+                    }
+                    WorkerCmd::OpenAnalyticsLink { url } => {
+                        let text = match browser {
+                            Some(browser) => {
+                                use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(15),
+                                    browser.new_page(CreateTargetParams::new(url)),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(_page)) => {
+                                        "📊 已在 Chrome 開新分頁看報表（用已登入的帳號）".to_owned()
+                                    }
+                                    Ok(Err(e)) => format!("⚠ 開報表分頁失敗：{}", e),
+                                    Err(_) => "⚠ 開報表分頁逾時（請確認 9222 Chrome 正常運作）".to_owned(),
+                                }
+                            }
+                            None => "⚠ 未連接 9222 Chrome，無法開報表分頁：請先以 --remote-debugging-port=9222 啟動 Chrome 再重開程式".to_owned(),
+                        };
+                        let _ = msg_tx.send(WorkerMsg::Status(text));
                     }
                 }
             }

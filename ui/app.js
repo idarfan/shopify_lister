@@ -208,17 +208,84 @@ function switchTab(tab) {
   $("panel-editor").hidden = tab !== "editor";
   $("panel-listed").hidden = tab !== "listed";
   $("panel-review").hidden = tab !== "review";
+  $("panel-analytics").hidden = tab !== "analytics";
   renderStatus();
   if (tab === "review") window.Review.enter();
   if (tab === "listed") renderListed();
+  if (tab === "analytics") renderAnalytics();
 }
 document.querySelectorAll("#main-tabs .tab").forEach((b) =>
   b.addEventListener("click", () => switchTab(b.dataset.tab)));
+
+/* ── 訪客分析（SEO-5）：報表入口，點連結在 9222 Chrome 開新分頁 ── */
+async function renderAnalytics() {
+  const root = $("analytics-root");
+  const v = await invoke("analytics_data");
+  if (!v.ok) {
+    root.innerHTML = `<div class="card"><h2 class="card-title">📊 訪客分析</h2>
+      <p>讀不到商店設定：${esc(v.error)}</p></div>`;
+    return;
+  }
+  const ga4Note = v.ga4_configured
+    ? ""
+    : `<p class="muted">GA4 連結目前開首頁（要直達資源：在 shopify_config.json 填 ga4_property_id，GA4 管理 → 資源設定看得到純數字 ID）。</p>`;
+  root.innerHTML = v.sections.map((section) => `
+    <div class="card">
+      <h2 class="card-title">${esc(section.title)}</h2>
+      ${section.links.map((l) => `
+        <div class="analytics-link-row">
+          <button type="button" class="btn btn-primary analytics-open" data-url="${esc(l.url)}">開啟</button>
+          <div>
+            <div><strong>${esc(l.title)}</strong> <span class="muted">（${esc(l.source)}）</span></div>
+            <div>${esc(l.description)}</div>
+            <div class="muted">${esc(l.note)}</div>
+          </div>
+        </div>`).join("")}
+    </div>`).join("") + `
+    <div class="card">
+      <p class="muted">${esc(v.api_note)}</p>
+      ${ga4Note}
+      <p class="muted">限制：手機具體型號 Shopify 看不到（GA4 有型號欄位）；社群單篇貼文要靠下方 UTM 連結區分；不要把 Email／電話放進 UTM。</p>
+    </div>`;
+  root.querySelectorAll(".analytics-open").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const r = await invoke("open_analytics_link", { url: b.dataset.url });
+      if (!r.ok) setStatus(`⚠ ${r.error}`);
+    }));
+}
+
+$("utm-generate").addEventListener("click", async () => {
+  const r = await invoke("utm_link", {
+    target: $("utm-target").value,
+    source: $("utm-source").value,
+    campaign: $("utm-campaign").value,
+    content: $("utm-content").value,
+  });
+  if (r.ok) {
+    $("utm-result").value = r.url;
+    $("utm-note").textContent = "把這個連結貼進團購文；之後在 Shopify Sessions by referrer 加 UTM 維度、或 GA4 流量開發看成效。";
+  } else {
+    $("utm-result").value = "";
+    $("utm-note").textContent = `⚠ ${r.error}`;
+  }
+});
+$("utm-copy").addEventListener("click", async () => {
+  const text = $("utm-result").value;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    $("utm-note").textContent = "已複製。";
+  } catch {
+    $("utm-result").select();
+    $("utm-note").textContent = "複製失敗，連結已選取，請按 Ctrl+C。";
+  }
+});
 
 function renderChrome() {
   $("tab-listed").textContent = `📋 已上架商品 (${S.listedProducts.length})`;
   $("tab-listed").disabled = S.scraping;
   $("tab-review").disabled = S.scraping;
+  $("tab-analytics").disabled = S.scraping;
   $("cache-label").textContent = `⚡ 網址快取：${S.cacheCount} 筆`;
   $("clear-cache").hidden = S.cacheCount === 0;
 }

@@ -167,6 +167,8 @@ fn style(block: &ImageBlock, boxes: Vec<Rect>, region: bool) -> BlockStyle {
         heading: false,
         slant: None,
         run: None,
+        ink_height: None,
+        ink_center: None,
     }
 }
 

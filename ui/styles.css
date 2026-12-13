@@ -115,6 +115,9 @@ main { max-width: 1480px; margin: 0 auto; padding: 24px 28px 48px; }
 .card-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
 .card-head .card-title { margin-bottom: 8px; }
 .muted { color: var(--muted); }
+.analytics-link-row { display: flex; gap: 16px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); }
+.analytics-link-row:first-of-type { border-top: 0; }
+.analytics-open { flex: none; }
 
 /* ── 按鈕 ─────────────────────────────────────────────── */
 .btn {

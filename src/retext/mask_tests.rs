@@ -149,7 +149,7 @@ fn gold_logo_below_big_title_is_kept() {
         unchanged: false,
         slant: None,
         run: None,
-        second_color: None,
+        second_color: None, ink_height: None, ink_center: None,
     };
     let (_, bg, _) = erase(&img, &[g]);
     assert_eq!(
@@ -213,7 +213,7 @@ fn big_title_repair_does_not_bleed_the_gold_frame_into_a_patch() {
         unchanged: false,
         slant: None,
         run: None,
-        second_color: None,
+        second_color: None, ink_height: None, ink_center: None,
     };
     let (mask, bg, _) = erase(&img, &[g]);
     assert_eq!(mask.get_pixel(26, 100).0[0], 0, "乾淨深綠底不可整塊重補");
@@ -262,7 +262,7 @@ fn big_text_over_photo_does_not_smear_the_fur_between_strokes() {
         unchanged: false,
         slant: None,
         run: None,
-        second_color: None,
+        second_color: None, ink_height: None, ink_center: None,
     };
     let (mask, bg, _) = erase(&img, &[g]);
     // 兩字之間、離筆畫遠的毛皮：不標、不補、原樣
@@ -308,7 +308,7 @@ fn duplicate_unchanged_block_does_not_block_erasing_the_translated_one() {
         unchanged,
         slant: None,
         run: None,
-        second_color: None,
+        second_color: None, ink_height: None, ink_center: None,
     };
     let (_, bg, _) = erase(&img, &[g(true), g(false)]);
     assert!(
