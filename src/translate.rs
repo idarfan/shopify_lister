@@ -15,5 +15,6 @@ mod numbers;
 pub mod vertical_redraw;
 pub mod prompt;
 pub mod schema;
+pub mod seo;
 pub mod text;
 pub mod validate;

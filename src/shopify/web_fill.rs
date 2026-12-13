@@ -136,18 +136,11 @@ const FIELD_ALT: usize = 41;
 const FIELD_SEO_TITLE: usize = 44;
 const FIELD_SEO_DESC: usize = 45;
 
-/// 這件商品的 SEO 輸入：圖片「標題」譯文從 products.db 讀（讀不到就走 alt 備援組法，不擋填寫）
+/// 這件商品的 SEO 輸入：product_seo 翻譯產出＋圖片「標題」譯文（讀不到走備援，不擋填寫）
 fn seo_inputs(product: &ListedProduct) -> SeoInputs {
-    let image_titles = crate::db::open_db(std::path::Path::new(crate::db::DB_PATH))
-        .and_then(|conn| {
-            crate::db::image_text_store::image_titles(
-                &conn,
-                &crate::models::normalize_amazon_url(&product.amazon_url),
-                &product.image_urls,
-            )
-        })
-        .unwrap_or_default();
-    SeoInputs { handle_keywords: None, image_titles }
+    crate::db::open_db(std::path::Path::new(crate::db::DB_PATH))
+        .map(|conn| crate::db::product_seo_store::seo_inputs(&conn, &product.amazon_url, &product.image_urls))
+        .unwrap_or_default()
 }
 
 /// 61 欄表格目前的值（含覆寫值與預設值，與 UI、CSV 一致）

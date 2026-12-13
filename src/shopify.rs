@@ -1,4 +1,4 @@
-use crate::models::{build_shopify_61_fields, build_shopify_official_csv, ListedProduct};
+use crate::models::{build_shopify_61_fields_with_seo, build_shopify_official_csv_with_seo, ListedProduct};
 use anyhow::{Context, Result};
 use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
@@ -31,7 +31,10 @@ pub async fn export_shopify_csv_and_open_import(
             .context("建立 shopify_csv_exports 資料夾失敗")?;
     }
 
-    let handle = build_shopify_61_fields(
+    let seo = crate::db::open_db(std::path::Path::new(crate::db::DB_PATH))
+        .map(|conn| crate::db::product_seo_store::seo_inputs(&conn, &product.amazon_url, &product.image_urls))
+        .unwrap_or_default();
+    let handle = build_shopify_61_fields_with_seo(
         title,
         &product.description_text,
         product.final_price_twd,
@@ -39,6 +42,7 @@ pub async fn export_shopify_csv_and_open_import(
         &product.image_urls,
         &product.amazon_url,
         &product.shopify_field_overrides,
+        &seo,
     )
     .into_iter()
     .find(|r| r.index == 1)
@@ -48,7 +52,7 @@ pub async fn export_shopify_csv_and_open_import(
     let file_name = format!("{}_{}.csv", handle, ts);
     let file_path = export_dir.join(&file_name);
 
-    let csv_content = build_shopify_official_csv(
+    let csv_content = build_shopify_official_csv_with_seo(
         title,
         &product.description_text,
         product.final_price_twd,
@@ -56,6 +60,7 @@ pub async fn export_shopify_csv_and_open_import(
         &product.image_urls,
         &product.amazon_url,
         &product.shopify_field_overrides,
+        &seo,
     );
 
     fs::write(&file_path, csv_content.as_bytes())

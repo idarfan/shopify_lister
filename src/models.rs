@@ -198,11 +198,15 @@ pub fn markdown_to_shopify_html(md: &str) -> String {
     html_blocks.join("\n")
 }
 
-/// SEO 預設值輸入（SEO-1 先備援組句；SEO-2 翻譯產出接進來時填 handle_keywords）
+/// SEO 預設值輸入（SEO-2 翻譯產出；沒有產出時走 SEO-1 備援組句）
 #[derive(Debug, Clone, Default)]
 pub struct SeoInputs {
-    /// 翻譯產出的英文 Handle 關鍵字（SEO-2 才有值）
+    pub title_zh: Option<String>,
+    pub seo_title: Option<String>,
+    pub seo_description: Option<String>,
+    /// 翻譯產出的英文 Handle 關鍵字（無 ASIN 時接入 Handle 產生）
     pub handle_keywords: Option<String>,
+    pub tags: Vec<String>,
     /// 每張圖的「標題」role 譯文（沒有就 None），alt 組字用
     pub image_titles: Vec<Option<String>>,
 }
@@ -469,8 +473,9 @@ pub fn build_shopify_61_fields_with_seo(
         amazon_url,
     );
     let body_html = markdown_to_shopify_html(description_md);
-    let seo_title = seo_title_fallback(title);
-    let seo_desc = seo_description_fallback(description_md);
+    let seo_title = seo.seo_title.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| seo_title_fallback(title));
+    let seo_desc = seo.seo_description.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| seo_description_fallback(description_md));
+    let tags = seo.tags.join(", ");
     let first_alt = if image_urls.is_empty() {
         String::new()
     } else {
@@ -487,9 +492,9 @@ pub fn build_shopify_61_fields_with_seo(
         ("1. 基本識別與內容", "Body (HTML 描述)", if body_html.is_empty() { "（空）".to_string() } else { format!("已轉 HTML（{} 字元）", body_html.len()) }, true),
         ("1. 基本識別與內容", "Vendor (廠商/品牌)", brand.clone(), !brand.is_empty()),
         ("1. 基本識別與內容", "Product Category (標準類別)", "一般商品".to_string(), false),
-        // 2026-12-03 使用者裁示：類型、標籤預設留空
+        // 類型預設留空（2026-12-03 裁示）；標籤用翻譯產出（SEO-2），無產出留空不自動產
         ("1. 基本識別與內容", "Type (自訂商品類型)", String::new(), false),
-        ("1. 基本識別與內容", "Tags (商品標籤)", String::new(), false),
+        ("1. 基本識別與內容", "Tags (商品標籤)", tags.clone(), !tags.is_empty()),
         ("1. 基本識別與內容", "Published (是否發布)", "TRUE".to_string(), false),
         ("1. 基本識別與內容", "Status (上架狀態)", "active".to_string(), false),
         ("2. 多規格屬性", "Option1 Name", "Title".to_string(), false),
@@ -939,7 +944,7 @@ mod seo_tests {
     #[test]
     fn fields61_and_csv_share_seo_and_per_image_alt() {
         let urls = vec!["https://x/1.jpg".to_owned(), "https://x/2.jpg".to_owned()];
-        let seo = SeoInputs { handle_keywords: None, image_titles: vec![Some("主圖".to_owned()), None] };
+        let seo = SeoInputs { image_titles: vec![Some("主圖".to_owned()), None], ..Default::default() };
         let fields = build_shopify_61_fields_with_seo(
             "鈦杯", "## 商品特色\n- 輕量好攜帶", 1000.0, 0.3, &urls,
             "https://www.amazon.co.jp/dp/B0ABC12345", &BTreeMap::new(), &seo,
@@ -955,6 +960,35 @@ mod seo_tests {
         );
         assert!(csv.contains("jp-b0abc12345"));
         assert!(csv.contains("鈦杯－主圖") && csv.contains("鈦杯（第 2 張）"), "CSV 每列 alt 不同");
+    }
+
+    #[test]
+    fn translated_seo_fills_fields61_and_handle_keywords() {
+        // 無 ASIN 時 handle_keywords 接入 Handle；#7/#44/#45 用翻譯產出
+        let seo = SeoInputs {
+            title_zh: Some("鈦杯 300ml".into()),
+            seo_title: Some("鈦杯 300ml 露營推薦".into()),
+            seo_description: Some("翻譯產出的 SEO 描述。".into()),
+            handle_keywords: Some("titanium-cup-300ml".into()),
+            tags: vec!["鈦杯".into(), "露營".into()],
+            image_titles: vec![],
+        };
+        let fields = build_shopify_61_fields_with_seo(
+            "鈦杯", "", 1000.0, 0.3, &[], "https://example.com/item/1", &BTreeMap::new(), &seo,
+        );
+        let get = |i: usize| fields.iter().find(|r| r.index == i).unwrap().value.clone();
+        assert_eq!(get(1), "titanium-cup-300ml");
+        assert_eq!(get(7), "鈦杯, 露營");
+        assert_eq!(get(44), "鈦杯 300ml 露營推薦");
+        assert_eq!(get(45), "翻譯產出的 SEO 描述。");
+        // 有 ASIN 時仍以 ASIN 為準；覆寫仍優先於翻譯產出
+        let mut ov = BTreeMap::new();
+        ov.insert(44, "覆寫標題".to_owned());
+        let fields = build_shopify_61_fields_with_seo(
+            "鈦杯", "", 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &ov, &seo,
+        );
+        assert_eq!(fields[0].value, "jp-b0abc12345");
+        assert_eq!(fields[43].value, "覆寫標題");
     }
 
     #[test]

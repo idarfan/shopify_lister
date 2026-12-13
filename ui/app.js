@@ -48,6 +48,8 @@ const S = {
   showOnlyFilled: false,
   editingId: null,
   editingTitle: null,       // original_title_for_delete
+  scrapedTitle: "",         // 抓到的日文原標題（標題自動帶入比對用）
+  autoTitle: "",            // 上次自動帶入的 title_zh
   statusText: "正在連接 127.0.0.1:9222 Chrome...",
   rateStatus: "正在取得即時日幣匯率...",
   pendingCleanup: null,     // {ok:true,count} | {ok:false,error}
@@ -905,6 +907,8 @@ async function onWorkerMsg(p) {
         window.Review.reset();
         S.sourceLabel = (await invoke("source_site", { url: S.url }).catch(() => null)) || null;
         S.title = p.product.title;
+        S.scrapedTitle = p.product.title;
+        S.autoTitle = "";
         S.description = p.product.description_text;
         S.priceJpy = p.product.price_jpy;
         S.weightKg = p.product.weight_kg;
@@ -1006,6 +1010,16 @@ async function onWorkerMsg(p) {
       S.isTranslating = false;
       S.translatingJob = null;
       setStatus(p.text);
+      // SEO-2：翻譯標題自動帶入（標題欄還是日文原題、或上次自動帶入的值才換；使用者改過不覆蓋）
+      try {
+        const seo = await invoke("product_seo", { url: S.url });
+        if (seo && seo.title_zh && (S.title === S.scrapedTitle || S.title === S.autoTitle)) {
+          S.title = seo.title_zh;
+          S.autoTitle = seo.title_zh;
+          syncEditorInputs();
+        }
+      } catch (_) { /* 忽略，61 欄走備援 */ }
+      refreshFields61();
       refreshTranslateButtons();
       renderButtons();
       window.Review.onTranslated(p.text);

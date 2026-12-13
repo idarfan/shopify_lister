@@ -70,6 +70,7 @@ fn spawn(msg_tx: Sender<WorkerMsg>, work: impl Future<Output = Result<String, St
 pub fn after_scrape(source_url: &str, product: &ScrapedProduct, ids: Option<ProductIds>, msg_tx: &Sender<WorkerMsg>) {
     let job = TextJob {
         source_url: source_url.to_owned(),
+        title: product.title.clone(),
         description_text: product.description_text.clone(),
         ids,
         force: false,
@@ -82,7 +83,7 @@ pub fn after_scrape(source_url: &str, product: &ScrapedProduct, ids: Option<Prod
 pub fn retranslate(source_url: String, msg_tx: &Sender<WorkerMsg>) {
     match get_cached_scrape(&source_url) {
         Ok(Some((product, _))) => {
-            let job = TextJob { source_url, description_text: product.description_text, ids: None, force: true };
+            let job = TextJob { source_url, title: product.title.clone(), description_text: product.description_text.clone(), ids: None, force: true };
             let tx = msg_tx.clone();
             spawn(msg_tx.clone(), async move { store_and_translate_text(job, product.image_urls, &tx).await });
         }

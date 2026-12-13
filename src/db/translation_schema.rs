@@ -54,6 +54,17 @@ CREATE TABLE IF NOT EXISTS image_text_blocks (
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_image_text_blocks_key ON image_text_blocks (product_key, sort_order);
+CREATE TABLE IF NOT EXISTS product_seo (
+    product_key TEXT PRIMARY KEY,
+    title_zh TEXT NOT NULL,
+    seo_title TEXT NOT NULL,
+    seo_description TEXT NOT NULL,
+    handle_keywords TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    model TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
 ";
 
 /// 加來源欄位的表，以及回填 `source_url` 時用的既有網址欄位

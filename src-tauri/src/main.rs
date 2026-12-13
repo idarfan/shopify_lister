@@ -12,7 +12,7 @@ use shopify_lister::db::{
     get_scrape_cache_count, listed_source_sites, open_db, scrape_source_site, upsert_product,
     DB_PATH,
 };
-use shopify_lister::models::{build_shopify_61_fields, calc_total_twd, normalize_amazon_url, ListedProduct};
+use shopify_lister::models::{build_shopify_61_fields_with_seo, calc_total_twd, normalize_amazon_url, ListedProduct};
 use shopify_lister::ui_logic::scrape_guard::{has_unsaved_edits, url_after_cancel, url_changed, ProductSnapshot};
 use shopify_lister::ui_logic::scrape_input::url_submit_check;
 use shopify_lister::ui_logic::status_bar::{cell_color, classify, display_text, show_on_tab, BAR_CELLS};
@@ -206,7 +206,11 @@ fn fields61(
     amazon_url: String,
     overrides: BTreeMap<usize, String>,
 ) -> Value {
-    let rows = build_shopify_61_fields(&title, &description, total_twd, weight_kg, &image_urls, &amazon_url, &overrides);
+    // SEO 翻譯產出＋圖片標題譯文（與 CSV、網頁填寫同一份，alt 預覽一致）
+    let seo = open_db(Path::new(DB_PATH))
+        .map(|conn| shopify_lister::db::product_seo_store::seo_inputs(&conn, &amazon_url, &image_urls))
+        .unwrap_or_default();
+    let rows = build_shopify_61_fields_with_seo(&title, &description, total_twd, weight_kg, &image_urls, &amazon_url, &overrides, &seo);
     json!({
         "rows": rows.iter().map(|r| json!({
             "index": r.index,
@@ -219,6 +223,21 @@ fn fields61(
         })).collect::<Vec<_>>(),
         "populated": rows.iter().filter(|r| !r.value.is_empty()).count(),
     })
+}
+
+/// 翻譯產出的 SEO（標題自動帶入用）；沒有產出回 null
+#[tauri::command]
+fn product_seo(url: String) -> Value {
+    let seo = open_db(Path::new(DB_PATH)).ok().and_then(|conn| {
+        shopify_lister::db::product_seo_store::load_product_seo(&conn, &normalize_amazon_url(&url))
+            .ok()
+            .flatten()
+    });
+    match seo {
+        Some(s) => json!({ "title_zh": s.title_zh, "seo_title": s.seo_title,
+            "seo_description": s.seo_description, "handle_keywords": s.handle_keywords, "tags": s.tags }),
+        None => Value::Null,
+    }
 }
 
 #[tauri::command]
@@ -402,6 +421,7 @@ fn main() {
             start_image_translate,
             pricing,
             fields61,
+            product_seo,
             create_shopify,
             export_csv,
             relist_shopify,

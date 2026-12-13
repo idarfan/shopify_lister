@@ -4,7 +4,7 @@ use super::*;
 use crate::translate::schema::{parse_text_output, TextOutput};
 use std::fs;
 
-const GOOD: &str = r#"{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"result":"{\"features\":\"a\",\"specs\":\"b\",\"description\":\"c\"}","structured_output":{"features":"a","specs":"b","description":"c"},"total_cost_usd":0.05}"#;
+const GOOD: &str = r#"{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"result":"{\"features\": \"a\", \"specs\": \"b\", \"description\": \"c\", \"title_zh\": \"濾水壺\", \"seo_title\": \"濾水壺推薦\", \"seo_description\": \"說明\", \"handle_keywords\": \"water-filter-pitcher\", \"tags\": [\"濾水壺\", \"淨水\", \"廚房\", \"居家\", \"選物\"]}","structured_output":{"features":"a","specs":"b","description":"c","title_zh":"濾水壺","seo_title":"濾水壺推薦","seo_description":"說明","handle_keywords":"water-filter-pitcher","tags":["濾水壺","淨水","廚房","居家","選物"]},"total_cost_usd":0.05}"#;
 pub(crate) const AUTH: &str = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue."}"#;
 const NOT_LOGGED_IN: &str = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"result":"Not logged in · Please run /login"}"#;
 const QUOTA: &str = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You're out of usage credits."}"#;
@@ -83,7 +83,9 @@ async fn success_returns_structured_output_once() {
     let sb = Sandbox::new("success");
     let cfg = sb.config(&echo(GOOD), 5_000);
     let ok = run(&cfg).await.expect("應成功");
-    assert_eq!(ok.value, TextOutput { features: "a".into(), specs: "b".into(), description: "c".into() });
+    assert_eq!(ok.value.features, "a");
+    assert_eq!(ok.value.title_zh, "濾水壺");
+    assert_eq!(ok.value.tags.len(), 5);
     assert_eq!((ok.attempts, sb.calls()), (1, 1));
     assert!((ok.cost_usd - 0.05).abs() < 1e-9);
     let args = sb.read("args.txt");
