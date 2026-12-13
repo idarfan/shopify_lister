@@ -8,12 +8,12 @@ struct SourceRule {
     enabled: bool,
 }
 
-/// 來源對照表。樂天、BicCamera 先預留、未啟用（本版不讀這兩站的商品）。
+/// 來源對照表。標籤三站都啟用（貼上網址就判別顯示，2026-12-11 使用者裁示）；
+/// 商品抓取目前只有 amazon.co.jp，樂天、BicCamera 的抓取日後再加。
 const SOURCE_RULES: [SourceRule; 3] = [
     SourceRule { domain: "amazon.co.jp", label: "amazon.co.jp", enabled: true },
-    // 樂天：網域與標籤待定（例如 item.rakuten.co.jp），啟用時再確認
-    SourceRule { domain: "rakuten.co.jp", label: "rakuten.co.jp", enabled: false },
-    SourceRule { domain: "biccamera.com", label: "biccamera.com", enabled: false },
+    SourceRule { domain: "rakuten.co.jp", label: "rakuten.co.jp", enabled: true },
+    SourceRule { domain: "biccamera.com", label: "biccamera.com", enabled: true },
 ];
 
 /// 網址 → 來源標籤；host 不在表裡、規則未啟用、網址空白或無法解析時回傳 None
@@ -52,13 +52,23 @@ mod tests {
     }
 
     #[test]
-    fn lookalike_and_disabled_and_empty_are_none() {
+    fn rakuten_and_biccamera_hosts_map_to_labels() {
+        // 標籤先啟用（貼上就判別顯示）；這兩站的商品抓取日後再加
+        assert_eq!(source_site("https://item.rakuten.co.jp/shop/1/"), Some("rakuten.co.jp"));
+        assert_eq!(source_site("https://www.rakuten.co.jp/"), Some("rakuten.co.jp"));
+        assert_eq!(source_site("https://rakuten.co.jp/"), Some("rakuten.co.jp"));
+        assert_eq!(source_site("https://www.biccamera.com/bc/item/123/"), Some("biccamera.com"));
+        assert_eq!(source_site("https://biccamera.com/bc/item/123/"), Some("biccamera.com"));
+    }
+
+    #[test]
+    fn lookalike_and_unknown_and_empty_are_none() {
         assert_eq!(source_site("https://evil-amazon.co.jp.example.com/"), None);
         assert_eq!(source_site("https://evilamazon.co.jp/"), None);
+        assert_eq!(source_site("https://evilrakuten.co.jp/"), None);
+        assert_eq!(source_site("https://biccamera.com.example.com/"), None);
         assert_eq!(source_site("https://example.com/?u=https://www.amazon.co.jp/"), None);
         assert_eq!(source_site("https://amazon.co.jp@evil.example.com/"), None);
-        assert_eq!(source_site("https://www.biccamera.com/bc/item/123/"), None, "未啟用");
-        assert_eq!(source_site("https://item.rakuten.co.jp/shop/1/"), None, "未啟用");
         assert_eq!(source_site(""), None);
         assert_eq!(source_site("www.amazon.co.jp/dp/B0XXXX"), None, "沒有 scheme 不猜");
         assert_eq!(source_site("ftp://www.amazon.co.jp/"), None);

@@ -198,37 +198,263 @@ pub fn markdown_to_shopify_html(md: &str) -> String {
     html_blocks.join("\n")
 }
 
+/// SEO 預設值輸入（SEO-2 翻譯產出；沒有產出時走 SEO-1 備援組句）
+#[derive(Debug, Clone, Default)]
+pub struct SeoInputs {
+    pub title_zh: Option<String>,
+    pub seo_title: Option<String>,
+    pub seo_description: Option<String>,
+    /// 翻譯產出的英文 Handle 關鍵字（無 ASIN 時接入 Handle 產生）
+    pub handle_keywords: Option<String>,
+    pub tags: Vec<String>,
+    /// 每張圖的「標題」role 譯文（沒有就 None），alt 組字用
+    pub image_titles: Vec<Option<String>>,
+}
+
+fn slug_parts(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 零件以 `-` 連接，總長 ≤60 且不在字中間切斷（超長的單一零件才硬截）
+fn join_handle_parts(parts: &[String]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        if out.is_empty() {
+            out = part.chars().take(60).collect();
+        } else if out.len() + 1 + part.len() <= 60 {
+            out.push('-');
+            out.push_str(part);
+        } else {
+            break;
+        }
+    }
+    out.trim_matches('-').to_owned()
+}
+
+fn stable_hash(text: &str) -> String {
+    // FNV-1a：同一輸入永遠同一輸出，不用時間戳、不用隨機
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:012x}", h & 0xffff_ffff_ffff)
+}
+
+/// Handle 穩定產生（SEO 規格第 3 節）：ASIN → handle_keywords → 品牌+型號 → 標題英數字 → 來源網址雜湊
+pub fn generate_handle_with(
+    title: &str,
+    asin: Option<&str>,
+    brand: &str,
+    model: Option<&str>,
+    handle_keywords: Option<&str>,
+    source_url: &str,
+) -> String {
+    if let Some(asin) = asin.map(str::trim).filter(|a| !a.is_empty()) {
+        let parts = slug_parts(asin);
+        if !parts.is_empty() {
+            return join_handle_parts(&[vec!["jp".to_owned()], parts].concat());
+        }
+    }
+    if let Some(kw) = handle_keywords {
+        let parts = slug_parts(kw);
+        if !parts.is_empty() {
+            return join_handle_parts(&parts);
+        }
+    }
+    let mut parts = slug_parts(brand);
+    if let Some(m) = model {
+        parts.extend(slug_parts(m));
+    }
+    if parts.len() >= 2 || (parts.len() == 1 && parts[0].len() >= 3) {
+        return join_handle_parts(&parts);
+    }
+    let title_parts = slug_parts(title);
+    if !title_parts.is_empty() {
+        return join_handle_parts(&title_parts);
+    }
+    let seed = if source_url.trim().is_empty() { title } else { source_url.trim() };
+    format!("jp-item-{}", stable_hash(seed))
+}
+
+/// 相容舊呼叫端：只有標題時仍穩定（純中文標題用標題雜湊，不再用時間戳）
 pub fn generate_handle(title: &str) -> String {
-    let cleaned: String = title
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let parts: Vec<&str> = cleaned.split('-').filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
-        format!("jp-item-{}", Local::now().timestamp())
-    } else {
-        parts.join("-").chars().take(60).collect()
+    generate_handle_with(title, None, "", None, None, "")
+}
+
+/// SEO 標題備援：標題截 60 字，在標點或空白處斷，不切半句
+pub fn seo_title_fallback(title: &str) -> String {
+    let t = title.trim();
+    if t.chars().count() <= 60 {
+        return t.to_owned();
+    }
+    let head: String = t.chars().take(60).collect();
+    let cut = head
+        .char_indices()
+        .rev()
+        .find(|(_, c)| matches!(c, ' ' | '　' | '|' | '｜' | '、' | '，' | ',' | '・' | '-' | '／' | '/'))
+        .map(|(i, _)| i)
+        .filter(|i| *i >= 30);
+    match cut {
+        Some(i) => head[..i].trim().trim_end_matches(['|', '｜', '-', '・']).trim().to_owned(),
+        None => head.trim().to_owned(),
     }
 }
 
-pub fn plain_summary(md: &str, max_chars: usize) -> String {
-    let plain: String = md
+fn strip_md(line: &str) -> String {
+    line.trim()
+        .trim_start_matches('#')
+        .trim()
+        .trim_start_matches("- ")
+        .trim_start_matches("* ")
+        .trim_start_matches('・')
+        .replace("**", "")
+        .trim()
+        .to_owned()
+}
+
+/// 取描述某段（## 標題）的內容行（已去 Markdown 記號、去空行）
+fn section_lines(md: &str, heading: &str) -> Vec<String> {
+    let mut in_section = false;
+    let mut out = Vec::new();
+    for line in md.lines() {
+        let t = line.trim();
+        if let Some(h) = t.strip_prefix("## ") {
+            in_section = h.trim() == heading;
+            continue;
+        }
+        if in_section {
+            let s = strip_md(line);
+            if !s.is_empty() && s != "---" {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+fn truncate_sentence(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max_chars).collect();
+    // 在最後一個句號處收尾；太前面（不到一半）就不硬斷
+    if let Some(pos) = head.rfind('。') {
+        if head[..pos].chars().count() >= max_chars / 2 {
+            return head[..pos + '。'.len_utf8()].to_owned();
+        }
+    }
+    head.trim().to_owned()
+}
+
+/// SEO 描述備援（規格第 2 節）：商品特色前兩點組句 → 商品說明第一句 → plain_summary（跳規格段）
+pub fn seo_description_fallback(description_md: &str) -> String {
+    let features = section_lines(description_md, "商品特色");
+    if !features.is_empty() {
+        let joined = features.iter().take(2).cloned().collect::<Vec<_>>().join("。");
+        let joined = if joined.ends_with('。') { joined } else { format!("{}。", joined) };
+        return truncate_sentence(&joined, 160);
+    }
+    let desc = section_lines(description_md, "商品說明");
+    if let Some(first) = desc.first() {
+        let first = match first.find('。') {
+            Some(pos) => &first[..pos + '。'.len_utf8()],
+            None => first.as_str(),
+        };
+        return truncate_sentence(first, 160);
+    }
+    plain_summary(description_md, 160)
+}
+
+/// 描述開頭摘要（SEO-3，規格設計第 7 節）：翻譯產出的 SEO 描述優先，
+/// 沒有就用「商品特色」首句，再沒有用「商品說明」首句；都沒有回 None 不加。
+/// 摘要只加在組 HTML 時，描述原文（審閱段落切分）不動。
+pub fn description_summary(description_md: &str, seo: &SeoInputs) -> Option<String> {
+    if let Some(d) = seo.seo_description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        return Some(d.to_owned());
+    }
+    let first_sentence = |line: &str| -> String {
+        let s = match line.find('。') {
+            Some(pos) => &line[..pos + '。'.len_utf8()],
+            None => line,
+        };
+        let s = s.trim();
+        if s.ends_with('。') { s.to_owned() } else { format!("{}。", s) }
+    };
+    if let Some(f) = section_lines(description_md, "商品特色").first() {
+        return Some(first_sentence(f));
+    }
+    section_lines(description_md, "商品說明").first().map(|d| first_sentence(d))
+}
+
+/// 描述 HTML（SEO-3）：開頭加一段摘要，61 欄／CSV／網頁填寫共用。
+/// 描述開頭（第一個小標前）已含同一段文字就不重複加（使用者手寫摘要、
+/// 或重跑組裝時不疊兩段）。
+pub fn description_html_with_summary(description_md: &str, seo: &SeoInputs) -> String {
+    let html = markdown_to_shopify_html(description_md);
+    let Some(summary) = description_summary(description_md, seo) else {
+        return html;
+    };
+    let opening: String = description_md
         .lines()
-        .map(|l| {
-            l.trim()
-                .trim_start_matches('#')
-                .trim_start_matches('-')
-                .trim_start_matches('*')
-                .trim_start_matches('・')
-                .replace("**", "")
-                .trim()
-                .to_string()
-        })
-        .filter(|l| !l.is_empty() && l != "---")
+        .take_while(|l| !l.trim().starts_with("## "))
+        .map(strip_md)
         .collect::<Vec<_>>()
-        .join(" ");
-    plain.chars().take(max_chars).collect()
+        .join("");
+    let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    if norm(&opening).contains(&norm(&summary)) {
+        return html;
+    }
+    format!("<p>{}</p>\n{}", escape_html(&summary), html)
+}
+
+/// 純文字摘要：跳過「商品規格」段與小標本身（規格表開頭不是給人點的句子）
+pub fn plain_summary(md: &str, max_chars: usize) -> String {
+    let mut in_specs = false;
+    let mut parts = Vec::new();
+    for line in md.lines() {
+        let t = line.trim();
+        if let Some(h) = t.strip_prefix("## ") {
+            in_specs = h.trim() == "商品規格";
+            continue;
+        }
+        if in_specs || t.starts_with('#') {
+            continue;
+        }
+        let s = strip_md(line);
+        if !s.is_empty() && s != "---" {
+            parts.push(s);
+        }
+    }
+    truncate_sentence(&parts.join(" "), max_chars)
+}
+
+/// 圖片 alt 組字（規格第 5 節）：有圖標題譯文用「標題－圖標題」，否則「標題（第 n 張）」，截 125 字
+pub fn image_alt_text(title: &str, image_title: Option<&str>, index_1based: usize) -> String {
+    let title = title.trim();
+    let alt = match image_title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("{}－{}", title, t),
+        None => format!("{}（第 {} 張）", title, index_1based),
+    };
+    alt.chars().take(125).collect()
+}
+
+/// 從描述規格段取型號（品番・型番／型番／メーカー型番，含翻譯後可能的中文標籤）
+pub fn model_from_description(description_md: &str) -> Option<String> {
+    const KEYS: [&str; 5] = ["品番・型番", "型番", "メーカー型番", "型號", "製造商型號"];
+    description_md.lines().find_map(|l| {
+        let t = l.trim().strip_prefix("- ")?;
+        KEYS.iter().find_map(|k| {
+            t.strip_prefix(&format!("**{}**：", k))
+                .or_else(|| t.strip_prefix(&format!("**{}**:", k)))
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        })
+    })
 }
 
 pub struct ShopifyFieldRow {
@@ -260,10 +486,43 @@ pub fn build_shopify_61_fields(
     amazon_url: &str,
     overrides: &BTreeMap<usize, String>,
 ) -> Vec<ShopifyFieldRow> {
-    let handle = generate_handle(title);
-    let body_html = markdown_to_shopify_html(description_md);
-    let seo_title: String = title.trim().chars().take(70).collect();
-    let seo_desc = plain_summary(description_md, 160);
+    build_shopify_61_fields_with_seo(
+        title, description_md, price_twd, weight_kg, image_urls, amazon_url, overrides,
+        &SeoInputs::default(),
+    )
+}
+
+/// 61 欄預設值（SEO-1）：Handle/SEO 標題/SEO 描述/alt 用規格第 2、3、5 節規則，
+/// 與 CSV、網頁填寫共用同一份值；覆寫值永遠優先。
+#[allow(clippy::too_many_arguments)]
+pub fn build_shopify_61_fields_with_seo(
+    title: &str,
+    description_md: &str,
+    price_twd: f64,
+    weight_kg: f64,
+    image_urls: &[String],
+    amazon_url: &str,
+    overrides: &BTreeMap<usize, String>,
+    seo: &SeoInputs,
+) -> Vec<ShopifyFieldRow> {
+    let brand0 = brand_from_description(description_md);
+    let handle = generate_handle_with(
+        title,
+        asin_from_url(amazon_url).as_deref(),
+        &brand0,
+        model_from_description(description_md).as_deref(),
+        seo.handle_keywords.as_deref(),
+        amazon_url,
+    );
+    let body_html = description_html_with_summary(description_md, seo);
+    let seo_title = seo.seo_title.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| seo_title_fallback(title));
+    let seo_desc = seo.seo_description.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| seo_description_fallback(description_md));
+    let tags = seo.tags.join(", ");
+    let first_alt = if image_urls.is_empty() {
+        String::new()
+    } else {
+        image_alt_text(title, seo.image_titles.first().and_then(|t| t.as_deref()), 1)
+    };
     let first_img = image_urls.first().cloned().unwrap_or_default();
     let grams = (weight_kg * 1000.0).round() as i64;
     let price_str = format!("{:.0}", price_twd);
@@ -275,9 +534,9 @@ pub fn build_shopify_61_fields(
         ("1. 基本識別與內容", "Body (HTML 描述)", if body_html.is_empty() { "（空）".to_string() } else { format!("已轉 HTML（{} 字元）", body_html.len()) }, true),
         ("1. 基本識別與內容", "Vendor (廠商/品牌)", brand.clone(), !brand.is_empty()),
         ("1. 基本識別與內容", "Product Category (標準類別)", "一般商品".to_string(), false),
-        // 2026-12-03 使用者裁示：類型、標籤預設留空
+        // 類型預設留空（2026-12-03 裁示）；標籤用翻譯產出（SEO-2），無產出留空不自動產
         ("1. 基本識別與內容", "Type (自訂商品類型)", String::new(), false),
-        ("1. 基本識別與內容", "Tags (商品標籤)", String::new(), false),
+        ("1. 基本識別與內容", "Tags (商品標籤)", tags.clone(), !tags.is_empty()),
         ("1. 基本識別與內容", "Published (是否發布)", "TRUE".to_string(), false),
         ("1. 基本識別與內容", "Status (上架狀態)", "active".to_string(), false),
         ("2. 多規格屬性", "Option1 Name", "Title".to_string(), false),
@@ -311,7 +570,7 @@ pub fn build_shopify_61_fields(
         ("5. 運送與跨境海關", "Harmonized System Code (HS碼)", "".to_string(), false),
         ("6. 媒體圖片", "Image Src (圖片網址)", if image_urls.is_empty() { "無".to_string() } else { format!("共 {} 張（首張：{}）", image_urls.len(), first_img) }, true),
         ("6. 媒體圖片", "Image Position (圖片排序)", if image_urls.is_empty() { "".to_string() } else { format!("1 ~ {}", image_urls.len()) }, true),
-        ("6. 媒體圖片", "Image Alt Text (圖片替代文字)", seo_title.clone(), true),
+        ("6. 媒體圖片", "Image Alt Text (圖片替代文字)", first_alt, !image_urls.is_empty()),
         ("6. 媒體圖片", "Variant Image (規格對應圖)", first_img, true),
         ("6. 媒體圖片", "Gift Card (禮品卡)", "FALSE".to_string(), false),
         ("7. SEO 搜尋引擎", "SEO Title (SEO標題)", seo_title, true),
@@ -376,7 +635,24 @@ pub fn build_shopify_official_csv(
     amazon_url: &str,
     overrides: &BTreeMap<usize, String>,
 ) -> String {
-    let fields = build_shopify_61_fields(
+    build_shopify_official_csv_with_seo(
+        title, description_md, price_twd, weight_kg, image_urls, amazon_url, overrides,
+        &SeoInputs::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_shopify_official_csv_with_seo(
+    title: &str,
+    description_md: &str,
+    price_twd: f64,
+    weight_kg: f64,
+    image_urls: &[String],
+    amazon_url: &str,
+    overrides: &BTreeMap<usize, String>,
+    seo: &SeoInputs,
+) -> String {
+    let fields = build_shopify_61_fields_with_seo(
         title,
         description_md,
         price_twd,
@@ -384,6 +660,7 @@ pub fn build_shopify_official_csv(
         image_urls,
         amazon_url,
         overrides,
+        seo,
     );
     let get_val = |idx: usize| -> String {
         fields
@@ -403,7 +680,8 @@ pub fn build_shopify_official_csv(
             markdown_to_shopify_html(&ov3)
         }
     } else {
-        markdown_to_shopify_html(description_md)
+        // 無覆寫才自動加開頭摘要（SEO-3）；#3 有覆寫時描述歸使用者，不加
+        description_html_with_summary(description_md, seo)
     };
     let vendor = get_val(4);
     let product_category = get_val(5);
@@ -639,7 +917,7 @@ pub fn build_shopify_official_csv(
         extra_row[0] = handle.clone(); // Handle
         extra_row[32] = img_url.clone(); // Image Src
         extra_row[33] = format!("{}", idx + 1); // Image Position
-        extra_row[34] = image_alt.clone(); // Image Alt Text
+        extra_row[34] = image_alt_text(title, seo.image_titles.get(idx).and_then(|t| t.as_deref()), idx + 1); // Image Alt Text（每張不同）
         lines.push(
             extra_row
                 .iter()
@@ -650,4 +928,156 @@ pub fn build_shopify_official_csv(
     }
 
     lines.join("\r\n")
+}
+
+#[cfg(test)]
+mod seo_tests {
+    use super::*;
+
+    #[test]
+    fn handle_asin_stable() {
+        let h = generate_handle_with("純中文標題", Some("B0ABC12345"), "", None, None, "https://www.amazon.co.jp/dp/B0ABC12345");
+        assert_eq!(h, "jp-b0abc12345");
+        assert_eq!(h, generate_handle_with("改了標題", Some("B0ABC12345"), "", None, None, ""));
+    }
+
+    #[test]
+    fn handle_keywords_then_brand_model_then_title_then_hash() {
+        assert_eq!(generate_handle_with("標題", None, "Brand", Some("X-1"), Some("water bottle 500ml"), ""), "water-bottle-500ml");
+        assert_eq!(generate_handle_with("標題", None, "PYKES PEAK", Some("PP-300"), None, ""), "pykes-peak-pp-300");
+        assert_eq!(generate_handle_with("Titanium Cup 300ml 純中文", None, "", None, None, ""), "titanium-cup-300ml");
+        let h1 = generate_handle_with("純中文", None, "", None, None, "https://example.com/a");
+        let h2 = generate_handle_with("純中文", None, "", None, None, "https://example.com/a");
+        assert_eq!(h1, h2, "同輸入同輸出，不用時間戳");
+        assert!(h1.starts_with("jp-item-"));
+    }
+
+    #[test]
+    fn handle_long_not_cut_mid_word_no_trailing_dash() {
+        let title = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima";
+        let h = generate_handle(title);
+        assert!(h.len() <= 60 && !h.ends_with('-'), "{}", h);
+        assert!(title.replace(' ', "-").starts_with(&h));
+    }
+
+    #[test]
+    fn seo_title_breaks_at_punctuation() {
+        assert_eq!(seo_title_fallback("短標題"), "短標題");
+        let long = format!("{}｜{}", "防".repeat(40), "災".repeat(40));
+        assert_eq!(seo_title_fallback(&long), "防".repeat(40));
+    }
+
+    #[test]
+    fn seo_desc_features_first_two_skips_specs() {
+        let md = "## 商品特色\n- **輕量**：只有 100 克\n- **耐用**：鈦合金材質\n- 第三點不取\n\n## 商品規格\n- **ブランド**：X\n\n## 商品說明\n說明文字。";
+        let d = seo_description_fallback(md);
+        assert_eq!(d, "輕量：只有 100 克。耐用：鈦合金材質。");
+        let md2 = "## 商品規格\n- **重量**：100g\n\n## 商品說明\n這是第一句。這是第二句。";
+        assert_eq!(seo_description_fallback(md2), "這是第一句。");
+        assert!(!plain_summary(md2, 160).contains("重量"));
+    }
+
+    #[test]
+    fn alt_with_and_without_image_title() {
+        assert_eq!(image_alt_text("鈦杯", Some("可直火"), 1), "鈦杯－可直火");
+        assert_eq!(image_alt_text("鈦杯", None, 2), "鈦杯（第 2 張）");
+        assert_eq!(image_alt_text(&"長".repeat(200), None, 1).chars().count(), 125);
+    }
+
+    #[test]
+    fn fields61_and_csv_share_seo_and_per_image_alt() {
+        let urls = vec!["https://x/1.jpg".to_owned(), "https://x/2.jpg".to_owned()];
+        let seo = SeoInputs { image_titles: vec![Some("主圖".to_owned()), None], ..Default::default() };
+        let fields = build_shopify_61_fields_with_seo(
+            "鈦杯", "## 商品特色\n- 輕量好攜帶", 1000.0, 0.3, &urls,
+            "https://www.amazon.co.jp/dp/B0ABC12345", &BTreeMap::new(), &seo,
+        );
+        let get = |i: usize| fields.iter().find(|r| r.index == i).unwrap().value.clone();
+        assert_eq!(get(1), "jp-b0abc12345");
+        assert_eq!(get(41), "鈦杯－主圖");
+        assert_eq!(get(44), "鈦杯");
+        assert!(get(45).contains("輕量好攜帶"));
+        let csv = build_shopify_official_csv_with_seo(
+            "鈦杯", "## 商品特色\n- 輕量好攜帶", 1000.0, 0.3, &urls,
+            "https://www.amazon.co.jp/dp/B0ABC12345", &BTreeMap::new(), &seo,
+        );
+        assert!(csv.contains("jp-b0abc12345"));
+        assert!(csv.contains("鈦杯－主圖") && csv.contains("鈦杯（第 2 張）"), "CSV 每列 alt 不同");
+    }
+
+    #[test]
+    fn translated_seo_fills_fields61_and_handle_keywords() {
+        // 無 ASIN 時 handle_keywords 接入 Handle；#7/#44/#45 用翻譯產出
+        let seo = SeoInputs {
+            title_zh: Some("鈦杯 300ml".into()),
+            seo_title: Some("鈦杯 300ml 露營推薦".into()),
+            seo_description: Some("翻譯產出的 SEO 描述。".into()),
+            handle_keywords: Some("titanium-cup-300ml".into()),
+            tags: vec!["鈦杯".into(), "露營".into()],
+            image_titles: vec![],
+        };
+        let fields = build_shopify_61_fields_with_seo(
+            "鈦杯", "", 1000.0, 0.3, &[], "https://example.com/item/1", &BTreeMap::new(), &seo,
+        );
+        let get = |i: usize| fields.iter().find(|r| r.index == i).unwrap().value.clone();
+        assert_eq!(get(1), "titanium-cup-300ml");
+        assert_eq!(get(7), "鈦杯, 露營");
+        assert_eq!(get(44), "鈦杯 300ml 露營推薦");
+        assert_eq!(get(45), "翻譯產出的 SEO 描述。");
+        // 有 ASIN 時仍以 ASIN 為準；覆寫仍優先於翻譯產出
+        let mut ov = BTreeMap::new();
+        ov.insert(44, "覆寫標題".to_owned());
+        let fields = build_shopify_61_fields_with_seo(
+            "鈦杯", "", 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &ov, &seo,
+        );
+        assert_eq!(fields[0].value, "jp-b0abc12345");
+        assert_eq!(fields[43].value, "覆寫標題");
+    }
+
+    #[test]
+    fn description_summary_prefers_seo_desc_then_feature() {
+        let md = "## 商品特色\n- 輕量好攜帶，適合登山。第二句不取。\n- 另一點\n\n## 商品說明\n說明首句。";
+        let seo = SeoInputs { seo_description: Some("翻譯產出的摘要句。".into()), ..Default::default() };
+        assert_eq!(description_summary(md, &seo).as_deref(), Some("翻譯產出的摘要句。"));
+        // 無翻譯產出：特色首句；無特色：說明首句；都沒有：None
+        assert_eq!(description_summary(md, &SeoInputs::default()).as_deref(), Some("輕量好攜帶，適合登山。"));
+        assert_eq!(
+            description_summary("## 商品說明\n說明首句。次句。", &SeoInputs::default()).as_deref(),
+            Some("說明首句。")
+        );
+        assert_eq!(description_summary("## 商品規格\n- **重量**：100g", &SeoInputs::default()), None);
+    }
+
+    #[test]
+    fn description_html_prepends_summary_once() {
+        let md = "## 商品特色\n- 輕量好攜帶。";
+        let seo = SeoInputs { seo_description: Some("摘要句。".into()), ..Default::default() };
+        let html = description_html_with_summary(md, &seo);
+        assert!(html.starts_with("<p>摘要句。</p>\n<h3>商品特色</h3>"), "摘要在最前面：{html}");
+        // 開頭已有同一段（手寫摘要）不重複加
+        let md2 = "摘要句。\n\n## 商品特色\n- 輕量好攜帶。";
+        let html2 = description_html_with_summary(md2, &seo);
+        assert_eq!(html2.matches("摘要句。").count(), 1, "不疊兩段：{html2}");
+        // CSV 與 61 欄共用：CSV Body 開頭是摘要；#3 覆寫時不加
+        let csv = build_shopify_official_csv_with_seo(
+            "鈦杯", md, 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &BTreeMap::new(), &seo,
+        );
+        assert!(csv.contains("<p>摘要句。</p>"), "CSV 含摘要");
+        let mut ov = BTreeMap::new();
+        ov.insert(3, "自訂描述".to_owned());
+        let csv = build_shopify_official_csv_with_seo(
+            "鈦杯", md, 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &ov, &seo,
+        );
+        assert!(!csv.contains("<p>摘要句。</p>"), "#3 覆寫時 Body 不加摘要（SEO 描述欄仍有）");
+    }
+
+    #[test]
+    fn override_wins_over_generated() {
+        let mut ov = BTreeMap::new();
+        ov.insert(1, "my-handle".to_owned());
+        ov.insert(44, "自訂 SEO 標題".to_owned());
+        let fields = build_shopify_61_fields("鈦杯", "", 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &ov);
+        assert_eq!(fields[0].value, "my-handle");
+        assert_eq!(fields[43].value, "自訂 SEO 標題");
+    }
 }

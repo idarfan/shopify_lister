@@ -1,12 +1,9 @@
 //! 抓取前檢查未存的修改（P8c r1 質詢 2，使用者裁示 28，2026-12-08）：
 //! 抓到新商品（成功、暫停、失敗都一樣）會蓋掉或清掉畫面上的商品資料；
 //! 有還沒存的修改時先跳確認，取消就不抓、修改保留。
+//! v0.9.0 換 Tauri：純判斷邏輯原樣搬出，確認框改由前端跳。
 
-use super::translate_buttons::confirm_window;
-use super::ShopifyListerApp;
-use crate::models::ListedProduct;
-use eframe::egui;
-use crate::models::normalize_amazon_url;
+use crate::models::{normalize_amazon_url, ListedProduct};
 use std::collections::BTreeMap;
 
 /// 載入當下的商品資料（抓取或從「已上架商品」載入後記下）；只含抓取會蓋掉／清掉的欄位
@@ -21,16 +18,28 @@ pub struct ProductSnapshot {
 }
 
 impl ProductSnapshot {
-    fn of(app: &ShopifyListerApp) -> Self {
+    /// 目前畫面上的資料（標題先 trim：上架送出的標題會 trim，免得尾端空白被誤判成未存，裁示 36）
+    pub fn new(
+        title: &str,
+        description: &str,
+        price_jpy: f64,
+        weight_kg: f64,
+        image_urls: Vec<String>,
+        overrides: BTreeMap<usize, String>,
+    ) -> Self {
         Self {
-            // 上架送出的標題會 trim（build_listed_product），這裡同樣 trim，免得尾端空白被誤判成未存（裁示 36）
-            title: app.edited_title.trim().to_owned(),
-            description: app.description_text.clone(),
-            price_jpy: app.price_jpy,
-            weight_kg: app.weight_kg,
-            image_urls: app.image_urls.clone(),
-            overrides: app.shopify_field_overrides.clone(),
+            title: title.trim().to_owned(),
+            description: description.to_owned(),
+            price_jpy,
+            weight_kg,
+            image_urls,
+            overrides,
         }
+    }
+
+    /// 審閱頁送出後描述換成譯文：譯文已存進資料庫，描述這一欄視為已存
+    pub fn mark_description_saved(&mut self, description: &str) {
+        self.description = description.to_owned();
     }
 }
 
@@ -70,68 +79,6 @@ pub const URL_CHANGED_NOTE: &str = "⚠ 網址已改，畫面上還是原本那�
 /// 這時畫面上仍是載入時那件商品，用網址欄當 key 會錯配。沒有載入紀錄時不算。
 pub fn url_changed(loaded_url: Option<&str>, current: &str) -> bool {
     loaded_url.is_some_and(|l| normalize_amazon_url(l.trim()) != normalize_amazon_url(current.trim()))
-}
-
-impl ShopifyListerApp {
-    /// 網址欄和畫面上的商品不一致
-    pub(super) fn url_changed_since_load(&self) -> bool {
-        url_changed(self.loaded_url.as_deref(), &self.amazon_url)
-    }
-
-    /// 載入商品後記下當下的資料與網址
-    pub(super) fn remember_loaded_product(&mut self) {
-        self.loaded_snapshot = Some(ProductSnapshot::of(self));
-        self.loaded_url = Some(self.amazon_url.trim().to_owned());
-    }
-
-    /// 上架／重新上架／匯出 CSV 成功：記下實際送出的那份資料與網址，而不是畫面上現在的內容
-    /// （上架期間表單沒鎖，途中改的欄位沒有送出，必須仍算未存；使用者裁示 36）
-    pub(super) fn remember_saved_product(&mut self, item: &ListedProduct) {
-        self.loaded_snapshot = Some(ProductSnapshot::from(item));
-        self.loaded_url = Some(item.amazon_url.trim().to_owned());
-    }
-
-    /// 清掉載入紀錄（清空表單、抓取暫停／失敗／放棄）
-    pub(super) fn forget_loaded_product(&mut self) {
-        self.loaded_snapshot = None;
-        self.loaded_url = None;
-    }
-
-    /// 審閱頁送出後描述換成譯文：譯文已存進資料庫，描述這一欄視為已存
-    pub(super) fn mark_description_saved(&mut self) {
-        if let Some(snap) = self.loaded_snapshot.as_mut() {
-            snap.description = self.description_text.clone();
-        }
-    }
-
-    /// 網址欄按 Enter、「強制重抓」都走這裡：有未存的修改先確認
-    pub(super) fn request_scrape(&mut self, url: String, force_refresh: bool) {
-        if has_unsaved_edits(self.loaded_snapshot.as_ref(), &ProductSnapshot::of(self)) {
-            self.confirm_scrape = Some((url, force_refresh));
-        } else {
-            self.trigger_scrape(url, force_refresh);
-        }
-    }
-
-    pub(super) fn render_scrape_confirm(&mut self, ctx: &egui::Context) {
-        let Some((url, force)) = self.confirm_scrape.clone() else { return };
-        let lines = [
-            "畫面上的商品有還沒存的修改。",
-            "抓取新網址後（不論成功、暫停或失敗），這些修改都會被蓋掉或清掉。確定要抓嗎？",
-        ];
-        match confirm_window(ctx, "有未存的修改", &lines, "放棄修改並抓取", "取消（保留我的修改）") {
-            Some(true) => {
-                self.confirm_scrape = None;
-                self.trigger_scrape(url, force);
-            }
-            Some(false) => {
-                self.confirm_scrape = None;
-                self.amazon_url = url_after_cancel(self.loaded_url.as_deref(), &self.amazon_url);
-                self.status_text = "已取消抓取，你的修改保留；網址欄已改回目前這件商品的網址。".to_owned();
-            }
-            None => {}
-        }
-    }
 }
 
 #[cfg(test)]

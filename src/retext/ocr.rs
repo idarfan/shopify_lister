@@ -57,17 +57,39 @@ pub fn parse(json: &str) -> Result<Vec<OcrLine>> {
 }
 
 /// ocr.ps1 一次處理多張圖的輸出：每張一個 pass
-#[derive(Deserialize)]
-struct Pass {
-    lines: Vec<OcrLine>,
+#[derive(Debug, Deserialize)]
+pub struct Pass {
+    /// Windows OCR 判斷的文字傾斜角度（度，順時針；沒有字時為 null）。字框是轉正後的座標（裁示 56）
+    #[serde(default)]
+    pub angle: Option<f64>,
+    pub lines: Vec<OcrLine>,
 }
 
 /// 解析多張圖的輸出（順序同輸入）；沒有字的行丟掉
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn parse_passes(json: &str) -> Result<Vec<Vec<OcrLine>>> {
+pub fn parse_passes(json: &str) -> Result<Vec<Pass>> {
     let json = json.trim_start_matches('\u{feff}').trim();
     let passes: Vec<Pass> = serde_json::from_str(json).context("OCR 輸出格式不符")?;
-    Ok(passes.into_iter().map(|p| p.lines.into_iter().filter(|l| !l.words.is_empty()).collect()).collect())
+    Ok(passes.into_iter().map(|p| Pass { lines: p.lines.into_iter().filter(|l| !l.words.is_empty()).collect(), ..p }).collect())
+}
+
+/// 小於這個角度（度）當作沒傾斜，不轉
+const MIN_ANGLE: f64 = 0.05;
+
+/// 裁示 56：Windows OCR 判斷文字傾斜時（TextAngle），回傳的是「把圖轉正後」的字框。
+/// 依角度把每個字框的中心繞圖中心轉回原圖座標，大小不變（實例：B0HFJBNHFL 圖 10 斜 3.4°，字框整片偏到字的下方）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn unrotate(lines: Vec<OcrLine>, angle: Option<f64>, width: u32, height: u32) -> Vec<OcrLine> {
+    let Some(deg) = angle.filter(|a| a.abs() >= MIN_ANGLE) else { return lines };
+    let (sin, cos) = deg.to_radians().sin_cos();
+    let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
+    let turn = |w: OcrWord| {
+        let (mx, my) = ((w.x0 + w.x1) as f64 / 2.0, (w.y0 + w.y1) as f64 / 2.0);
+        let (nx, ny) = (cx + (mx - cx) * cos - (my - cy) * sin, cy + (mx - cx) * sin + (my - cy) * cos);
+        let (dx, dy) = ((nx - mx).round() as i32, (ny - my).round() as i32);
+        OcrWord { x0: w.x0 + dx, x1: w.x1 + dx, y0: w.y0 + dy, y1: w.y1 + dy, ..w }
+    };
+    lines.into_iter().map(|l| OcrLine { id: l.id, words: l.words.into_iter().map(turn).collect() }).collect()
 }
 
 #[cfg_attr(not(windows), allow(dead_code))] // Linux 開發版沒有 OCR，只有測試用到
@@ -196,8 +218,11 @@ pub fn run(image_path: &Path) -> Result<Vec<OcrLine>> {
         return Err(anyhow!("OCR 失敗：{}", err.lines().next().unwrap_or("").trim()));
     }
     let mut passes = parse_passes(&String::from_utf8_lossy(&output.stdout))?.into_iter();
-    let full = passes.next().unwrap_or_default();
-    Ok(merge_passes(full, passes.next().unwrap_or_default(), SMALL_SCALE))
+    // 各次的字框先依該次判斷的傾斜角度轉回（縮小版用縮小後的尺寸），再合併（裁示 56）
+    let full = passes.next().map(|p| unrotate(p.lines, p.angle, img.width(), img.height())).unwrap_or_default();
+    let s = SMALL_SCALE as u32;
+    let small = passes.next().map(|p| unrotate(p.lines, p.angle, img.width() / s, img.height() / s)).unwrap_or_default();
+    Ok(merge_passes(full, small, SMALL_SCALE))
 }
 
 #[cfg(not(windows))]

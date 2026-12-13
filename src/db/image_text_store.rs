@@ -337,6 +337,22 @@ pub fn text_translations(conn: &Connection, product_key: &str) -> Result<Vec<Str
     Ok(rows)
 }
 
+/// 每張圖第一個「標題」role 區塊的譯文（使用者改過的優先），與 `urls` 同序；沒有就 None（SEO alt 組字用）
+pub fn image_titles(conn: &Connection, product_key: &str, urls: &[String]) -> Result<Vec<Option<String>>> {
+    let images = list_images(conn, product_key, urls)?;
+    let blocks = load_blocks(conn, &images)?;
+    Ok(urls
+        .iter()
+        .map(|url| {
+            let img = images.iter().find(|i| &i.url == url)?;
+            blocks
+                .iter()
+                .find(|b| b.image_idx == img.idx && b.role == "標題" && !b.zh.trim().is_empty())
+                .map(|b| b.zh.trim().to_owned())
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_included;

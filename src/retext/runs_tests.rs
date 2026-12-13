@@ -8,6 +8,7 @@ fn group(zh: &str, b: Rect, run: Option<u32>) -> Group {
         zh: zh.to_owned(),
         align: Align::Justify,
         face: Face::Sans,
+        light: false, number_bold: false,
         bold: true,
         region: false,
         pieces: Vec::new(),
@@ -17,6 +18,7 @@ fn group(zh: &str, b: Rect, run: Option<u32>) -> Group {
         unchanged: false,
         slant: None,
         run,
+        second_color: None, ink_height: None, ink_center: None,
     }
 }
 

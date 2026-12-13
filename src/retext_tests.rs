@@ -73,7 +73,7 @@ fn layout_stays_inside_boxes_and_shrinks_when_needed() {
     for g in &lay.glyphs {
         assert!(g.x >= 100.0 && g.x < 1000.0 + lay.px * 0.6, "{:?}", g);
     }
-    assert!((lay.px - 36.0 / 0.88).abs() < 0.01 || lay.px < 36.0 / 0.88, "字高對齊原行高");
+    assert!(lay.px <= 36.0 / 0.95 + 0.01, "字高對齊原行高（實測墨跡比 0.95）：{}", lay.px);
     // 太長放不下時縮小，仍放不下就回 None（列給使用者）
     let tiny = [Rect { x0: 0, y0: 0, x1: 120, y1: 30 }];
     assert!(typeset::layout(&font, text, &tiny, Align::Left).is_none());
@@ -85,9 +85,8 @@ fn justify_fills_single_line_box() {
     let font = f.get(Face::Sans, true).unwrap();
     let rect = Rect { x0: 1010, y0: 899, x1: 1329, y1: 961 };
     let lay = typeset::layout(&font, "奢華食譜", &[rect], Align::Justify).unwrap();
-    let last = lay.glyphs.last().unwrap();
-    assert!((last.x + lay.px - 1329.0).abs() < 1.0, "最後一字貼齊框右緣：{} + {}", last.x, lay.px);
-    assert!(lay.glyphs.windows(2).all(|w| w[1].x - w[0].x > lay.px), "字距有加寬");
+    // 字距加寬有上限（0.15 字級）：譯文比原文短很多時不可把字距撐散（底部橫幅實例）
+    assert!(lay.glyphs.windows(2).all(|w| w[1].x - w[0].x <= lay.px * 1.16), "字距不散：{:?}", lay.glyphs.iter().map(|g| g.x).collect::<Vec<_>>());
 }
 
 /// P6b 樣品：`RETEXT_POC_DIR` 內有 `original.png` 與 `groups.json`，輸出各圖層與左右對照圖。
@@ -124,4 +123,240 @@ fn punctuation_never_starts_a_line() {
     let lay = typeset::layout(&font, "▼隔水加熱後開封時，內容物很燙，請小心避免燙傷。", &boxes, Align::Left).unwrap();
     let line2: String = lay.glyphs.iter().filter(|g| g.baseline > 690.0).map(|g| g.ch).collect();
     assert!(!line2.starts_with(['，', '。']), "第二行：{}", line2);
+}
+
+#[test]
+fn long_spec_row_shrinks_to_one_line_instead_of_wrapping() {
+    // 實例：規格最後一列譯文較長，一個字掉到第二行壓在圖上；
+    // 應縮字級塞進同一行
+    let f = fonts();
+    let font = f.get(Face::Sans, false).unwrap();
+    let boxes = [Rect { x0: 120, y0: 240, x1: 460, y1: 266 }, Rect { x0: 120, y0: 310, x1: 460, y1: 336 }];
+    let lay = typeset::layout(&font, "產品尺寸(參考):直徑約5cm×高約22cm", &boxes, Align::Left).unwrap();
+    assert_eq!(lay.lines_used, 1, "整行在一行內");
+    assert!(lay.glyphs.iter().all(|g| g.baseline < 300.0), "不可掉到第二行");
+}
+
+#[test]
+fn numbers_are_drawn_in_the_original_orange() {
+    // 裁示：原本字是什麼色就應該是什麼色（白標籤＋橘數字，不要全白）
+    let f = fonts();
+    let font = f.get(Face::Sans, false).unwrap();
+    let rect = Rect { x0: 0, y0: 0, x1: 500, y1: 40 };
+    let lay = typeset::layout(&font, "內容量:300 ml", &[rect], Align::Left).unwrap();
+    let mut layer = RgbaImage::new(500, 80);
+    typeset::draw_colored(&mut layer, (&font, &font), &lay, [245, 245, 240], Some([245, 130, 20]));
+    let orange = layer.pixels().filter(|p| p.0[3] > 128 && p.0[0] > 200 && p.0[1] > 90 && p.0[1] < 180).count();
+    let white = layer.pixels().filter(|p| p.0[3] > 128 && p.0[0] > 200 && p.0[1] > 200).count();
+    assert!(orange > 100, "數字橘色像素 {}", orange);
+    assert!(white > 100, "標籤白色像素 {}", white);
+}
+
+fn measure_group(zh: &str, b: Rect, unchanged: bool) -> Group {
+    Group { boxes: vec![b], zh: zh.into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold: true,
+        region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![],
+        unchanged, slant: None, run: None, second_color: None, ink_height: None, ink_center: None }
+}
+
+#[test]
+fn measured_ink_height_drives_font_size_not_box_height() {
+    // 量測制：原字墨跡高 60px、框被筆刷帶撐到 100px 高，
+    // 新字墨跡高要量到約 60px（±5%），不可照框高變大壓色帶
+    let mut img = RgbaImage::from_pixel(700, 180, Rgba([12, 40, 32, 255]));
+    for i in 0..5 {
+        stroke(&mut img, 60 + i * 90, 120 + i * 90, 60, 120);
+    }
+    // 筆畫改白字
+    for p in img.pixels_mut() {
+        if p.0[0] == 20 { *p = Rgba([245, 245, 240, 255]); }
+    }
+    let g = measure_group("防熊噴霧器", Rect { x0: 50, y0: 20, x1: 560, y1: 120 }, false);
+    let layers = retext(&img, &[g], &fonts()).unwrap();
+    let rows: Vec<u32> = (0..180).filter(|y| (0..700).any(|x| layers.text.get_pixel(x, *y).0[3] > 128)).collect();
+    let ink = rows.last().unwrap() - rows.first().unwrap() + 1;
+    assert!((57..=63).contains(&ink), "新字墨跡高 {}px，應約原字 60px", ink);
+}
+
+#[test]
+fn unchanged_2026_pixels_survive_neighbour_erase() {
+    // 2026 保留段：鄰段在紅筆刷帶上擦字擴張/修補，不可碰保留段像素
+    let mut img = RgbaImage::from_pixel(600, 160, Rgba([170, 25, 25, 255]));
+    // 黃色 2026 筆畫
+    for i in 0..4 {
+        for y in 50..90 { for x in (40 + i * 45)..(70 + i * 45) {
+            img.put_pixel(x, y, Rgba([250, 210, 60, 255]));
+        } }
+    }
+    // 白色鄰段字
+    for i in 0..3 {
+        for y in 50..90 { for x in (260 + i * 60)..(305 + i * 60) {
+            img.put_pixel(x, y, Rgba([245, 245, 240, 255]));
+        } }
+    }
+    let keep = measure_group("2026", Rect { x0: 35, y0: 45, x1: 225, y1: 95 }, true);
+    let neighbour = measure_group("改良款式", Rect { x0: 240, y0: 45, x1: 460, y1: 95 }, false);
+    let (_, background, _) = erase(&img, &[keep, neighbour]);
+    for y in 45..95 { for x in 35..225 {
+        assert_eq!(background.get_pixel(x, y), img.get_pixel(x, y), "2026 像素被動到 ({},{})", x, y);
+    } }
+}
+
+#[test]
+fn duplicate_unchanged_number_is_absorbed_and_erased() {
+    // 規格圖實例：白標籤段譯文含整行、橘數字段判 unchanged。
+    // 不吸收＝原數字還原＋新數字重畫雙層殘影
+    let mut img = RgbaImage::from_pixel(600, 120, Rgba([10, 30, 25, 255]));
+    for y in 40..80 {
+        for x in 60..220 { img.put_pixel(x, y, Rgba([245, 245, 240, 255])); }
+        for x in 240..320 { img.put_pixel(x, y, Rgba([245, 130, 20, 255])); }
+    }
+    let label = measure_group("罐身直徑:約50mm", Rect { x0: 55, y0: 35, x1: 230, y1: 85 }, false);
+    let number = measure_group("50", Rect { x0: 235, y0: 35, x1: 325, y1: 85 }, true);
+    let layers = retext(&img, &[label, number], &fonts()).unwrap();
+    let orange_bg = layers.background.pixels().filter(|p| p.0[0] > 180 && p.0[1] > 80 && p.0[1] < 180 && p.0[2] < 90).count();
+    assert_eq!(orange_bg, 0, "背景不可留原橘數字殘影");
+}
+
+#[test]
+fn kept_2026_inside_neighbour_box_is_not_covered_or_drawn_over() {
+    // 攜帶圖實例：鄰段框包住 2026、譯文「改良款」不含 2026。
+    // 不可判 covered 放棄保護，也不可從框左緣畫字蓋掉它
+    let mut img = RgbaImage::from_pixel(700, 160, Rgba([170, 25, 25, 255]));
+    for i in 0..4 {
+        for y in 50..95 { for x in (40 + i * 45)..(70 + i * 45) {
+            img.put_pixel(x, y, Rgba([250, 210, 60, 255]));
+        } }
+    }
+    for i in 0..3 {
+        for y in 50..95 { for x in (260 + i * 60)..(305 + i * 60) {
+            img.put_pixel(x, y, Rgba([245, 245, 240, 255]));
+        } }
+    }
+    let keep = measure_group("2026", Rect { x0: 35, y0: 45, x1: 225, y1: 100 }, true);
+    let neighbour = measure_group("改良款", Rect { x0: 30, y0: 45, x1: 460, y1: 100 }, false);
+    let layers = retext(&img, &[keep, neighbour], &fonts()).unwrap();
+    for y in 45..100 { for x in 35..225 {
+        assert_eq!(layers.composite.get_pixel(x, y), img.get_pixel(x, y), "2026 被動到 ({},{})", x, y);
+    } }
+}
+
+#[test]
+fn fragmented_spec_row_with_wide_gap_is_absorbed_not_shrunk() {
+    // 圖10重翻實例：整行譯文只框到標籤、橘數字段距離兩三個字寬。
+    // 不吸收＝譯文塞進標籤小框縮成小字＋原數字被保護留殘影；
+    // 整行一框（圖3）正常，碎段也要同樣乾淨、同字級
+    let mut img = RgbaImage::from_pixel(700, 160, Rgba([10, 30, 25, 255]));
+    for y in 55..95 {
+        for x in 60..200 { img.put_pixel(x, y, Rgba([245, 245, 240, 255])); }
+        for x in 300..380 { img.put_pixel(x, y, Rgba([245, 130, 20, 255])); }
+    }
+    let label = measure_group("罐身直徑:約50mm", Rect { x0: 55, y0: 50, x1: 205, y1: 100 }, false);
+    let number = measure_group("50mm", Rect { x0: 295, y0: 48, x1: 385, y1: 102 }, true);
+    let layers = retext(&img, &[label, number], &fonts()).unwrap();
+    let orange_bg = layers.background.pixels().filter(|p| p.0[0] > 180 && p.0[1] > 80 && p.0[1] < 180 && p.0[2] < 90).count();
+    assert_eq!(orange_bg, 0, "背景不可留原橘數字殘影");
+    let rows: Vec<u32> = (0..160).filter(|y| (0..700).any(|x| layers.text.get_pixel(x, *y).0[3] > 128)).collect();
+    let ink = rows.last().unwrap() - rows.first().unwrap() + 1;
+    assert!(ink >= 34, "新字不可縮成小字（墨跡高 {}，原字約 40）", ink);
+}
+
+#[test]
+fn same_row_fragment_boxes_collapse_to_union() {
+    // 同一組多個同列碎框（標籤框＋數字框）：合成聯集，碎框之間的
+    // 原字也要擦掉，排字照整行寬度不縮小
+    let mut img = RgbaImage::from_pixel(700, 160, Rgba([10, 30, 25, 255]));
+    for y in 55..95 {
+        for x in 60..380 { img.put_pixel(x, y, Rgba([245, 245, 240, 255])); }
+        for x in 300..380 { img.put_pixel(x, y, Rgba([245, 130, 20, 255])); }
+    }
+    let mut g = measure_group("罐身直徑:約50mm", Rect { x0: 55, y0: 50, x1: 205, y1: 100 }, false);
+    g.boxes.push(Rect { x0: 295, y0: 48, x1: 385, y1: 102 });
+    let refined = refine(&img, &[g.clone()]);
+    assert_eq!(refined[0].boxes.len(), 1, "同列碎框合成一框：{:?}", refined[0].boxes);
+    let layers = retext(&img, &[g], &fonts()).unwrap();
+    let orange_bg = layers.background.pixels().filter(|p| p.0[0] > 180 && p.0[1] > 80 && p.0[1] < 180 && p.0[2] < 90).count();
+    assert_eq!(orange_bg, 0, "碎框之間的原橘數字也要擦掉");
+}
+
+#[test]
+fn weights_follow_measured_strokes_but_never_undo_claude_bold() {
+    // 裁示 56：量得細→細體；量得粗→粗體；Claude 判粗體的不會被改成細體
+    let g = |bold: bool| Group { boxes: vec![], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold,
+        region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None,
+        second_color: None, ink_height: None, ink_center: None };
+    let out = with_weights(&[g(false), g(false), g(true)], &[false, true, false], &[true, false, true], &[true, false, false]);
+    assert_eq!(out.iter().map(|g| (g.bold, g.light)).collect::<Vec<_>>(), vec![(false, true), (true, false), (true, false)]);
+    assert!(out[0].number_bold, "細標籤＋粗數字：數字另用粗體");
+}
+
+#[test]
+fn value_end_puts_the_number_against_the_kept_unit() {
+    // 裁示 56：原圖單位「ml」保留在框右邊，譯文「容量:300」較短：標籤靠左，「300」貼到框右緣
+    let f = fonts();
+    let font = f.get(Face::Sans, false).unwrap();
+    let rect = Rect { x0: 260, y0: 483, x1: 469, y1: 525 };
+    let lay = typeset::layout(&font, "容量:300", &[rect], Align::ValueEnd).unwrap();
+    let first = &lay.glyphs[0];
+    assert!((first.x - 260.0).abs() < 1.0, "標籤從框左緣起：{}", first.x);
+    let three = lay.glyphs.iter().find(|g| g.ch == '3').unwrap();
+    let colon = lay.glyphs.iter().find(|g| g.ch == ':').unwrap();
+    assert!(three.x - colon.x > lay.px, "空白在冒號與數字之間");
+    let plain = typeset::layout(&font, "容量:300", &[rect], Align::Left).unwrap();
+    assert!(three.x > plain.glyphs.iter().find(|g| g.ch == '3').unwrap().x + lay.px * 0.5, "數字往右推");
+}
+
+#[test]
+fn keep_over_another_translated_segment_is_dropped() {
+    // 審查 P19 r1 問題 1：同一行「サイズ約5cm」「2026年モデル」拆成兩段；前段把緊鄰的「2026」與空隙列為不可擦，
+    // 但「2026」屬於後段（要擦掉重畫）：不可保護。不屬於任何段的（例：單位「ml」）照舊保護
+    let g = |b: Rect, keep: Vec<Rect>| Group { boxes: vec![b], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold: false,
+        region: false, pieces: vec![], box_colors: vec![], keep, glyphs: vec![], unchanged: false, slant: Some(0.0), run: None,
+        second_color: None, ink_height: None, ink_center: None };
+    let a = g(Rect { x0: 10, y0: 10, x1: 200, y1: 50 }, vec![Rect { x0: 205, y0: 10, x1: 280, y1: 50 }, Rect { x0: 10, y0: 60, x1: 40, y1: 90 }]);
+    let b = g(Rect { x0: 230, y0: 10, x1: 500, y1: 50 }, vec![]);
+    let img = RgbaImage::new(600, 120);
+    let out = refine(&img, &[a, b]);
+    assert_eq!(out[0].keep, vec![Rect { x0: 10, y0: 60, x1: 40, y1: 90 }]);
+}
+
+#[test]
+fn keep_only_touching_another_box_stays() {
+    // 圖 8 實例：「2026」的保護範圍下緣碰到下一行大標題的框，不算壓到
+    let g = |b: Rect, keep: Vec<Rect>| Group { boxes: vec![b], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold: false,
+        region: false, pieces: vec![], box_colors: vec![], keep, glyphs: vec![], unchanged: false, slant: Some(0.0), run: None,
+        second_color: None, ink_height: None, ink_center: None };
+    let k = Rect { x0: 20, y0: 10, x1: 120, y1: 50 };
+    let small = g(Rect { x0: 130, y0: 10, x1: 300, y1: 50 }, vec![k]);
+    let title = g(Rect { x0: 0, y0: 44, x1: 600, y1: 140 }, vec![]);
+    let out = refine(&RgbaImage::new(700, 200), &[small, title]);
+    assert_eq!(out[0].keep, vec![k]);
+}
+
+#[test]
+fn dark_title_on_a_photo_is_not_painted_flat() {
+    // 裁示 56：深色大字的整塊塗色只在框周圍是單色底時用；周圍是照片（熊毛、樹林）時塗了就是深色方塊
+    let b = Rect { x0: 100, y0: 100, x1: 300, y1: 200 };
+    let flat = RgbaImage::from_pixel(400, 300, image::Rgba([15, 20, 18, 255]));
+    assert!(!inpaint::ring_is_textured(&flat, &b));
+    let photo = RgbaImage::from_fn(400, 300, |x, y| {
+        let v = ((x * 37 + y * 91) % 97) as u8 * 2;
+        image::Rgba([v, v / 2 + 20, v / 3, 255])
+    });
+    assert!(inpaint::ring_is_textured(&photo, &b));
+}
+
+#[test]
+fn narrow_word_behind_a_wide_gap_is_dropped_with_its_gap() {
+    // 審查 P19 r2 問題 1：「サイズ約5cm　3個セット」拆兩段，前段保護「3」（字寬 22）與前面一個字高的空隙。
+    // 合在一起算重疊到不了一半；只看字本身就被後段蓋住：字和貼著它的空隙一起丟
+    let g = |b: Rect, keep: Vec<Rect>| Group { boxes: vec![b], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold: false,
+        region: false, pieces: vec![], box_colors: vec![], keep, glyphs: vec![], unchanged: false, slant: Some(0.0), run: None,
+        second_color: None, ink_height: None, ink_center: None };
+    let word = Rect { x0: 240, y0: 10, x1: 262, y1: 50 };
+    let gap = Rect { x0: 205, y0: 10, x1: 240, y1: 50 };
+    let other = Rect { x0: 10, y0: 60, x1: 40, y1: 90 };
+    let a = g(Rect { x0: 10, y0: 10, x1: 200, y1: 50 }, vec![word, gap, other]);
+    let b = g(Rect { x0: 240, y0: 10, x1: 500, y1: 50 }, vec![]);
+    let out = refine(&RgbaImage::new(600, 120), &[a, b]);
+    assert_eq!(out[0].keep, vec![other]);
 }

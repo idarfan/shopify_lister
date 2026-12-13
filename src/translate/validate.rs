@@ -71,8 +71,8 @@ pub fn validate_text(source: &str, translation: &str) -> Report {
     let translation = normalize(translation);
     let errors = check_tokens(&extract(&source), &extract(&translation), &translation)
         .into_iter()
-        .chain(check_kana(&translation))
-        .chain(check_simplified(&translation))
+        .chain(check_kana_pub(&translation))
+        .chain(check_simplified_pub(&translation))
         .chain(check_headings(&source, &translation))
         .collect();
     Report { errors, warnings: Vec::new() }
@@ -117,12 +117,12 @@ fn kana_snippets(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn check_kana(translation: &str) -> Option<Finding> {
+pub(crate) fn check_kana_pub(translation: &str) -> Option<Finding> {
     let snippets = kana_snippets(translation);
     (!snippets.is_empty()).then(|| Finding::new(Rule::Kana, format!("譯文殘留日文假名：{}", snippets.join("、"))))
 }
 
-fn check_simplified(translation: &str) -> Option<Finding> {
+pub(crate) fn check_simplified_pub(translation: &str) -> Option<Finding> {
     let set = simplified_only();
     let chars: BTreeSet<char> = translation.chars().filter(|c| set.contains(c)).collect();
     (!chars.is_empty()).then(|| {

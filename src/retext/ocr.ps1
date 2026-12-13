@@ -31,7 +31,8 @@ function Recognize([string]$Path) {
     })
     $out += [pscustomobject]@{ id = $id; words = $words }
   }
-  [pscustomobject]@{ lines = @($out) }
+  # TextAngle：OCR 判斷的文字傾斜角度（度，順時針）。字框是轉正之後的座標，程式要依這個角度轉回原圖（裁示 56）
+  [pscustomobject]@{ angle = $result.TextAngle; lines = @($out) }
 }
 
 $passes = @($Paths | ForEach-Object { Recognize $_ })

@@ -3,14 +3,14 @@
 
 /// 目前背景在跑哪一種翻譯
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TranslateJob {
+pub enum TranslateJob {
     Text,
     Images,
 }
 
 /// 這次圖片清單的翻譯進度（只算有存到本機的圖，同「翻譯圖片」整批重翻的判斷）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) struct ImageProgress {
+pub struct ImageProgress {
     pub stored: usize,
     pub translated: usize,
 }
@@ -23,19 +23,19 @@ impl ImageProgress {
 
 /// 按鈕的字與底色
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ButtonLook {
+pub struct ButtonLook {
     pub label: String,
     pub rgb: (u8, u8, u8),
 }
 
-pub(super) const TEXT_TODO_RGB: (u8, u8, u8) = (37, 99, 235);
-pub(super) const IMAGE_TODO_RGB: (u8, u8, u8) = (124, 58, 237);
-pub(super) const RUNNING_RGB: (u8, u8, u8) = (234, 88, 12);
-pub(super) const DONE_RGB: (u8, u8, u8) = (22, 101, 52);
+pub const TEXT_TODO_RGB: (u8, u8, u8) = (37, 99, 235);
+pub const IMAGE_TODO_RGB: (u8, u8, u8) = (124, 58, 237);
+pub const RUNNING_RGB: (u8, u8, u8) = (234, 88, 12);
+pub const DONE_RGB: (u8, u8, u8) = (22, 101, 52);
 /// 「前往翻譯審閱」原本是亮綠，跟「已翻譯」深綠太像，改藍綠（裁示 40）
-pub(super) const REVIEW_RGB: (u8, u8, u8) = (15, 118, 110);
+pub const REVIEW_RGB: (u8, u8, u8) = (15, 118, 110);
 
-pub(super) fn text_look(running: Option<TranslateJob>, done: bool) -> ButtonLook {
+pub fn text_look(running: Option<TranslateJob>, done: bool) -> ButtonLook {
     if running == Some(TranslateJob::Text) {
         ButtonLook { label: "⏳ 文字翻譯中".into(), rgb: RUNNING_RGB }
     } else if done {
@@ -46,7 +46,7 @@ pub(super) fn text_look(running: Option<TranslateJob>, done: bool) -> ButtonLook
 }
 
 /// `total`：編輯器目前的圖片張數
-pub(super) fn image_look(running: Option<TranslateJob>, progress: ImageProgress, total: usize) -> ButtonLook {
+pub fn image_look(running: Option<TranslateJob>, progress: ImageProgress, total: usize) -> ButtonLook {
     if running == Some(TranslateJob::Images) {
         ButtonLook { label: "⏳ 圖片翻譯中".into(), rgb: RUNNING_RGB }
     } else if progress.all_done() {
@@ -60,7 +60,7 @@ pub(super) fn image_look(running: Option<TranslateJob>, progress: ImageProgress,
 }
 
 /// 另一顆在翻時，滑鼠移上去說明為什麼不能按
-pub(super) fn running_hint(running: Option<TranslateJob>) -> Option<&'static str> {
+pub fn running_hint(running: Option<TranslateJob>) -> Option<&'static str> {
     match running {
         Some(TranslateJob::Text) => Some("文字翻譯中，翻完才能按"),
         Some(TranslateJob::Images) => Some("圖片翻譯中，翻完才能按"),

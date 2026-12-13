@@ -339,3 +339,66 @@ fn span_missing_the_last_or_first_word_is_widened_to_match_ja() {
     assert_eq!(at(2, 8), vec![Rect { x0: 20, y0: 0, x1: 100, y1: 10 }], "開頭補上「温」，不吃到勾選框「ロ」");
     assert_eq!(at(1, 8), vec![Rect { x0: 20, y0: 0, x1: 100, y1: 10 }], "範圍正確就不動");
 }
+
+#[test]
+fn tilted_ocr_boxes_are_turned_back_onto_the_image() {
+    // 裁示 56 實例：B0HFJBNHFL 圖 10（1940×1200），Windows OCR 判斷斜 3.4°，標題「製品仕様」的框一路往上斜（y0 102→74），原圖標題是水平的
+    let json = r#"[{"angle":3.4,"lines":[{"id":1,"words":[{"t":"製","x0":119,"y0":102,"x1":246,"y1":236},{"t":"品","x0":270,"y0":94,"x1":391,"y1":226},{"t":"仕","x0":407,"y0":87,"x1":542,"y1":217},{"t":"様","x0":555,"y0":74,"x1":696,"y1":209}]}]},{"angle":null,"lines":[]}]"#;
+    let mut passes = ocr::parse_passes(json).unwrap().into_iter();
+    let full = passes.next().unwrap();
+    assert_eq!(full.angle, Some(3.4));
+    assert!(passes.next().unwrap().lines.is_empty(), "沒有字的那次 angle 是 null");
+    let lines = ocr::unrotate(full.lines, full.angle, 1940, 1200);
+    let centers: Vec<i32> = lines[0].words.iter().map(|w| (w.y0 + w.y1) / 2).collect();
+    assert!(centers.iter().max().unwrap() - centers.iter().min().unwrap() <= 3, "轉回後四個字在同一水平線：{:?}", centers);
+    // 實際筆畫：「製」約 x 145～250、y 55～190（原圖量得），轉回後框中心要落在字上
+    let first = &lines[0].words[0];
+    assert!((first.x0 + first.x1) / 2 > 185 && (first.x0 + first.x1) / 2 < 215 && centers[0] > 110 && centers[0] < 135, "{:?}", first);
+    assert_eq!(first.x1 - first.x0, 127, "大小不變");
+}
+
+#[test]
+fn untilted_ocr_boxes_are_left_alone() {
+    let w = ocr::OcrWord { t: "野".into(), x0: 20, y0: 20, x1: 50, y1: 50 };
+    let lines = vec![ocr::OcrLine { id: 1, words: vec![w.clone()] }];
+    assert_eq!(ocr::unrotate(lines.clone(), Some(0.0), 100, 100), lines);
+    assert_eq!(ocr::unrotate(lines.clone(), None, 100, 100), lines);
+    // 舊版腳本沒有 angle 欄位也讀得進來
+    let old = ocr::parse_passes(r#"[{"lines":[{"id":1,"words":[{"t":"野","x0":20,"y0":20,"x1":50,"y1":50}]}]}]"#).unwrap();
+    assert_eq!(old[0].angle, None);
+}
+
+#[test]
+fn untranslated_word_next_to_the_span_is_kept() {
+    // 裁示 56 實例：B0HFJBNHFL 圖 9「2026改良モデル」，Claude 只取「改良モデル」（第 1～5 個字），「2026」不在任何區塊
+    let json = r#"[{"id":5,"words":[{"t":"2026","x0":1023,"y0":96,"x1":1141,"y1":138},{"t":"改","x0":1148,"y0":98,"x1":1181,"y1":132},{"t":"良","x0":1184,"y0":96,"x1":1215,"y1":132},{"t":"モ","x0":1222,"y0":98,"x1":1251,"y1":127},{"t":"テ","x0":1257,"y0":95,"x1":1286,"y1":127},{"t":"ル","x0":1289,"y0":95,"x1":1323,"y1":124}]}]"#;
+    let lines = ocr::parse(json).unwrap();
+    let style = resolve(&block("改良モデル", "改良款", vec![LineSpan { line: 5, from: 1, to: 5 }]), &lines).unwrap().unwrap();
+    assert_eq!(style.keep, vec![Rect { x0: 1023, y0: 96, x1: 1141, y1: 138 }, Rect { x0: 1141, y0: 96, x1: 1143, y1: 138 }], "「2026」與到「改」之間的空隙列為不可擦（字、空隙兩塊邊貼邊）");
+    // 原文含它的就不保護（整行都要換）
+    let whole = resolve(&block("2026改良モデル", "2026改良款", vec![LineSpan { line: 5, from: 1, to: 5 }]), &lines).unwrap().unwrap();
+    assert!(whole.keep.is_empty(), "{:?}", whole.keep);
+}
+
+#[test]
+fn gap_before_an_untranslated_unit_is_kept_too() {
+    // 實例：B0HFJBNHFL 圖 10「内容量：300ml」，Claude 只取「内容量：300」，OCR 只認出「ml」的「l」：「m」在空隙裡，也不可擦
+    let json = r#"[{"id":4,"words":[{"t":"内","x0":100,"y0":170,"x1":124,"y1":194},{"t":"300","x0":180,"y0":166,"x1":240,"y1":196},{"t":"l","x0":262,"y0":176,"x1":268,"y1":196}]}]"#;
+    let lines = ocr::parse(json).unwrap();
+    let style = resolve(&block("内容量：300", "容量:300", vec![LineSpan { line: 4, from: 0, to: 1 }]), &lines).unwrap().unwrap();
+    assert_eq!(style.keep, vec![Rect { x0: 262, y0: 176, x1: 268, y1: 196 }, Rect { x0: 245, y0: 176, x1: 262, y1: 196 }]);
+}
+
+#[test]
+fn unit_after_a_number_that_ocr_missed_is_kept() {
+    // 實例：B0HFJBNHFL 圖 10「内容量：300ml」，OCR 這行只到「300」，Claude 原文也只到「300」：右邊的「ml」不可擦
+    let json = r#"[{"id":4,"words":[{"t":"内","x0":258,"y0":492,"x1":284,"y1":522},{"t":"容","x0":290,"y0":491,"x1":316,"y1":521},{"t":"量","x0":323,"y0":492,"x1":350,"y1":521},{"t":":","x0":363,"y0":496,"x1":370,"y1":518},{"t":"300","x0":385,"y0":483,"x1":466,"y1":525}]}]"#;
+    let lines = ocr::parse(json).unwrap();
+    let span = vec![LineSpan { line: 4, from: 0, to: 4 }];
+    let style = resolve(&block("内容量：300", "容量:300", span.clone()), &lines).unwrap().unwrap();
+    assert_eq!(style.keep, vec![Rect { x0: 471, y0: 483, x1: 534, y1: 525 }]);
+    assert_eq!(style.align, Align::ValueEnd, "數字貼到單位左邊");
+    // 譯文自己帶單位（重畫一份）就照常擦
+    let with_unit = resolve(&block("内容量：300ml", "容量:300ml", span), &lines).unwrap().unwrap();
+    assert!(with_unit.keep.is_empty(), "{:?}", with_unit.keep);
+}

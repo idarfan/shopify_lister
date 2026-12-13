@@ -5,13 +5,13 @@ use std::borrow::Cow;
 use std::path::Path;
 
 /// 圖檔 → 剪貼簿要的 RGBA 點陣資料（寬, 高, 位元組）
-pub(super) fn rgba_of(path: &Path) -> Result<(usize, usize, Vec<u8>)> {
+pub fn rgba_of(path: &Path) -> Result<(usize, usize, Vec<u8>)> {
     let img = image::open(path).with_context(|| format!("讀不到圖檔 {}", path.display()))?.to_rgba8();
     let (w, h) = img.dimensions();
     Ok((w as usize, h as usize, img.into_raw()))
 }
 
-pub(super) fn copy_image_file(path: &Path) -> Result<()> {
+pub fn copy_image_file(path: &Path) -> Result<()> {
     let (width, height, bytes) = rgba_of(path)?;
     let mut clipboard = arboard::Clipboard::new().context("打不開剪貼簿")?;
     clipboard

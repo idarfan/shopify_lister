@@ -145,14 +145,14 @@ fn payload_fills_inventory_default_and_override() {
 }
 
 #[test]
-fn vendor_is_not_web_filled_but_kept_in_61_fields() {
+fn vendor_is_web_filled_from_brand() {
+    // SEO-3（2026-12-13 裁示，推翻 2026-12-03 不填）：廠商=品牌，網頁自動填
     let product = ListedProduct {
         description_text: "- **ブランド**：ブランドA".to_owned(),
         ..sample_product()
     };
     let (p, _) = build_fill_payload(&product);
-    let json = serde_json::to_string(&p).expect("序列化");
-    assert!(!json.contains("vendor"), "廠商顧客看不到，不自動填（2026-12-03 使用者裁示）");
+    assert_eq!(p.vendor.as_deref(), Some("ブランドA"));
     assert_eq!(crate::models::brand_from_description(&product.description_text), "ブランドA");
 }
 

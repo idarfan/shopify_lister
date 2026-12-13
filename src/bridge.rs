@@ -1,43 +1,78 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! 介面與背景工作之間的橋接：指令（WorkerCmd）、回報（WorkerMsg）與工作執行緒。
+//! v0.9.0 換 Tauri 時從 `src/ui.rs`／`src/main.rs` 原樣搬出，行為不變：
+//! 介面送指令進來，工作執行緒（tokio）處理，結果以 WorkerMsg 回報，介面再顯示。
+//! 鐵律不變：Shopify 只填不存、X／Threads 只填不發佈、只操作自己開的分頁。
 
-mod amazon;
-mod cdp;
-mod db;
-mod desc_format;
-mod image_store;
-mod image_replace;
-mod models;
-mod retext;
-mod review;
-mod shopify;
-mod source_site;
-mod translate;
-#[cfg(test)]
-mod test_http;
-mod ui;
-mod worker_scrape;
-mod worker_translate;
-mod worker_threads;
-mod worker_web_fill;
-mod worker_xpost;
-mod xpost;
-
-use amazon::fetch_jpy_to_twd_rate;
+use crate::amazon::fetch_jpy_to_twd_rate;
+use crate::db::{get_cached_rate, save_cached_rate};
+use crate::image_replace;
+use crate::models::{ListedProduct, ScrapedProduct};
+use crate::shopify::export_shopify_csv_and_open_import;
+use crate::{worker_scrape, worker_threads, worker_translate, worker_web_fill, worker_xpost};
 use chromiumoxide::browser::Browser;
-use db::{get_cached_rate, save_cached_rate};
-use eframe::egui;
 use futures::StreamExt;
-use shopify::export_shopify_csv_and_open_import;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
-use ui::{ShopifyListerApp, WorkerCmd, WorkerMsg};
+
+pub enum WorkerCmd {
+    FetchRate { force_refresh: bool },
+    Scrape { url: String, force_refresh: bool },
+    /// 抓取暫停後「⏳ 再等一下」：同一分頁繼續等，不重新請求（規格裁示 22）
+    ScrapeResume,
+    /// 抓取暫停後「放棄」：關掉保留的分頁
+    ScrapeAbandon,
+    /// 重翻商品文字：忽略翻譯快取（translation-spec P4）
+    Retranslate { url: String },
+    /// 翻譯圖片文字：編輯器目前的圖片清單（translation-spec P5，按鈕觸發）
+    /// `force`：全部已翻過時，使用者確認後整批重翻（P6 實測後使用者裁示）
+    /// `only`：「🔁 重翻這張」只翻這個網址的圖（裁示 55）
+    TranslateImages { url: String, image_urls: Vec<String>, force: bool, only: Option<String> },
+    /// 建立：開 Shopify 新增商品頁填寫（S3，只填不存）
+    CreateShopify { product: ListedProduct },
+    /// 建立（備用）：匯出 CSV
+    ExportCsv { product: ListedProduct },
+    RelistShopify { product: ListedProduct },
+    /// 開自己的 X 分頁逐字填入團購文並附圖，填完就停、絕不發佈（x-post-spec P3）
+    FillXPost { product_key: String, text: String, images: Vec<String>, max_image_bytes: u64 },
+    /// 開自己的 Threads 分頁逐則填入串文、第一則附圖，填完就停、絕不發佈（threads-post-spec 第二階段）
+    FillThreadsPost { product_key: String, chunks: Vec<String>, images: Vec<String>, max_image_bytes: u64 },
+    /// 訪客分析分頁：在 9222 Chrome 開新分頁看報表（SEO-5；只開分頁，不讀內容）
+    OpenAnalyticsLink { url: String },
+}
+
+pub enum WorkerMsg {
+    Connected(bool, String),
+    RateFetched(Result<(f64, bool), String>),
+    Status(String),
+    Scraped {
+        /// (商品, 快取時間（命中快取時）, 提示（只抓到主圖、重量未知等）)
+        res: Result<(ScrapedProduct, Option<String>, Vec<String>), String>,
+        cache_count: usize,
+    },
+    /// 抓取暫停（沒進度滿 90 秒或遇到驗證碼），分頁保留中；內容是給使用者的說明
+    ScrapePaused(String),
+    /// 使用者按「放棄」，保留的分頁已關閉（不是錯誤）
+    ScrapeAbandoned,
+    Created(Result<(ListedProduct, String), String>),
+    Relisted(Result<(ListedProduct, String), String>),
+    /// 上傳圖片待清理筆數（S3；讀不到清單時為錯誤訊息）
+    PendingCleanup(Result<usize, String>),
+    /// 網頁填寫進度（狀態列 uv 式進度條）
+    FillProgress(crate::shopify::FillProgress),
+    /// 商品文字翻譯結束（狀態列文字；P4）
+    Translated(Result<String, String>),
+    /// 填入 X 發文結束（狀態列文字；x-post-spec P3）
+    XFilled { product_key: String, res: Result<String, String> },
+    /// 填入 Threads 串文結束（狀態列文字；threads-post-spec 第二階段）
+    ThreadsFilled { product_key: String, res: Result<String, String> },
+}
 
 /// 匯出 CSV（備用，或「重新上架」覆寫同 Handle 商品）；回傳商品與狀態列文字
 async fn export_csv(
     browser: Option<&Browser>,
-    product: models::ListedProduct,
+    product: ListedProduct,
     relist: bool,
-) -> Result<(models::ListedProduct, String), String> {
+) -> Result<(ListedProduct, String), String> {
     let csv_path = export_shopify_csv_and_open_import(browser, &product)
         .await
         .map_err(|e| format!("{:#}", e))?;
@@ -92,10 +127,9 @@ async fn fetch_rate(force_refresh: bool) -> Result<(f64, bool), String> {
         .map_err(|e| format!("{:#}", e))
 }
 
-fn main() -> eframe::Result<()> {
-    let (cmd_tx, cmd_rx) = channel::<WorkerCmd>();
-    let (msg_tx, msg_rx) = channel::<WorkerMsg>();
-
+/// 啟動背景工作執行緒：先抓匯率、連 9222 Chrome、做啟動清理，然後逐一處理指令。
+/// 介面端持有 cmd_tx 送指令、msg_rx 收回報（Tauri 端再轉成 event）。
+pub fn spawn_worker(cmd_rx: Receiver<WorkerCmd>, msg_tx: Sender<WorkerMsg>) {
     std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async move {
@@ -153,19 +187,29 @@ fn main() -> eframe::Result<()> {
                     WorkerCmd::FillThreadsPost { product_key, chunks, images, max_image_bytes } => {
                         worker_threads::fill(browser, product_key, chunks, images, max_image_bytes, &msg_tx).await;
                     }
+                    WorkerCmd::OpenAnalyticsLink { url } => {
+                        let text = match browser {
+                            Some(browser) => {
+                                use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(15),
+                                    browser.new_page(CreateTargetParams::new(url)),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(_page)) => {
+                                        "📊 已在 Chrome 開新分頁看報表（用已登入的帳號）".to_owned()
+                                    }
+                                    Ok(Err(e)) => format!("⚠ 開報表分頁失敗：{}", e),
+                                    Err(_) => "⚠ 開報表分頁逾時（請確認 9222 Chrome 正常運作）".to_owned(),
+                                }
+                            }
+                            None => "⚠ 未連接 9222 Chrome，無法開報表分頁：請先以 --remote-debugging-port=9222 啟動 Chrome 再重開程式".to_owned(),
+                        };
+                        let _ = msg_tx.send(WorkerMsg::Status(text));
+                    }
                 }
             }
         });
     });
-
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_maximized(true),
-        ..Default::default()
-    };
-
-    eframe::run_native(
-        concat!("Shopify 單品上架助手 v", env!("CARGO_PKG_VERSION")),
-        options,
-        Box::new(|cc| Ok(Box::new(ShopifyListerApp::new(cc, cmd_tx, msg_rx)))),
-    )
 }

@@ -21,7 +21,7 @@
 - 使用者按「建立」上架時，狀態列報：
   > ❌ 上架失敗：新增商品頁載入逾時（30 秒），請確認網路或 Shopify 後台是否正常
 - 程式碼位置：`src/shopify/web_fill.rs:43`，`PAGE_READY_TIMEOUT = 30 秒`，`MSG_PAGE_TIMEOUT`；`wait_new_product_page_ready()`（約 257 行）每 500ms 跑一次 `src/shopify/js/new_product_probe.js`，30 秒內沒回 `ready` 就回這個錯。
-- 使用者 2026-12-11 14:41 截圖證明：9222 Chrome 的新分頁已開到 `https://admin.shopify.com/store/mkpgij-b5/products/new`，頁面看起來已載好 — 標題欄（placeholder「短袖 T恤」）、說明欄工具列、多媒體檔案、狀態「啟用」都看得到。商店代號 `mkpgij-b5` 與 `shopify_config.json` 一致，網址正確。
+- 使用者 2026-12-11 14:41 截圖證明：9222 Chrome 的新分頁已開到 `https://admin.shopify.com/store/<商店代號>/products/new`，頁面看起來已載好 — 標題欄（placeholder「短袖 T恤」）、說明欄工具列、多媒體檔案、狀態「啟用」都看得到。商店代號與 `shopify_config.json` 一致，網址正確。
 - 可以排除的原因：不是沒登入（沒登入會報 `MSG_NOT_LOGGED_IN`）、不是被導到其他頁（會報 `MSG_UNEXPECTED_PAGE`）、不是 Chrome 沒連上 9222（會在 `worker_web_fill.rs` 的 CDP 預檢就失敗）、不是商品資料問題（填寫是在頁面 ready 之後才開始，現在根本還沒填到）。
 - 因此最可能的原因：**Shopify 後台改版，probe 認不得新頁面了**，頁面看起來正常，probe 卻永遠回 `loading`。
 - Probe 的 ready 條件（`new_product_probe.js`，現況）要三項同時成立：
@@ -142,7 +142,7 @@
 - `src/shopify/web_fill/admin_api.rs`、`cleanup.rs`（S2b 圖片清理邏輯不動，除非 P0 證明 drop-zone 變了且清理要跟著改，那要先回報使用者）。
 - 不改 61 欄 UI、不新增按鍵、不改「只填不存」裁示、不按「儲存」。
 - 不引入 Anthropic API、OpenAI API、Gemini API 或任何 API key；不新增依賴（`Cargo.toml` 除版號外不動）。
-- 不改 `shopify_config.json` 的讀取方式（`store_handle` 仍從該檔讀，商店代號 `mkpgij-b5` 不要寫死進程式碼）。
+- 不改 `shopify_config.json` 的讀取方式（`store_handle` 仍從該檔讀，商店代號不要寫死進程式碼）。
 
 ## 回報格式（每個階段完成時）
 
@@ -157,7 +157,7 @@
 ## 附錄：2026-12-11 使用者提供的證據（P0 要先讀）
 
 - 錯誤截圖：狀態列 `❌ 上架失敗：新增商品頁載入逾時（30 秒），請確認網路或 Shopify 後台是否正常`，商品為日文規格商品（已賦值 32 欄）。
-- 分頁截圖：`https://admin.shopify.com/store/mkpgij-b5/products/new`，頁面已載好，標題 placeholder「短袖 T恤」，說明欄工具列可見。
+- 分頁截圖：`https://admin.shopify.com/store/<商店代號>/products/new`，頁面已載好，標題 placeholder「短袖 T恤」，說明欄工具列可見。
 - DevTools 截圖：Console 顯示 `Write a comment to generate code...`，使用者一開始無法輸入／貼上，後來打 `allow pasting` 解鎖成功。
 - **2026-12-11 14:49 使用者已跑完診斷 JS，結果如下（P0 部分結論已確認為 C，見下）：**
   ```json

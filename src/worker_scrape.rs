@@ -3,7 +3,7 @@
 
 use crate::amazon::{self, abandon_scrape, continue_scrape, scrape_amazon, ScrapeOutcome};
 use crate::db::{get_cached_scrape, get_scrape_cache_count, save_scrape_cache};
-use crate::ui::WorkerMsg;
+use crate::bridge::WorkerMsg;
 use crate::worker_translate;
 use chromiumoxide::browser::Browser;
 use chromiumoxide::Page;

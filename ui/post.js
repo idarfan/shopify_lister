@@ -1,0 +1,366 @@
+"use strict";
+/* 「填入 X 發文」／「填入 Threads 發文」預覽 — 對照舊 egui 預覽視窗
+   （src/ui/xpost_panel.rs、threads_panel.rs、xpost_options.rs）。
+   只填不發佈；確認框送出的是按下填入鍵當下的快照。 */
+
+(function () {
+  const { S, $, esc, invoke, convertFileSrc, askConfirm, setStatus, normalizeAmazonUrl } = window.App;
+
+  const X = { open: false, state: null, filling: false };
+  const T = { open: false, state: null, filling: false };
+
+  function fieldsHtml(prefix, input, priceHint) {
+    return `<div class="post-fields">
+      <label class="field"><span class="field-label">emoji</span>
+        <input type="text" class="input" id="${prefix}-emoji" value="${esc(input.emoji)}" placeholder="🎉"></label>
+      <label class="field"><span class="field-label">品名規格（標題行）</span>
+        <input type="text" class="input" id="${prefix}-title-spec" value="${esc(input.title_spec)}" placeholder="例：可果美 蔬菜湯 160g×16袋（必填）"></label>
+      <label class="field"><span class="field-label">品名</span>
+        <input type="text" class="input" id="${prefix}-name" value="${esc(input.name)}" placeholder="例：可果美 蔬菜湯（必填）"></label>
+      <label class="field"><span class="field-label">台幣售價</span>
+        <input type="text" class="input" id="${prefix}-price" value="${esc(input.price_twd)}" placeholder="${priceHint}"></label>
+      <label class="field"><span class="field-label">適用情境</span>
+        <input type="text" class="input" id="${prefix}-scenario" value="${esc(input.scenario)}" placeholder="選填；沒填就不會出現這一行"></label>
+    </div>`;
+  }
+
+  function bindFields(prefix, state, onChange) {
+    const map = [
+      [`${prefix}-emoji`, "emoji"],
+      [`${prefix}-title-spec`, "title_spec"],
+      [`${prefix}-name`, "name"],
+      [`${prefix}-price`, "price_twd"],
+      [`${prefix}-scenario`, "scenario"],
+    ];
+    for (const [id, key] of map) {
+      $(id).addEventListener("input", (e) => { state.input[key] = e.target.value; onChange(); });
+    }
+  }
+
+  /* ── X ────────────────────────────────────────────── */
+  async function openX() {
+    const v = await invoke("xpost_open", { url: S.url.trim(), imageUrls: S.imageUrls });
+    if (!v.ok) { setStatus(`❌ ${v.error}`); return; }
+    X.state = { ...v.data, previewEdited: false, notice: null, optionsPending: false, eval: null };
+    X.open = true;
+    $("xpost-modal").hidden = false;
+    renderXShell();
+    await evaluateX();
+  }
+
+  function closeX() {
+    X.open = false;
+    X.state = null;
+    $("xpost-modal").hidden = true;
+  }
+  $("xpost-close").addEventListener("click", closeX);
+
+  function renderXShell() {
+    const s = X.state;
+    $("xpost-root").innerHTML = `
+      <div id="x-prior"></div>
+      ${fieldsHtml("x", s.input, "選填；只填數字，例：2397。私訊告知價格的商品留空")}
+      <div id="x-regen"></div>
+      <div class="field-label">預覽（可直接修改；送出時沒填的適用情境提示行會自動刪掉）</div>
+      <textarea class="input textarea post-preview" id="x-preview" rows="14">${esc(s.preview)}</textarea>
+      <div id="x-eval"></div>
+      <div id="x-images"></div>`;
+    bindFields("x", s, async () => {
+      if (!s.previewEdited) await regenerateX();
+      else evaluateX();
+    });
+    $("x-preview").addEventListener("input", (e) => {
+      s.preview = e.target.value;
+      s.previewEdited = true;
+      renderXRegen();
+      evaluateX();
+    });
+    renderXPrior();
+    renderXRegen();
+    renderXImages();
+  }
+
+  function renderXPrior() {
+    const s = X.state;
+    $("x-prior").innerHTML = s.prior_notice
+      ? `<div class="prior-notice">⚠ ${esc(s.prior_notice)}</div><hr>` : "";
+  }
+
+  function renderXRegen() {
+    const s = X.state;
+    $("x-regen").innerHTML = s.previewEdited
+      ? `<button type="button" class="btn btn-ghost" id="x-regen-btn">🔄 依上方欄位重新產生預覽（會蓋掉你在預覽裡的修改）</button>` : "";
+    const btn = $("x-regen-btn");
+    if (btn) btn.addEventListener("click", regenerateX);
+  }
+
+  async function regenerateX() {
+    const s = X.state;
+    const v = await invoke("xpost_render", { input: s.input });
+    s.preview = v.preview;
+    s.previewEdited = false;
+    s.optionsPending = false;
+    $("x-preview").value = s.preview;
+    renderXRegen();
+    evaluateX();
+  }
+
+  let evalSeq = 0;
+  async function evaluateX() {
+    const s = X.state;
+    if (!s) return;
+    const seq = ++evalSeq;
+    const selectedCount = s.selected.filter(Boolean).length;
+    const v = await invoke("xpost_evaluate", {
+      input: s.input, preview: s.preview, selectedCount,
+    });
+    if (seq !== evalSeq || !X.open) return;
+    s.eval = v;
+    renderXEval();
+  }
+
+  function renderXEval() {
+    const s = X.state;
+    const v = s.eval;
+    if (!v) return;
+    const priceChips = v.price_options.map((o, i) =>
+      `<button type="button" class="chip-btn${o.state === 1 ? " chip-include" : o.state === 2 ? " chip-exclude" : ""}" data-price="${i}">${esc(o.label)}</button>`).join("");
+    const shipChips = v.shipping_options.map((o, i) =>
+      `<button type="button" class="chip-btn${o.on ? " chip-on" : ""}" data-ship="${i}" ${o.enabled ? "" : "disabled"} title="${o.enabled ? "" : esc(o.reason)}">${esc(o.label)}</button>`).join("");
+    $("x-eval").innerHTML = `
+      <div class="count-line${v.over_limit ? " count-over" : ""}" style="color:${v.over_limit ? "" : "#15803d"}">
+        加權字數 ${v.weighted} / ${v.limit}（中文、emoji 算 2，網址算 23；以 X 發文框為準）</div>
+      <div class="option-row"><span class="option-label">價格說明（按一下切換：未選 → 含 → 不含）：</span>${priceChips}</div>
+      <div class="option-row"><span class="option-label">寄送方式（按一下加入，再按移除）：</span>${shipChips}</div>
+      ${s.optionsPending ? `<div class="post-notes">⚠ 你改過預覽，按鍵的選擇還沒套用：請按上方「🔄 依上方欄位重新產生預覽」</div>` : ""}
+      ${v.notes.map((n) => `<div class="post-notes">⚠ ${esc(n)}</div>`).join("")}
+      ${v.blockers.map((b) => `<div class="post-blockers">❌ ${esc(b)}</div>`).join("")}
+      <div style="margin-top:14px">
+        <button type="button" class="btn btn-post-x btn-big" id="x-fill" ${v.blockers.length === 0 && !X.filling ? "" : "disabled"}>
+          🐦 填入 X 分頁（開新分頁填好就停，發佈請自己按）</button>
+      </div>`;
+    $("x-eval").querySelectorAll("[data-price]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const r = await invoke("xpost_cycle_price", { input: s.input, idx: Number(b.dataset.price) });
+        s.input = r.input;
+        await afterOptions();
+      }));
+    $("x-eval").querySelectorAll("[data-ship]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const r = await invoke("xpost_toggle_shipping", { input: s.input, idx: Number(b.dataset.ship) });
+        s.input = r.input;
+        await afterOptions();
+      }));
+    $("x-fill").addEventListener("click", confirmFillX);
+  }
+
+  async function afterOptions() {
+    const s = X.state;
+    if (s.previewEdited) {
+      s.optionsPending = true;
+      evaluateX();
+    } else {
+      await regenerateX();
+    }
+  }
+
+  function renderXImages() {
+    const s = X.state;
+    const count = s.selected.filter(Boolean).length;
+    $("x-images").innerHTML = `
+      <hr>
+      <div class="field-label">附圖（只列翻譯好的圖；已勾 ${count} / 最多 ${s.x_max_images} 張）</div>
+      ${s.stale_notes.map((n) => `<div class="post-notes">⚠ ${esc(n)}</div>`).join("")}
+      ${s.notice ? `<div class="post-blockers">⚠ ${esc(s.notice)}</div>` : ""}
+      <div class="post-images">${s.images.map((img, i) => `
+        <div class="post-image">
+          <img src="${esc(convertFileSrc(img.abs_path))}" alt="圖 ${img.idx}" loading="lazy">
+          <label class="check-label" style="justify-content:center">
+            <input type="checkbox" data-x-img="${i}" ${s.selected[i] ? "checked" : ""}>
+            圖 ${img.idx}（${img.uploaded ? "上傳的翻譯圖" : "換字圖"}）
+          </label>
+        </div>`).join("")}
+      </div>`;
+    $("x-images").querySelectorAll("[data-x-img]").forEach((el) =>
+      el.addEventListener("change", async () => {
+        const v = await invoke("xpost_toggle_image", {
+          selected: s.selected, idx: Number(el.dataset.xImg), max: s.x_max_images,
+        });
+        if (v.ok) { s.selected = v.selected; s.notice = null; }
+        else s.notice = v.error;
+        renderXImages();
+        evaluateX();
+      }));
+  }
+
+  async function confirmFillX() {
+    const s = X.state;
+    const images = s.images.filter((_, i) => s.selected[i]).map((i) => i.path);
+    const snap = await invoke("xpost_confirm", {
+      productKey: s.product_key, preview: s.preview, images,
+    });
+    $("xpost-fieldset").disabled = true;
+    const yes = await askConfirm("確認填入 X", snap.message.split("\n"), "✅ 確定填入", "取消");
+    $("xpost-fieldset").disabled = false;
+    if (!yes || X.filling) return;
+    const v = await invoke("fill_x", {
+      productKey: s.product_key, text: snap.text, images: snap.images,
+      maxImageBytes: s.x_image_max_bytes,
+    });
+    X.filling = v.filling;
+    setStatus(v.status);
+    renderXEval();
+  }
+
+  async function onXFilled(p) {
+    X.filling = false;
+    if (p.ok && X.open && X.state && X.state.product_key === p.product_key) {
+      const v = await invoke("xpost_prior", { productKey: p.product_key });
+      if (v.ok) { X.state.prior_notice = v.prior_notice; renderXPrior(); }
+      else { X.state.notice = v.error; renderXImages(); }
+    }
+    const v = await invoke("post_filled_status", {
+      productKey: p.product_key, ok: p.ok, text: p.text, currentUrl: S.url.trim(),
+    });
+    setStatus(v.status);
+    if (X.open) renderXEval();
+  }
+
+  /* ── Threads ──────────────────────────────────────── */
+  async function openThreads() {
+    const v = await invoke("threads_open", { url: S.url.trim(), imageUrls: S.imageUrls });
+    if (!v.ok) { setStatus(`❌ ${v.error}`); return; }
+    T.state = { ...v.data, copied: null, overIndex: null };
+    T.open = true;
+    $("threads-modal").hidden = false;
+    renderThreadsShell();
+  }
+
+  function closeThreads() {
+    T.open = false;
+    T.state = null;
+    $("threads-modal").hidden = true;
+  }
+  $("threads-close").addEventListener("click", closeThreads);
+
+  function renderThreadsShell() {
+    const s = T.state;
+    const lim = s.limits;
+    $("threads-root").innerHTML = `
+      <p class="threads-limits">Threads 限制：每則 ${lim.limit} 字，emoji 按 UTF-8 位元組計（常見 emoji 佔 4）；一則最多 ${lim.max_images} 張圖／影片，圖片 JPEG/PNG 上限 8MB；一則最多 ${lim.max_links} 個連結、1 個主題標籤。</p>
+      <div class="amber-note">按下方「🧵 填入 Threads 分頁」會開新分頁逐則填入、第一則附圖，填完就停，發佈請自己按。附圖欄位與縮圖計數是偵察未驗證的寫法：附不上圖時程式會停下回報，文字已填好、圖片請手動附上。每則也可按「📋 複製這則」改走手動發佈。</div>
+      <p class="threads-limits">團購帳號請設公開，否則陌生人看不到團購文；不公開也能發，但觸及不到新客人。</p>
+      <hr>
+      ${fieldsHtml("t", s.input, "選填；只填數字，例：2397")}
+      <hr>
+      <div id="t-chunks"></div>`;
+    bindFields("t", s, async () => {
+      const v = await invoke("threads_render", { input: s.input });
+      s.chunks = v.chunks;
+      s.overIndex = v.over_index;
+      s.copied = null;
+      renderChunks();
+    });
+    renderChunks();
+  }
+
+  function renderChunks() {
+    const s = T.state;
+    const total = s.chunks.length;
+    let html = `<div class="field-label">串文共 ${total} 則（圖片只放第 1 則，共 ${s.images.length} 張，上限 20 張）</div>`;
+    s.chunks.forEach((chunk, i) => {
+      const over = chunk.len > s.limits.limit;
+      html += `<div class="chunk-card">
+        <div class="chunk-head">
+          <strong>第 ${i + 1} 則（共 ${total} 則）</strong>
+          <span style="color:${over ? "#b91c1c" : "#15803d"};font-weight:700">Threads 計數 ${chunk.len} / ${s.limits.limit}</span>
+          ${i === 0 && s.images.length > 0 ? `<span class="muted">📷 附圖 ${s.images.length} 張（第一則）</span>` : ""}
+          ${over ? `<span class="post-blockers">❌ 超過 500 字，請縮短後再複製</span>` : ""}
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-chunk="${i}">📋 複製這則</button>
+          ${s.copied === i ? `<span class="note-ok">已複製</span>` : ""}
+        </div>
+        <textarea class="input textarea" id="t-chunk-${i}" rows="6">${esc(chunk.text)}</textarea>
+      </div>`;
+    });
+    if (total === 0) {
+      html += `<div class="post-blockers">沒有可發的內容：請先確認譯文已送出、品名規格已填。</div>`;
+    }
+    if (s.overIndex != null) {
+      html += `<div class="post-blockers" style="margin-top:12px">❌ 第 ${s.overIndex + 1} 則超過 500 字，請縮短後再填入</div>`;
+    }
+    html += `<div style="margin-top:16px">
+      <button type="button" class="btn btn-post-threads btn-big" id="t-fill"
+        ${s.overIndex == null && total > 0 && !T.filling ? "" : "disabled"}>
+        🧵 填入 Threads 分頁（開新分頁逐則填好就停，發佈請自己按）</button>
+    </div>`;
+    $("t-chunks").innerHTML = html;
+    s.chunks.forEach((chunk, i) => {
+      const el = $(`t-chunk-${i}`);
+      let timer = null;
+      el.addEventListener("input", () => {
+        chunk.text = el.value;
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+          const v = await invoke("threads_check", { chunks: s.chunks.map((c) => c.text) });
+          s.chunks = v.chunks;
+          s.overIndex = v.over_index;
+          const active = document.activeElement;
+          renderChunks();
+          if (active && active.id) {
+            const again = document.getElementById(active.id);
+            if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+          }
+        }, 400);
+      });
+    });
+    $("t-chunks").querySelectorAll("[data-copy-chunk]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const i = Number(b.dataset.copyChunk);
+        try { await navigator.clipboard.writeText(s.chunks[i].text); } catch (_) { /* 剪貼簿不可用時不標示 */ return; }
+        s.copied = i;
+        renderChunks();
+      }));
+    $("t-fill").addEventListener("click", confirmFillThreads);
+  }
+
+  async function confirmFillThreads() {
+    const s = T.state;
+    const chunks = s.chunks.map((c) => c.text);
+    const images = s.images.map((i) => i.path);
+    const snap = await invoke("threads_confirm", { chunks, images });
+    $("threads-fieldset").disabled = true;
+    const yes = await askConfirm("確認填入 Threads", snap.message.split("\n"), "✅ 確定填入", "取消");
+    $("threads-fieldset").disabled = false;
+    if (!yes || T.filling) return;
+    const v = await invoke("fill_threads", {
+      productKey: s.product_key, chunks, images, maxImageBytes: s.x_image_max_bytes,
+    });
+    T.filling = v.filling;
+    setStatus(v.status);
+    renderChunks();
+  }
+
+  async function onThreadsFilled(p) {
+    T.filling = false;
+    const v = await invoke("post_filled_status", {
+      productKey: p.product_key, ok: p.ok, text: p.text, currentUrl: S.url.trim(),
+    });
+    setStatus(v.status);
+    if (T.open) renderChunks();
+  }
+
+  /* 換了商品：關閉預覽，避免把舊商品的貼文填出去 */
+  function onUrlChanged() {
+    const key = normalizeAmazonUrl(S.url.trim());
+    if (X.open && X.state && key !== X.state.product_key) {
+      closeX();
+      setStatus("ℹ️ 已換商品，關閉了上一件商品的 X 發文預覽");
+    }
+    if (T.open && T.state && key !== T.state.product_key) {
+      closeThreads();
+      setStatus("ℹ️ 已換商品，關閉了上一件商品的 Threads 發文預覽");
+    }
+  }
+
+  window.Post = { openX, openThreads, onXFilled, onThreadsFilled, onUrlChanged };
+})();

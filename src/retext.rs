@@ -2,8 +2,8 @@
 //! 原圖（只讀）→ 文字遮罩（只含筆畫）→ 修補好的背景圖層 → 中文字圖層（透明底）→ 合成圖。
 //! 修改譯文時只要重畫文字圖層再合成，不用重跑 OCR 或 Claude。
 
-pub mod files;
 pub mod band;
+pub mod files;
 pub mod glyph;
 pub mod inpaint;
 pub mod mask;
@@ -64,6 +64,21 @@ pub struct Group {
     /// 裁示 51：同一行被拆成幾段的標題，同一個 run 的各段合成一行排（各用自己的顏色）
     #[serde(default)]
     pub run: Option<u32>,
+    /// 第二種字色（擦字時取樣，混色行白標籤＋橘數字）；畫字時數字照原色
+    #[serde(default)]
+    pub second_color: Option<[u8; 3]>,
+    /// 實測原字墨跡高（擦字時量筆畫；量測制字級依據，框高只當上限）
+    #[serde(default)]
+    pub ink_height: Option<f32>,
+    /// 實測筆畫垂直中心（基線對齊）
+    #[serde(default)]
+    pub ink_center: Option<f32>,
+    /// 裁示 56：原字是細體（筆畫寬量得），黑體用細體字型畫
+    #[serde(default)]
+    pub light: bool,
+    /// 裁示 56：混色行的數字比標籤粗，數字用粗體字型
+    #[serde(default)]
+    pub number_bold: bool,
 }
 
 /// 表格的一格譯文
@@ -82,17 +97,34 @@ const TABLE_HEADER_PAD: i32 = 1;
 /// 斜字逐字擦時字框外擴：字框是逐字的、貼得緊；外擴太多，背景取樣圈會落到字牌外（深色字牌上的白字被判成深色字、把字牌擦掉）
 const SLANT_PAD: i32 = 2;
 
-/// 四個字型檔（黑體／明體 × 一般／粗）
+/// 五個字型檔（黑體／明體 × 一般／粗，加黑體細體）
 pub struct Fonts {
-    data: [Vec<u8>; 4],
+    data: [Vec<u8>; 5],
 }
 
-const FONT_FILES: [&str; 4] = ["NotoSansTC-Regular.otf", "NotoSansTC-Bold.otf", "NotoSerifTC-Regular.otf", "NotoSerifTC-Bold.otf"];
+const FONT_FILES: [&str; 5] = [
+    "NotoSansTC-Regular.otf",
+    "NotoSansTC-Bold.otf",
+    "NotoSerifTC-Regular.otf",
+    "NotoSerifTC-Bold.otf",
+    "NotoSansTC-Light.otf",
+];
 
 impl Fonts {
     pub fn load(dir: &Path) -> Result<Self> {
-        let read = |name: &str| std::fs::read(dir.join(name)).with_context(|| format!("讀不到字型 {}", dir.join(name).display()));
-        Ok(Self { data: [read(FONT_FILES[0])?, read(FONT_FILES[1])?, read(FONT_FILES[2])?, read(FONT_FILES[3])?] })
+        let read = |name: &str| {
+            std::fs::read(dir.join(name))
+                .with_context(|| format!("讀不到字型 {}", dir.join(name).display()))
+        };
+        Ok(Self {
+            data: [
+                read(FONT_FILES[0])?,
+                read(FONT_FILES[1])?,
+                read(FONT_FILES[2])?,
+                read(FONT_FILES[3])?,
+                read(FONT_FILES[4])?,
+            ],
+        })
     }
 
     pub(crate) fn get(&self, face: Face, bold: bool) -> Result<FontRef<'_>> {
@@ -100,7 +132,30 @@ impl Fonts {
             Face::Sans => 0,
             Face::Serif => 2,
         } + bold as usize;
-        FontRef::try_from_slice(&self.data[i]).map_err(|e| anyhow!("字型解不開（{}）：{}", FONT_FILES[i], e))
+        self.at(i)
+    }
+
+    /// 這組字要用的字型：原字是細體的黑體用細體字型（明體沒有細體，用一般）（裁示 56）
+    pub(crate) fn for_group(&self, g: &Group) -> Result<FontRef<'_>> {
+        if g.light && !g.bold && g.face == Face::Sans {
+            self.at(4)
+        } else {
+            self.get(g.face, g.bold)
+        }
+    }
+
+    /// 混色行的數字用的字型：量得比標籤粗就用粗體（裁示 56）
+    pub(crate) fn for_numbers(&self, g: &Group) -> Result<FontRef<'_>> {
+        if g.number_bold && !g.bold {
+            self.get(g.face, true)
+        } else {
+            self.for_group(g)
+        }
+    }
+
+    fn at(&self, i: usize) -> Result<FontRef<'_>> {
+        FontRef::try_from_slice(&self.data[i])
+            .map_err(|e| anyhow!("字型解不開（{}）：{}", FONT_FILES[i], e))
     }
 }
 
@@ -119,26 +174,255 @@ pub struct Layers {
     pub overflow: Vec<String>,
 }
 
+
+/// 譯文比對用：去掉空白
+fn compact_text(t: &str) -> String {
+    t.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn union_rect(boxes: &[Rect]) -> Option<Rect> {
+    Some(Rect {
+        x0: boxes.iter().map(|b| b.x0).min()?,
+        y0: boxes.iter().map(|b| b.y0).min()?,
+        x1: boxes.iter().map(|b| b.x1).max()?,
+        y1: boxes.iter().map(|b| b.y1).max()?,
+    })
+}
+
+/// 同一組的框被 OCR/Claude 拆成同列碎框（標籤框＋數字框＋單位框）時
+/// 合成聯集一框：不合的話排字只塞第一個碎框、字縮成小字，碎框之間
+/// 的原字（橘數字）沒被擦掉留殘影（圖10重翻實例；整行一框的圖3正常）。
+/// 上下堆疊的多行框、間距太大的欄位不合。
+fn collapse_same_row_boxes(groups: &[Group]) -> Vec<Group> {
+    groups
+        .iter()
+        .map(|g| {
+            if g.boxes.len() < 2 || !g.pieces.is_empty() || g.slant.is_some() || g.region {
+                return g.clone();
+            }
+            let mut boxes = g.boxes.clone();
+            boxes.sort_by_key(|b| b.x0);
+            let same_row = boxes.windows(2).all(|w| {
+                let overlap_y = w[0].y1.min(w[1].y1) - w[0].y0.max(w[1].y0);
+                let h = w[0].height().min(w[1].height()).max(1);
+                let gap = w[1].x0 - w[0].x1;
+                overlap_y * 2 >= h && gap <= 3 * w[0].height().max(w[1].height())
+            });
+            if same_row {
+                if let Some(union) = union_rect(&boxes) {
+                    return Group { boxes: vec![union], ..g.clone() };
+                }
+            }
+            g.clone()
+        })
+        .collect()
+}
+
+/// 同列重複段吸收（規格圖/攜帶圖實例）：OCR 依顏色把一行拆成白標籤段＋
+/// 橘數字/橘字尾段，其中一段的譯文是整行、另一段（常被判 unchanged，
+/// 例：橘「50」「簡單」「攜帶方便」）的文字已包含在整行譯文裡。
+/// 不吸收的話：保留段像素被還原、整行譯文又重畫一份＝雙層殘影，
+/// 且整行段只量到標籤高、數字畫得比原字小又低。
+/// 吸收＝整行段框擴成聯集（擦字涵蓋兩段、量測含大字），被吸收段改
+/// unchanged 不再重畫；2026 這種譯文不含它的保留段不受影響。
+fn absorb_duplicate_segments(groups: &[Group]) -> Vec<Group> {
+    let mut out = groups.to_vec();
+    for b in 0..groups.len() {
+        let bt = compact_text(&groups[b].zh);
+        if bt.is_empty() || groups[b].boxes.is_empty() || !groups[b].pieces.is_empty() {
+            continue;
+        }
+        let Some(bb) = union_rect(&groups[b].boxes) else {
+            continue;
+        };
+        for a in 0..groups.len() {
+            if a == b {
+                continue;
+            }
+            let g = &groups[a];
+            let at = compact_text(&g.zh);
+            // 碎段文字已含在整行譯文裡；或碎段是保留的數字/單位段、整行
+            // 譯文也有數字（OCR 碎段文字跟譯文寫法不同，例：「50mm」對
+            // 「約50mm」含得住、「5O」含不住）也吸收。2026 這種鄰段譯文
+            // 沒數字的保留段不吸收，照舊保護。
+            let numeric_fragment = groups[b].unchanged
+                && bt.chars().any(|c| c.is_ascii_digit())
+                && at.chars().any(|c| c.is_ascii_digit());
+            if g.unchanged || g.boxes.is_empty() || !g.pieces.is_empty() || g.slant.is_some()
+                || at.len() <= bt.len() || !(at.contains(&bt) || numeric_fragment)
+            {
+                continue;
+            }
+            // 已吸收過碎段的整行段用目前聯集框續算，多個碎段全吸收
+            let Some(ab) = union_rect(&out[a].boxes) else {
+                continue;
+            };
+            let overlap_y = ab.y1.min(bb.y1) - ab.y0.max(bb.y0);
+            let h = ab.height().min(bb.height()).max(1);
+            let gap = (bb.x0 - ab.x1).max(ab.x0 - bb.x1);
+            // 標籤框到數字框的間距常有兩三個字寬（約＋空白）：上限太嚴
+            // 就不吸收，整行譯文塞進標籤小框縮成小字、數字留殘影（圖10）
+            if overlap_y * 2 < h || gap > 4 * ab.height().max(bb.height()) {
+                continue;
+            }
+            // 吸收：聯集框＋字框合併（混排照原大小：標籤小、數字大）
+            let union = Rect {
+                x0: ab.x0.min(bb.x0),
+                y0: ab.y0.min(bb.y0),
+                x1: ab.x1.max(bb.x1),
+                y1: ab.y1.max(bb.y1),
+            };
+            let mut glyphs = out[a].glyphs.clone();
+            if glyphs.is_empty() && (bb.height() as f32) > ab.height() as f32 * 1.15 {
+                // 標籤段沒有逐字框：依譯文單位合成，標籤單位用標籤高、
+                // 被吸收的數字/字尾單位用它自己的框高，混排才照原比例
+                let mut x = ab.x0;
+                let unit_w = (ab.width() / at.chars().count().max(1) as i32).max(1);
+                let mut chars = at.chars().peekable();
+                while let Some(c) = chars.next() {
+                    let mut unit = c.to_string();
+                    if c.is_ascii_alphanumeric() {
+                        // 數字與單位字母分開：「50mm」整串用數字框高會把
+                        // mm 也放大、寬度膨脹逼整列縮小；原圖 mm 跟標籤一樣大
+                        while chars
+                            .peek()
+                            .is_some_and(|n| n.is_ascii_alphanumeric() && n.is_ascii_digit() == c.is_ascii_digit())
+                        {
+                            unit.push(chars.next().unwrap());
+                        }
+                    }
+                    let rect = if unit.contains(&bt) || bt.contains(&unit) && unit.chars().any(|c| c.is_ascii_digit()) {
+                        bb
+                    } else {
+                        Rect { x0: x, y0: ab.y0, x1: x + unit_w, y1: ab.y1 }
+                    };
+                    glyphs.push(mixed::GlyphBox { t: unit, rect });
+                    x += unit_w;
+                }
+            } else {
+                glyphs.extend(groups[b].glyphs.iter().cloned());
+                if groups[b].glyphs.is_empty() && !glyphs.is_empty() {
+                    glyphs.push(mixed::GlyphBox { t: groups[b].zh.clone(), rect: bb });
+                }
+                glyphs.sort_by_key(|gl| gl.rect.x0);
+            }
+            out[a].boxes = vec![union];
+            out[a].glyphs = glyphs;
+            out[b].unchanged = true;
+            break;
+        }
+    }
+    out
+}
+
+
+/// 保留段（2026）落在鄰段框內、鄰段譯文不含它時，把鄰段框裁到保留段
+/// 旁邊：否則譯文從框左緣畫起蓋掉 2026，擦字也把紅筆刷帶抹糊
+fn trim_around_kept(groups: &[Group]) -> Vec<Group> {
+    groups
+        .iter()
+        .map(|g| {
+            if g.unchanged || g.boxes.len() != 1 || !g.pieces.is_empty() {
+                return g.clone();
+            }
+            let mut b = g.boxes[0];
+            for o in groups.iter().filter(|o| o.unchanged && o.boxes.len() == 1) {
+                let k = o.boxes[0];
+                let overlap_y = b.y1.min(k.y1) - b.y0.max(k.y0);
+                if overlap_y * 2 < b.height().min(k.height())
+                    || compact_text(&g.zh).contains(&compact_text(&o.zh))
+                {
+                    continue;
+                }
+                if k.x0 <= b.x0 + b.height() / 2 && k.x1 > b.x0 && k.x1 < b.x1 - b.height() / 2 {
+                    b.x0 = k.x1 + 2;
+                } else if k.x1 >= b.x1 - b.height() / 2 && k.x0 < b.x1 && k.x0 > b.x0 + b.height() / 2 {
+                    b.x1 = k.x0 - 2;
+                }
+            }
+            Group { boxes: vec![b], ..g.clone() }
+        })
+        .collect()
+}
+
+/// 審查 P19 r1 問題 1：不可擦的位置（範圍旁沒翻的字、數字後的單位）只看自己這段的原文，
+/// 同一行被拆成兩段時會把下一段要翻的字（例：「サイズ約5cm」旁「2026年モデル」的「2026」）也保護起來。
+/// 壓到其他要翻譯的段的字框就丟掉：那些字由那一段自己擦、自己畫
+fn drop_keep_over_others(groups: &[Group]) -> Vec<Group> {
+    // 被其他段的框蓋住超過自己面積一半才算壓到（只是邊緣碰到下一行大標題的框不算：圖 8「2026」貼著「熊撃退スプレー」）。
+    // 保護的字與旁邊的空隙是邊貼邊的兩塊：只拿字判斷（合在一起時空隙寬、字窄，比例到不了一半：審查 P19 r2 問題 1），
+    // 字丟了，貼著它的空隙跟著丟
+    let covered = |k: &Rect, b: &Rect| {
+        let area = (k.x1.min(b.x1) - k.x0.max(b.x0)).max(0) * (k.y1.min(b.y1) - k.y0.max(b.y0)).max(0);
+        area * 2 > k.width().max(1) * k.height().max(1)
+    };
+    let touches = |a: &Rect, b: &Rect| (a.x1 == b.x0 || b.x1 == a.x0) && a.y0 == b.y0 && a.y1 == b.y1;
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let over: Vec<bool> = g
+                .keep
+                .iter()
+                .map(|k| {
+                    groups
+                        .iter()
+                        .enumerate()
+                        .any(|(j, o)| j != i && !o.unchanged && o.boxes.iter().any(|b| covered(k, b)))
+                })
+                .collect();
+            let gone = |k: &Rect| g.keep.iter().zip(&over).any(|(d, &o)| o && (d == k || touches(k, d)));
+            let keep = g.keep.iter().filter(|k| !gone(k)).copied().collect();
+            Group { keep, ..g.clone() }
+        })
+        .collect()
+}
+
 /// 每組的框換成緊貼筆畫的框（OCR 框偏移、大約範圍分行）；範圍內找不到字的組 boxes 變空
 pub fn refine(original: &RgbaImage, groups: &[Group]) -> Vec<Group> {
+    let groups = &drop_keep_over_others(&trim_around_kept(&absorb_duplicate_segments(&collapse_same_row_boxes(groups))));
     groups
         .iter()
         .enumerate()
         .map(|(i, g)| {
             // 斜字、合成一行的標題：框直接用 OCR 每個字的位置（貼筆畫會被別色的字帶偏，例：「母の日」只剩墨綠的「の」）
-            let boxes = if !g.pieces.is_empty() || g.unchanged || g.slant.is_some() || g.run.is_some() {
+            let boxes =
+                if !g.pieces.is_empty() || g.unchanged || g.slant.is_some() || g.run.is_some() {
                 g.boxes.clone()
             } else if g.region {
-                g.boxes.iter().flat_map(|b| glyph::rows_in_region(original, b)).collect()
+                    g.boxes
+                        .iter()
+                        .flat_map(|b| glyph::rows_in_region(original, b))
+                        .collect()
             } else {
                 let others: Vec<Rect> = groups
                     .iter()
                     .enumerate()
-                    .flat_map(|(j, o)| o.boxes.iter().filter(move |_| j != i).chain(&o.keep).copied())
+                        .flat_map(|(j, o)| {
+                            o.boxes
+                                .iter()
+                                .filter(move |_| {
+                                    j != i
+                                        && !(o.unchanged
+                                            && compact_text(&g.zh)
+                                                .contains(&compact_text(&o.zh)))
+                                })
+                                .chain(&o.keep)
+                                .copied()
+                        })
                     .collect();
-                g.boxes.iter().map(|b| glyph::clip_to_neighbours(glyph::refine_line(original, b), b, &others)).collect()
+                    g.boxes
+                        .iter()
+                        .map(|b| {
+                            glyph::clip_to_neighbours(glyph::refine_line(original, b), b, &others)
+                        })
+                        .collect()
             };
-            Group { boxes, region: false, ..g.clone() }
+            Group {
+                boxes,
+                region: false,
+                ..g.clone()
+            }
         })
         .collect()
 }
@@ -149,14 +433,66 @@ pub struct Colors {
     pub per_box: Vec<Vec<[u8; 3]>>,
     /// 原字筆畫粗（筆畫佔字框 HEAVY_COVERAGE 以上）
     pub heavy: Vec<bool>,
+    /// 裁示 56：原字筆畫細（細體），畫字用細體
+    pub light: Vec<bool>,
+    /// 裁示 56：混色行的數字筆畫粗，數字用粗體
+    pub number_bold: Vec<bool>,
+    /// 每組的第二種字色（混色行數字色）
+    pub second: Vec<Option<[u8; 3]>>,
+    /// 每組實測原字墨跡高與筆畫中心（量測制）
+    pub measured: Vec<(Option<f32>, Option<f32>)>,
 }
 
 /// 原字筆畫佔字框的比例到這裡就算粗體（實測：粗體 0.21～0.38、明體細字 0.14～0.15；「各種4袋入り」0.38，Claude 判成細體）
 const HEAVY_COVERAGE: f32 = 0.25;
 
+/// 裁示 56：筆畫寬÷字高的門檻（實測 Noto Sans TC 細體約 0.06、一般 0.08～0.09、粗體 0.14～0.20；
+/// 取中點。B0HFJBNHFL 圖 7 原圖：細副標 0.077、粗標題 0.12～0.15）
+const BOLD_STROKE: f32 = 0.1275;
+const LIGHT_STROKE: f32 = 0.0725;
+
 /// 原字筆畫粗的組改用粗體（只會細→粗；表格本來就粗體）
-pub fn with_weights(groups: &[Group], heavy: &[bool]) -> Vec<Group> {
-    groups.iter().zip(heavy.iter().chain(std::iter::repeat(&false))).map(|(g, h)| Group { bold: g.bold || *h, ..g.clone() }).collect()
+pub fn with_weights(groups: &[Group], heavy: &[bool], light: &[bool], number_bold: &[bool]) -> Vec<Group> {
+    groups
+        .iter()
+        .zip(heavy.iter().chain(std::iter::repeat(&false)))
+        .zip(light.iter().chain(std::iter::repeat(&false)))
+        .zip(number_bold.iter().chain(std::iter::repeat(&false)))
+        .map(|(((g, h), l), n)| Group {
+            number_bold: *n,
+            bold: g.bold || *h,
+            light: *l && !(g.bold || *h),
+            ..g.clone()
+        })
+        .collect()
+}
+
+/// 把擦字實測的原字高/中心填進各組（量測制：字級照量的，不照框高推估）
+pub fn with_measured(groups: &[Group], measured: &[(Option<f32>, Option<f32>)]) -> Vec<Group> {
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let (h, c) = measured.get(i).copied().unwrap_or((None, None));
+            Group {
+                ink_height: h.or(g.ink_height),
+                ink_center: c.or(g.ink_center),
+                ..g.clone()
+            }
+        })
+        .collect()
+}
+
+/// 把擦字取樣的第二字色填進各組（畫字時數字照原色）
+pub fn with_second_colors(groups: &[Group], second: &[Option<[u8; 3]>]) -> Vec<Group> {
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| Group {
+            second_color: second.get(i).copied().flatten().or(g.second_color),
+            ..g.clone()
+        })
+        .collect()
 }
 
 /// 做出遮罩與背景，記下每組的字色（之後改譯文只重畫文字圖層）；`groups` 要先經過 `refine`
@@ -166,6 +502,10 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
     let mut per_box = Vec::new();
     let mut marks_bg = Vec::new();
     let mut heavy = Vec::new();
+    let mut light = Vec::new();
+    let mut number_bold = Vec::new();
+    let mut second = Vec::new();
+    let mut measured = Vec::new();
     let main = groups
         .iter()
         .map(|g| {
@@ -173,6 +513,10 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
                 per_box.push(Vec::new());
                 marks_bg.push(Vec::new());
                 heavy.push(false);
+                light.push(false);
+                number_bold.push(false);
+                second.push(None);
+                measured.push((None, None));
                 return [0, 0, 0];
             }
             let pad = |i: usize| match g.pieces.get(i) {
@@ -183,52 +527,149 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
             };
             // 大小字混排：用一般字（字高中位數）判斷是不是大字標題（「各種4袋入り」被「4」撐高，其他字其實不到大字）
             let line_h = |b: &Rect| mixed::median_height(&g.glyphs).unwrap_or(b.height());
-            let marks: Vec<mask::BoxMask> =
-                g.boxes.iter().enumerate().map(|(i, b)| mask::mark_text_sized(original, b, pad(i), line_h(b), &mut mask)).collect();
+            let marks: Vec<mask::BoxMask> = g
+                .boxes
+                .iter()
+                .enumerate()
+                .map(|(i, b)| mask::mark_text_sized(original, b, pad(i), line_h(b), &mut mask))
+                .collect();
             per_box.push(table_text_colors(g, &marks));
             marks_bg.push(marks.iter().map(|m| m.background).collect::<Vec<_>>());
             // 大小字混排的行框被大字撐高，其他字上方是空的；改用每個字自己的框算面積
             let area: i32 = if g.glyphs.is_empty() {
                 g.boxes.iter().map(|b| b.width() * b.height()).sum()
             } else {
-                g.glyphs.iter().map(|b| b.rect.width() * b.rect.height()).sum()
+                g.glyphs
+                    .iter()
+                    .map(|b| b.rect.width() * b.rect.height())
+                    .sum()
             };
             let ink: usize = marks.iter().map(|m| m.pixels).sum();
-            heavy.push(area > 0 && ink as f32 / area as f32 >= HEAVY_COVERAGE);
+            // 裁示 56：粗細看筆畫寬÷字高（擦字遮罩是擴張過的，覆蓋率會把細字判成粗體：圖 7 細副標 0.32 被畫成粗體）；
+            // 量不到筆畫寬才退回覆蓋率
+            let mut strokes: Vec<f32> = marks.iter().filter_map(|m| m.stroke).collect();
+            strokes.sort_by(f32::total_cmp);
+            match strokes.get(strokes.len() / 2) {
+                Some(&s) => {
+                    heavy.push(s >= BOLD_STROKE);
+                    light.push(s < LIGHT_STROKE);
+                }
+                None => {
+                    heavy.push(area > 0 && ink as f32 / area as f32 >= HEAVY_COVERAGE);
+                    light.push(false);
+                }
+            }
+            // 混色行的數字（第二種字色）另外量：比標籤粗就用粗體畫（圖 3 規格列：細標籤＋粗橘數字）
+            let mut seconds: Vec<f32> = marks.iter().filter_map(|m| m.second_stroke).collect();
+            seconds.sort_by(f32::total_cmp);
+            number_bold.push(seconds.get(seconds.len() / 2).is_some_and(|&s| s >= BOLD_STROKE));
+            second.push(marks.iter().filter_map(|m| m.second_color).next());
+            // 量測制：各框實測墨跡高取中位數，中心取墨跡最高那框的
+            let mut hs: Vec<f32> = marks.iter().filter_map(|m| m.ink_height).collect();
+            hs.sort_by(f32::total_cmp);
+            let ink_h = hs.get(hs.len() / 2).copied();
+            let ink_c = marks
+                .iter()
+                .filter(|m| m.ink_height.is_some())
+                .max_by_key(|m| m.pixels)
+                .and_then(|m| m.ink_center);
+            measured.push((ink_h, ink_c));
             // 組的字色取筆畫最多的那個框（避免框內只有標點時取色偏掉）
-            marks.iter().max_by_key(|m| m.pixels).map(|m| m.text_color).unwrap_or([0, 0, 0])
+            marks
+                .iter()
+                .max_by_key(|m| m.pixels)
+                .map(|m| m.text_color)
+                .unwrap_or([0, 0, 0])
         })
         .collect();
-    // 項目符號那塊不擦（遮罩清掉，修補也不動它）
-    for k in groups.iter().flat_map(|g| &g.keep) {
+    // 項目符號、譯文同原文的段（例：2026）不擦：鄰段擦字外擴碰到也清掉，
+    // 否則保留的原文被擦糊（紅筆刷帶上的 2026）
+    // 重複區塊：unchanged 段與要翻譯的段同位置重疊時，保護會擋住擦字
+    // （「10万本」未擦、「萬瓶」疊上），這種 unchanged 框不保護
+    // 保留段被「涵蓋」而放棄保護的條件（2026 消失實例）：鄰段框把保留段
+    // 整個包住不算——鄰段譯文不含保留文字（改良款不含 2026）時必須保護；
+    // 只有譯文已包含保留文字（重畫一份，例：整行譯文含橘數字），或兩框
+    // 大小相近、同位置重複區塊，才放棄保護讓它被擦掉
+    let covered = |b: &Rect, zh: &str| {
+        let bt = compact_text(zh);
+        groups.iter().filter(|g| !g.unchanged).any(|g| {
+            let duplicate = !bt.is_empty() && compact_text(&g.zh).contains(&bt);
+            g.boxes.iter().any(|c| {
+                let overlap = (b.x1.min(c.x1) - b.x0.max(c.x0)).max(0)
+                    * (b.y1.min(c.y1) - b.y0.max(c.y0)).max(0);
+                let b_area = b.width().max(1) * b.height().max(1);
+                let c_area = c.width().max(1) * c.height().max(1);
+                overlap * 4 >= b_area * 3 && (duplicate || overlap * 4 >= c_area * 3)
+            })
+        })
+    };
+    let keep_boxes: Vec<Rect> = groups
+        .iter()
+        .flat_map(|g| {
+            g.keep.iter().copied().chain(if g.unchanged {
+                g.boxes.iter().copied().filter(|b| !covered(b, &g.zh)).collect()
+            } else {
+                Vec::new()
+            })
+        })
+        .collect();
+    for k in &keep_boxes {
         for y in k.y0.max(0)..k.y1.min(h as i32) {
             for x in k.x0.max(0)..k.x1.min(w as i32) {
                 mask.put_pixel(x as u32, y as u32, image::Luma([0]));
             }
         }
     }
-    let colors = Colors { main, per_box, heavy };
+    let colors = Colors {
+        main,
+        per_box,
+        heavy,
+        light,
+        number_bold,
+        second,
+        measured,
+    };
     let flat = flat_fills(original, groups, &marks_bg);
-    let boxes: Vec<Rect> = groups.iter().flat_map(|g| g.boxes.iter().copied()).collect();
+    let boxes: Vec<Rect> = groups
+        .iter()
+        .flat_map(|g| g.boxes.iter().copied())
+        .collect();
     let mut background = inpaint::inpaint(original, &mask, &boxes);
     paint_flat(&mut background, &mask, &flat);
+    // 保留段（2026 等）像素原樣還原：鄰段擦字擴張/修補不許碰（裁示）
+    for k in &keep_boxes {
+        for y in k.y0.max(0)..k.y1.min(h as i32) {
+            for x in k.x0.max(0)..k.x1.min(w as i32) {
+                background.put_pixel(x as u32, y as u32, *original.get_pixel(x as u32, y as u32));
+            }
+        }
+    }
     (mask, background, colors)
 }
 
 /// 畫文字圖層；回傳圖層與排不下的組
 /// 回傳文字圖層與放不下（沒畫）的組序號（依序號比對：兩段譯文相同時不會互相連累）
-pub fn render_text(size: (u32, u32), groups: &[Group], colors: &[[u8; 3]], fonts: &Fonts) -> Result<(RgbaImage, Vec<usize>)> {
+pub fn render_text(
+    size: (u32, u32),
+    groups: &[Group],
+    colors: &[[u8; 3]],
+    fonts: &Fonts,
+) -> Result<(RgbaImage, Vec<usize>)> {
     let mut layer = RgbaImage::new(size.0, size.1);
     let mut overflow = Vec::new();
     let mut runs_done = Vec::new();
     // 同列緊接的段合成一行、上下相鄰的段落行字級一致（序號不變，overflow 照舊對應 groups）
-    let groups = &paragraph::auto_runs(groups);
+    // 先清單正規化再合併同列段：碎段先被標成 run 的話清單正規化會
+    // 跳過它們，字級一致/中位墨跡高套不到碎段列（圖10）
+    let groups = &paragraph::auto_runs(&paragraph::normalize_lists(
+        &paragraph::clip_to_glyph_span(groups),
+    ));
     let caps = paragraph::caps(groups, fonts);
     for (i, (g, color)) in groups.iter().zip(colors).enumerate() {
         if g.unchanged {
             continue;
         }
-        let font = fonts.get(g.face, g.bold)?;
+        let font = fonts.for_group(g)?;
         if let Some(run) = g.run {
             if !runs_done.contains(&run) {
                 runs_done.push(run);
@@ -245,7 +686,11 @@ pub fn render_text(size: (u32, u32), groups: &[Group], colors: &[[u8; 3]], fonts
         if !g.pieces.is_empty() {
             // 表格：每格各畫各的；任一格放不下就整組列為排不下
             for (k, (piece, rect)) in g.pieces.iter().zip(&g.boxes).enumerate() {
-                let align = if piece.center { Align::Center } else { Align::Left };
+                let align = if piece.center {
+                    Align::Center
+                } else {
+                    Align::Left
+                };
                 let c = g.box_colors.get(k).copied().unwrap_or(*color);
                 match typeset::layout(&font, &piece.text, std::slice::from_ref(rect), align) {
                     Some(layout) => typeset::draw(&mut layer, &font, &layout, c),
@@ -258,11 +703,25 @@ pub fn render_text(size: (u32, u32), groups: &[Group], colors: &[[u8; 3]], fonts
         // 大小字混排（例：「各種4袋入り」的「4」大一號）；排不下就退回一般排字
         let mixed = match (g.boxes.as_slice(), g.glyphs.is_empty()) {
             // 已存的舊資料可能有不算混排的字框：畫的時候再判一次
-            ([line], false) if mixed::is_mixed(&g.glyphs) => mixed::layout(&font, &g.zh, line, &g.glyphs, g.align),
+            ([line], false) if mixed::is_mixed(&g.glyphs) => {
+                mixed::layout_capped(&font, &g.zh, line, &g.glyphs, g.align, caps[i], g.ink_height)
+            }
             _ => None,
         };
-        match mixed.or_else(|| typeset::layout_capped(&font, &g.zh, &g.boxes, g.align, caps[i])) {
-            Some(layout) => typeset::draw(&mut layer, &font, &layout, *color),
+        match mixed.or_else(|| {
+            typeset::layout_measured(
+                &font,
+                &g.zh,
+                &g.boxes,
+                g.align,
+                caps[i].min(mixed::glyph_cap(&g.glyphs)),
+                g.ink_height,
+                g.ink_center,
+            )
+        }) {
+            Some(layout) => {
+                typeset::draw_colored(&mut layer, (&font, &fonts.for_numbers(g)?), &layout, *color, g.second_color)
+            }
             None => overflow.push(i),
         }
     }
@@ -277,27 +736,69 @@ fn table_text_colors(g: &Group, marks: &[mask::BoxMask]) -> Vec<[u8; 3]> {
         return own;
     }
     let is_body = |i: usize| g.pieces.get(i).is_some_and(|p| !p.center);
-    let body = mask::median_color(own.iter().enumerate().filter(|(i, _)| is_body(*i)).map(|(_, c)| *c).collect());
-    own.iter().enumerate().map(|(i, c)| if is_body(i) { body } else { *c }).collect()
+    let body = mask::median_color(
+        own.iter()
+            .enumerate()
+            .filter(|(i, _)| is_body(*i))
+            .map(|(_, c)| *c)
+            .collect(),
+    );
+    own.iter()
+        .enumerate()
+        .map(|(i, c)| if is_body(i) { body } else { *c })
+        .collect()
 }
 
 /// 表格內容格（非表頭）擦掉的位置直接填背景色：底色是平的，用修補抹開會把旁邊的框線、深色表頭帶進來變灰影。
 /// 背景色取整張表各內容格背景的中位數（第一列、最後一列外圈貼著深色表頭與框線，單格取色會偏灰）
-fn flat_fills(original: &RgbaImage, groups: &[Group], backgrounds: &[Vec<[u8; 3]>]) -> Vec<(Rect, [u8; 3])> {
-    groups
+fn flat_fills(
+    original: &RgbaImage,
+    groups: &[Group],
+    backgrounds: &[Vec<[u8; 3]>],
+) -> Vec<(Rect, [u8; 3])> {
+    // 大字深色平底（攜帶圖標題）：修補會拿橘字暗暈當來源填成橘糊塊，
+    // 遮罩內直接填實測背景色
+    let dark_big: Vec<(Rect, [u8; 3])> = groups
+        .iter()
+        .zip(backgrounds)
+        .filter(|(g, _)| g.pieces.is_empty() && !g.unchanged)
+        .flat_map(|(g, bgs)| {
+            g.boxes.iter().zip(bgs.iter()).filter_map(|(b, bg)| {
+                let luma = 0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32;
+                let sat = bg.iter().max().unwrap_or(&0) - bg.iter().min().unwrap_or(&0);
+                // 裁示 56：框周圍是照片（熊毛、樹林）就不塗：整塊單色就是使用者看到的深色方塊，交給一般修補
+                (b.height() >= 80 && luma < 80.0 && sat < 60 && !inpaint::ring_is_textured(original, b))
+                    .then_some((b.expand_by(mask::PAD), *bg))
+            }).collect::<Vec<_>>()
+        })
+        .collect();
+    let table: Vec<(Rect, [u8; 3])> = groups
         .iter()
         .zip(backgrounds)
         .flat_map(|(g, bgs)| {
-            let body: Vec<(Rect, [u8; 3])> =
-                g.pieces.iter().zip(&g.boxes).zip(bgs).filter(|((p, _), _)| !p.center).map(|((_, b), c)| (*b, *c)).collect();
+            let body: Vec<(Rect, [u8; 3])> = g
+                .pieces
+                .iter()
+                .zip(&g.boxes)
+                .zip(bgs)
+                .filter(|((p, _), _)| !p.center)
+                .map(|((_, b), c)| (*b, *c))
+                .collect();
             let color = mask::median_color(body.iter().map(|(_, c)| *c).collect());
-            let headers: Vec<Rect> = g.pieces.iter().zip(&g.boxes).filter(|(p, _)| p.center).map(|(_, b)| *b).collect();
+            let headers: Vec<Rect> = g
+                .pieces
+                .iter()
+                .zip(&g.boxes)
+                .filter(|(p, _)| p.center)
+                .map(|(_, b)| *b)
+                .collect();
             body.into_iter()
                 .map(move |(b, _)| (b.expand_by(TABLE_PAD), color))
                 .chain(headers.into_iter().flat_map(|b| header_rows(original, &b)))
                 .collect::<Vec<_>>()
         })
-        .collect()
+        .collect();
+    dark_big.into_iter().chain(table).collect()
 }
 
 /// 表頭格逐列填色：取同一列、格子左右外側幾個像素的中位數。表頭第二行常壓在深色表頭與白色內容的交界，
@@ -307,7 +808,8 @@ fn header_rows(original: &RgbaImage, b: &Rect) -> Vec<(Rect, [u8; 3])> {
     let r = b.expand_by(TABLE_HEADER_PAD);
     (r.y0.max(0)..r.y1.min(h as i32))
         .map(|y| {
-            let side = (r.x0 - HEADER_SAMPLE - 1..r.x0 - 1).chain(r.x1 + 1..r.x1 + HEADER_SAMPLE + 1);
+            let side =
+                (r.x0 - HEADER_SAMPLE - 1..r.x0 - 1).chain(r.x1 + 1..r.x1 + HEADER_SAMPLE + 1);
             let samples = side
                 .filter(|x| *x >= 0 && *x < w as i32)
                 .map(|x| {
@@ -315,7 +817,15 @@ fn header_rows(original: &RgbaImage, b: &Rect) -> Vec<(Rect, [u8; 3])> {
                     [p[0], p[1], p[2]]
                 })
                 .collect();
-            (Rect { x0: r.x0, y0: y, x1: r.x1, y1: y + 1 }, mask::median_color(samples))
+            (
+                Rect {
+                    x0: r.x0,
+                    y0: y,
+                    x1: r.x1,
+                    y1: y + 1,
+                },
+                mask::median_color(samples),
+            )
         })
         .collect()
 }
@@ -340,7 +850,13 @@ pub fn with_box_colors(groups: &[Group], per_box: &[Vec<[u8; 3]>]) -> Vec<Group>
     groups
         .iter()
         .enumerate()
-        .map(|(i, g)| Group { box_colors: per_box.get(i).cloned().unwrap_or_else(|| g.box_colors.clone()), ..g.clone() })
+        .map(|(i, g)| Group {
+            box_colors: per_box
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| g.box_colors.clone()),
+            ..g.clone()
+        })
         .collect()
 }
 
@@ -360,11 +876,23 @@ pub fn composite(background: &RgbaImage, text: &RgbaImage) -> RgbaImage {
 pub fn retext(original: &RgbaImage, groups: &[Group], fonts: &Fonts) -> Result<Layers> {
     let groups = &with_box_colors(&refine(original, groups), &[]);
     let (mask, background, colors) = erase(original, groups);
-    let groups = &with_weights(&with_box_colors(groups, &colors.per_box), &colors.heavy);
+    let groups = &with_measured(
+        &with_second_colors(
+            &with_weights(&with_box_colors(groups, &colors.per_box), &colors.heavy, &colors.light, &colors.number_bold),
+            &colors.second,
+        ),
+        &colors.measured,
+    );
     let (text, overflow) = render_text(original.dimensions(), groups, &colors.main, fonts)?;
     let overflow = overflow.iter().map(|i| groups[*i].zh.clone()).collect();
     let composite = composite(&background, &text);
-    Ok(Layers { mask, background, text, composite, overflow })
+    Ok(Layers {
+        mask,
+        background,
+        text,
+        composite,
+        overflow,
+    })
 }
 
 #[cfg(test)]

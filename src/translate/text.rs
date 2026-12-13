@@ -14,8 +14,8 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-/// 給 `--json-schema`：三個字串欄位，不可多也不可少
-pub const TEXT_SCHEMA: &str = r#"{"type":"object","properties":{"features":{"type":"string"},"specs":{"type":"string"},"description":{"type":"string"}},"required":["features","specs","description"],"additionalProperties":false}"#;
+/// 給 `--json-schema`：三段譯文＋五個 SEO 欄位，不可多也不可少
+pub const TEXT_SCHEMA: &str = r#"{"type":"object","properties":{"features":{"type":"string"},"specs":{"type":"string"},"description":{"type":"string"},"title_zh":{"type":"string"},"seo_title":{"type":"string"},"seo_description":{"type":"string"},"handle_keywords":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}},"required":["features","specs","description","title_zh","seo_title","seo_description","handle_keywords","tags"],"additionalProperties":false}"#;
 
 const INSTRUCTIONS: &str = "把下面三個資料區段裡的日文商品資料，翻成台灣慣用的繁體中文，分別放進 JSON 的 features、specs、description。
 規則：
@@ -24,7 +24,14 @@ const INSTRUCTIONS: &str = "把下面三個資料區段裡的日文商品資料�
 3. 數字、型號（英數字串）、英文單位維持原樣，不換算、不省略、不四捨五入；全形英數可改成半形。
    原文的阿拉伯數字一律保留為阿拉伯數字，不可改寫成國字（例：「１個」寫「1 個」，不寫「一個」）。
 4. 品牌、商品名稱的片假名要譯成中文，或改用該品牌的英文原名；譯文不可留下任何平假名或片假名。
-5. 空白的區段回傳空字串。只輸出譯文，不加任何說明。";
+5. 空白的區段回傳空字串。只輸出譯文，不加任何說明。
+另外依 title 區段的原標題與三段原文，產出五個 SEO 欄位：
+6. title_zh：繁中商品標題（品牌＋品名＋關鍵規格），60 字以內。
+7. seo_title：搜尋結果標題，重要關鍵字在前，60 字以內，不可與 title_zh 整句相同（可多帶一個規格或用途詞）。
+8. seo_description：一到兩句完整句子（是什麼、給誰用、一個具體規格），70～160 字，不含價格與運費。
+9. handle_keywords：3～6 個小寫英文字以 - 連接（品牌英文名可用）。
+10. tags：5～8 個繁中標籤（品類、用途、材質、產地），每個 20 字以內、不重複。
+SEO 規則：只能用原文事實重組，不可新增功效宣稱；用台灣人搜尋的詞（例：「化妝刷」不用生造詞）；不可出現進貨來源字樣（Amazon、樂天等）；不可留假名或簡體字。";
 
 /// 商品說明的三個段落（標題由爬蟲產生，本身已是中文，不送去翻譯）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +99,8 @@ pub fn source_hash(text: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct TextJob {
     pub source_url: String,
+    /// 抓到的日文原標題（SEO 產出 title_zh 的來源）
+    pub title: String,
     pub description_text: String,
     pub ids: Option<ProductIds>,
     /// 重翻：忽略快取
@@ -108,6 +117,8 @@ pub struct TextOutcome {
     pub failed: usize,
     /// 和上次翻譯時不同的識別值
     pub mismatches: Vec<&'static str>,
+    /// SEO 產出驗證不合格的原因（合格或未呼叫時 None）；不合格走備援
+    pub seo_error: Option<String>,
     /// 呼叫失敗時的錯誤種類與訊息
     pub cli_error: Option<(ErrorKind, String)>,
     /// Claude 執行次數（含重試）與額度換算金額（Pro 方案不另收費）
@@ -131,15 +142,19 @@ impl TextOutcome {
         if !self.called {
             return format!("♻️ 沿用既有翻譯 {} 段（原文與識別值都沒變，未呼叫 Claude）", self.reused);
         }
+        let seo_note = match &self.seo_error {
+            Some(e) => format!("（SEO 產出不合格、改用備援：{}）", e),
+            None => String::new(),
+        };
         if self.failed > 0 {
             return format!(
-                "❌ 翻譯驗證未通過 {} 段、待審 {} 段{}（原因已存檔，可按「重翻」）",
-                self.failed, self.drafts, changed
+                "❌ 翻譯驗證未通過 {} 段、待審 {} 段{}{}（原因已存檔，可按「重翻」）",
+                self.failed, self.drafts, changed, seo_note
             );
         }
         format!(
-            "✅ 已翻成繁中並存檔：待審 {} 段、沿用 {} 段{}（Claude 執行 {} 次，額度約 US${:.2}，Pro 方案不另收費）",
-            self.drafts, self.reused, changed, self.attempts, self.cost_usd
+            "✅ 已翻成繁中並存檔：待審 {} 段、沿用 {} 段{}{}（Claude 執行 {} 次，額度約 US${:.2}，Pro 方案不另收費）",
+            self.drafts, self.reused, changed, seo_note, self.attempts, self.cost_usd
         )
     }
 }
@@ -195,14 +210,12 @@ fn plan(conn: &Connection, job: &TextJob) -> anyhow::Result<Plan> {
     Ok(Plan { product_key, todo, reused, mismatches })
 }
 
-fn build_prompt(todo: &[Todo]) -> String {
-    let blocks: Vec<String> = Section::ALL
-        .iter()
-        .map(|s| {
-            let text = todo.iter().find(|t| t.section == *s).map_or("", |t| t.source.as_str());
-            wrap_source(s.key(), text)
-        })
-        .collect();
+fn build_prompt(todo: &[Todo], title: &str) -> String {
+    let mut blocks = vec![wrap_source("title", title)];
+    blocks.extend(Section::ALL.iter().map(|s| {
+        let text = todo.iter().find(|t| t.section == *s).map_or("", |t| t.source.as_str());
+        wrap_source(s.key(), text)
+    }));
     format!("{}\n\n{}", INSTRUCTIONS, blocks.join("\n"))
 }
 
@@ -214,8 +227,9 @@ fn report_for(source: &str, translation: &str) -> super::validate::Report {
     report
 }
 
-/// 翻譯回來：每段經 P2 驗證後存檔；回傳（draft 數, failed 數）
-fn save_output(conn: &Connection, plan: &Plan, output: &TextOutput, model: &str) -> anyhow::Result<(usize, usize)> {
+/// 翻譯回來：每段經 P2 驗證後存檔，SEO 五欄驗證合格才存 product_seo；
+/// 回傳（draft 數, failed 數, SEO 不合格原因）
+fn save_output(conn: &Connection, plan: &Plan, output: &TextOutput, model: &str) -> anyhow::Result<(usize, usize, Option<String>)> {
     let (mut drafts, mut failed) = (0, 0);
     for t in &plan.todo {
         let zh = t.section.pick(output);
@@ -235,7 +249,21 @@ fn save_output(conn: &Connection, plan: &Plan, output: &TextOutput, model: &str)
             model,
         })?;
     }
-    Ok((drafts, failed))
+    let seo_errors = super::seo::validate_seo(output);
+    let seo_error = if seo_errors.is_empty() {
+        crate::db::product_seo_store::save_product_seo(conn, &plan.product_key, &crate::db::product_seo_store::ProductSeo {
+            title_zh: output.title_zh.clone(),
+            seo_title: output.seo_title.clone(),
+            seo_description: output.seo_description.clone(),
+            handle_keywords: output.handle_keywords.clone(),
+            tags: output.tags.clone(),
+        }, model)?;
+        None
+    } else {
+        crate::db::product_seo_store::delete_product_seo(conn, &plan.product_key)?;
+        Some(seo_errors.iter().map(|f| f.message.as_str()).collect::<Vec<_>>().join("；"))
+    };
+    Ok((drafts, failed, seo_error))
 }
 
 /// 呼叫失敗：離線存 pending（等連線恢復），其他存 failed；舊翻譯仍有效的段落不覆蓋
@@ -279,15 +307,16 @@ pub async fn translate_text(
     }
     on_status(format!("⏳ 正在請 Claude 翻譯商品文字（{} 段）...", plan.todo.len()));
     outcome.called = true;
-    let result = call(config, &build_prompt(&plan.todo), Some(TEXT_SCHEMA), parse_text_output).await;
+    let result = call(config, &build_prompt(&plan.todo, &job.title), Some(TEXT_SCHEMA), parse_text_output).await;
     let conn = open(db_path)?;
     let saved = match result {
         Ok(ok) => {
             outcome.attempts = ok.attempts;
             outcome.cost_usd = ok.cost_usd;
-            save_output(&conn, &plan, &ok.value, &config.model).map(|(d, f)| {
+            save_output(&conn, &plan, &ok.value, &config.model).map(|(d, f, seo_error)| {
                 outcome.drafts = d;
                 outcome.failed = f;
+                outcome.seo_error = seo_error;
             })
         }
         Err(fail) => {

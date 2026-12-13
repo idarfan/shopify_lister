@@ -110,3 +110,9 @@
 ## 給 S2 的備註
 
 - （S2 已處理）`DOM.setFileInputFiles` 的路徑是 Chrome（Windows 端）讀檔：Windows 版改用 `std::path::absolute`（不加 `\\?\` 前綴），WSL 端用 `wslpath -w`。見上方「S2 實測結果」。
+
+## SEO 區塊（SEO-0 探勘，2026-12-13）
+- 區塊名稱「搜尋引擎產品資訊」（region/heading），右上角鉛筆「編輯」按鈕展開（aria-expanded），就地展開；其他區塊也有「編輯」，定位須限定 region 內。
+- 三欄標籤：SEO 標題＝「頁面標題」（計數 /70）、SEO 描述＝「Meta 描述」（/160）、Handle＝「網址控制代碼」（欄內前綴 products/）。
+- 廠商/類型/標籤：popover + searchbox（placeholder「搜尋或新增…」），新值出現「新增「值」」按鈕（SEO-3 用）。
+- SEO-3（2026-12-13 實作，未實機驗）：廠商/類型/標籤以 `s-internal-search-field[label=…]` 定位，點觸發開 popover，搜尋框以 placeholder「搜尋或新增廠商/產品類型/標籤」定位，輸入後選既有選項（精確比對）或點「新增「值」」，Escape 關閉後讀回欄位文字驗證。popover 是否為 portal、選完是否自動關閉、標籤 chip 是否在 host shadow 內，待實機驗證。

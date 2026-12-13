@@ -1,6 +1,8 @@
 //! web-fill：經 9222 CDP 開 Shopify 後台「新增商品」頁，把商品資料直接填進網頁。
 //! 規格：SPEC-web-fill.md；頁面結構：docs/shopify-new-product-dom.md。
-//! 只填不存：不點任何按鈕，分頁留給使用者檢查後自己按「儲存」（使用者裁示 1）。
+//! 只填不存：不點儲存／發佈，分頁留給使用者檢查後自己按「儲存」（使用者裁示 1）。
+//! 例外（SEO-1／SEO-3，2026-12-13 裁示）：可點開「搜尋引擎產品資訊」編輯區填 SEO 三欄，
+//! 以及廠商／類型／標籤的 popover 選取（搜尋、選既有值或點「新增」建立新值）；仍不點儲存。
 
 mod admin_api;
 mod cleanup;
@@ -14,7 +16,7 @@ pub use cleanup::{cleanup_pending_on_startup, pending_cleanup_count};
 // FillProgress 由本檔定義、經 shopify 對外提供
 use std::path::PathBuf;
 use tokio::task::JoinHandle;
-use crate::models::{build_shopify_61_fields, markdown_to_shopify_html, ListedProduct};
+use crate::models::{build_shopify_61_fields_with_seo, description_html_with_summary, image_alt_text, markdown_to_shopify_html, ListedProduct, SeoInputs};
 use anyhow::{anyhow, Context, Result};
 use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
@@ -31,7 +33,7 @@ const FILL_JS: &str = include_str!("js/new_product_fill.js");
 /// 等待新增商品頁就緒的上限（S0 實測 8～16 秒）
 const PAGE_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_INTERVAL: Duration = Duration::from_millis(500);
-const EVAL_TIMEOUT: Duration = Duration::from_secs(5);
+const EVAL_TIMEOUT: Duration = Duration::from_secs(90); // SEO-3 popover 逐值等待（廠商/類型/多個標籤）
 const NEW_TAB_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 被導到登入頁以外的頁面時，持續多久才判定（避免載入途中短暫經過其他網址就誤判）
@@ -100,6 +102,14 @@ struct FillPayload {
     weight: Option<String>,
     /// 庫存數量（61 欄 #31，預設 5；2026-12-03 使用者裁示：直接帶進網頁）
     inventory: Option<String>,
+    /// SEO 三欄（61 欄 #44／#45／#1 最終值，SEO-1）；圖片上傳後才填
+    seo_title: Option<String>,
+    seo_description: Option<String>,
+    handle: Option<String>,
+    /// 廠商／類型／標籤（61 欄 #4／#6／#7 最終值，SEO-3）；None／空清單不填
+    vendor: Option<String>,
+    product_type: Option<String>,
+    tags: Vec<String>,
 }
 
 fn failed_field(field: &str, detail: &str) -> FieldFillResult {
@@ -126,10 +136,24 @@ const OVERRIDE_BODY: usize = 3;
 const OVERRIDE_PRICE: usize = 19;
 const OVERRIDE_GRAMS: usize = 35;
 const FIELD_INVENTORY: usize = 31;
+const FIELD_HANDLE: usize = 1;
+const FIELD_ALT: usize = 41;
+const FIELD_VENDOR: usize = 4;
+const FIELD_TYPE: usize = 6;
+const FIELD_TAGS: usize = 7;
+const FIELD_SEO_TITLE: usize = 44;
+const FIELD_SEO_DESC: usize = 45;
+
+/// 這件商品的 SEO 輸入：product_seo 翻譯產出＋圖片「標題」譯文（讀不到走備援，不擋填寫）
+fn seo_inputs(product: &ListedProduct) -> SeoInputs {
+    crate::db::open_db(std::path::Path::new(crate::db::DB_PATH))
+        .map(|conn| crate::db::product_seo_store::seo_inputs(&conn, &product.amazon_url, &product.image_urls))
+        .unwrap_or_default()
+}
 
 /// 61 欄表格目前的值（含覆寫值與預設值，與 UI、CSV 一致）
 fn field_61_value(product: &ListedProduct, idx: usize) -> String {
-    build_shopify_61_fields(
+    build_shopify_61_fields_with_seo(
         &product.title,
         &product.description_text,
         product.final_price_twd,
@@ -137,6 +161,7 @@ fn field_61_value(product: &ListedProduct, idx: usize) -> String {
         &product.image_urls,
         &product.amazon_url,
         &product.shopify_field_overrides,
+        &seo_inputs(product),
     )
     .into_iter()
     .find(|r| r.index == idx)
@@ -156,13 +181,26 @@ fn override_of(product: &ListedProduct, idx: usize) -> Option<&str> {
     product.shopify_field_overrides.get(&idx).map(|s| s.trim())
 }
 
-/// 描述：與 CSV 匯出相同規則（含 `<` 視為 HTML，否則當 Markdown 轉換）
+/// 描述：與 CSV 匯出相同規則（含 `<` 視為 HTML，否則當 Markdown 轉換）；
+/// 無覆寫時開頭加摘要（SEO-3），有覆寫歸使用者不加
 fn effective_html(product: &ListedProduct) -> String {
     match override_of(product, OVERRIDE_BODY) {
         Some(ov) if ov.contains('<') => ov.to_owned(),
         Some(ov) => markdown_to_shopify_html(ov),
-        None => markdown_to_shopify_html(&product.description_text),
+        None => description_html_with_summary(&product.description_text, &seo_inputs(product)),
     }
+}
+
+/// 61 欄 #7 標籤字串拆成逐個標籤（逗號／頓號／分號分隔，去空白、去重複、保序）
+fn split_tags(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in raw.split([',', '，', '、', ';', '；']) {
+        let t = t.trim();
+        if !t.is_empty() && !out.iter().any(|x| x == t) {
+            out.push(t.to_owned());
+        }
+    }
+    out
 }
 
 /// 售價：覆寫值去掉千分位逗號後須為正數，照輸入填（不四捨五入）；沒有覆寫則用算好的台幣售價取整數
@@ -216,12 +254,19 @@ fn build_fill_payload(product: &ListedProduct) -> (FillPayload, Vec<FieldFillRes
         .filter_map(|(field, r)| r.as_ref().err().map(|why| failed_field(field, why)))
         .collect();
 
+    let seo = |idx: usize| Some(field_61_value(product, idx)).filter(|v| !v.is_empty());
     let payload = FillPayload {
         title: title.ok(),
         html: Some(effective_html(product)),
         price: price.ok(),
         weight: weight.ok(),
         inventory: inventory.ok(),
+        seo_title: seo(FIELD_SEO_TITLE),
+        seo_description: seo(FIELD_SEO_DESC),
+        handle: seo(FIELD_HANDLE),
+        vendor: seo(FIELD_VENDOR),
+        product_type: seo(FIELD_TYPE),
+        tags: split_tags(&field_61_value(product, FIELD_TAGS)),
     };
     (payload, precheck_failed)
 }
@@ -242,7 +287,14 @@ struct ProbeState {
 }
 
 async fn eval_json<T: DeserializeOwned>(page: &Page, expr: &str) -> Result<T> {
-    let res = timeout(EVAL_TIMEOUT, page.evaluate_expression(expr))
+    // FILL_JS 是 async（等 SEO 區塊展開），要 awaitPromise 才拿得到回傳字串
+    let params = chromiumoxide::cdp::js_protocol::runtime::EvaluateParams::builder()
+        .expression(expr)
+        .await_promise(true)
+        .return_by_value(true)
+        .build()
+        .map_err(|e| anyhow!(e))?;
+    let res = timeout(EVAL_TIMEOUT, page.evaluate_expression(params))
         .await
         .context("頁面 JS 執行逾時")?
         .context("頁面 JS 執行失敗")?;
@@ -372,19 +424,63 @@ async fn fill_page(
     progress(step("填寫標題、描述、售價、重量、庫存"));
 
     let (payload, mut fields) = build_fill_payload(product);
-    let filled: Vec<FieldFillResult> = eval_json(page, &call_js(FILL_JS, &payload)?).await?;
+    // 填寫順序（SEO 規格第 6 節）：基本欄位 → 圖片 → SEO 區塊，SEO 失敗不影響前面
+    let basic = FillPayload {
+        seo_title: None, seo_description: None, handle: None,
+        vendor: None, product_type: None, tags: vec![], ..payload.clone()
+    };
+    let filled: Vec<FieldFillResult> = eval_json(page, &call_js(FILL_JS, &basic)?).await?;
     fields.extend(filled);
+    let handle = payload.handle.clone().unwrap_or_else(|| "jp-item".to_owned());
+    let seo_in = seo_inputs(product);
+    let alts: Vec<String> = match images {
+        Ok(imgs) => imgs
+            .iter()
+            .filter(|img| img.result.is_ok())
+            .map(|img| {
+                if img.index == 1 {
+                    if let Some(ov) = override_of(product, FIELD_ALT) {
+                        return ov.to_owned();
+                    }
+                }
+                image_alt_text(
+                    &product.title,
+                    seo_in.image_titles.get(img.index - 1).and_then(|t| t.as_deref()),
+                    img.index,
+                )
+            })
+            .collect(),
+        Err(_) => vec![],
+    };
     let upload = match images {
-        Ok(images) => Some(images::upload_images(page, images, progress).await),
+        Ok(images) => Some(images::upload_images(page, images, &handle, &alts, progress).await),
         Err(e) => {
             fields.push(failed_field(images::FIELD, &format!("圖片快取失敗：{:#}", e)));
             None
         }
     };
+    // SEO 區塊與廠商/類型/標籤在圖片之後填；JS 失敗也逐欄列出，不擋其他欄位
+    progress(step("填寫廠商、類型、標籤與 SEO 區塊"));
+    let seo_only = FillPayload {
+        title: None, html: None, price: None, weight: None, inventory: None,
+        seo_title: payload.seo_title.clone(),
+        seo_description: payload.seo_description.clone(),
+        handle: payload.handle.clone(),
+        vendor: payload.vendor.clone(),
+        product_type: payload.product_type.clone(),
+        tags: payload.tags.clone(),
+    };
+    match eval_json::<Vec<FieldFillResult>>(page, &call_js(FILL_JS, &seo_only)?).await {
+        Ok(seo_fields) => fields.extend(seo_fields),
+        Err(e) => fields.push(failed_field("SEO", &format!("SEO 區塊填寫失敗：{:#}", e))),
+    }
     let Some(upload) = upload else {
         return Ok(FillOutcome { report: FillReport { fields }, cleanup: None });
     };
     fields.push(upload.field.clone());
+    if let Some(alt) = &upload.alt_field {
+        fields.push(alt.clone());
+    }
     let (cleanup_field, cleanup) = start_cleanup(page, &upload, config).await;
     fields.extend(cleanup_field);
     Ok(FillOutcome { report: FillReport { fields }, cleanup })

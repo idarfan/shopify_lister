@@ -58,7 +58,7 @@ pub fn prompt_section(lines: &[OcrLine], size: Option<(u32, u32)>) -> String {
   表格區塊的ja／zh 照舊是整表文字，lines 給空陣列，region 給整個表（含表頭）的範圍；
   另外用 cells 由上到下列出表頭每一行與每一列的名稱欄 {{ja, zh}}（例：{{ja:「栄養成分表示」, zh:「營養成分標示」}}、{{ja:「エネルギー」, zh:「熱量」}}），
   數字與單位（67kcal、2.3g）不要列，程式保留原圖的數字、只重畫名稱欄。其他區塊 cells 回空陣列。
-- 同一行裡顏色不同的字（例：黑字接橘字）拆成不同區塊，各自指定範圍，各自翻譯；各段譯文依序接起來要是通順的一句（例：「母の日」「ギフト」「ラッピング」→「母親節」「禮品」「包裝」）。
+- 標題同一行裡顏色不同的字（例：黑字接橘字）拆成不同區塊，各自指定範圍，各自翻譯；各段譯文依序接起來要是通順的一句（例：「母の日」「ギフト」「ラッピング」→「母親節」「禮品」「包裝」）。規格清單行例外：整行一個區塊，即使標籤與數字顏色不同也不要拆（拆了數字會重複畫）。
 - 同一個徽章、圓框、標籤裡分成幾行的字要連起來讀，各行譯文接起來是通順的一句（例：「オリジナルカード」「＆」「シール付き」→「原創卡片」「＆」「附貼紙」）。
 - 規格行「名稱:數值」（例：「毛丈:35mm」）整行一個區塊、範圍包含數值，zh 寫「譯名:數值」（例：「毛長:35mm」），不可只翻名稱。
 - 不在任何區塊範圍內的符號（例：行與行之間單獨的「&」「＋」）會原樣留在圖上，zh 不要重複寫。
@@ -106,14 +106,20 @@ pub fn resolve(block: &ImageBlock, lines: &[OcrLine]) -> Result<Option<BlockStyl
         .collect::<Vec<Rect>>();
     // OCR 漏認行頭／行尾的字：框延伸過去，不然漏掉的字不會擦
     let boxes = super::image_missed::cover(boxes, &spans, &found, &block.ja);
-    let keep = bullets_before(&spans, &found);
+    let mut keep = bullets_before(&spans, &found);
+    keep.extend(untranslated_neighbours(&spans, &found, &block.ja));
+    let unit = unit_after_number(&spans, &found, &block.ja).filter(|_| !compact(&block.zh).ends_with(|c: char| c.is_ascii_alphabetic()));
+    keep.extend(unit);
     // 裁示 51：斜字改用每個字的框（逐字擦、沿角度畫），不用整行外框
     if let Some((deg, letters)) = slanted(&spans, &found) {
         return Ok(Some(BlockStyle { keep, slant: Some(deg), vertical: Some(false), ..style(block, letters, false) }));
     }
     let glyphs = glyph_boxes(&spans, &found);
     let vertical = Some(band::tall_boxes(&boxes));
-    Ok(Some(BlockStyle { keep, glyphs, vertical, ..style(block, boxes, false) }))
+    let base = style(block, boxes, false);
+    // 保留原圖單位時數字貼到單位左邊：譯文比原文短，數字才不會跟單位隔一大段（裁示 56）
+    let align = if unit.is_some() && found.len() == 1 { Align::ValueEnd } else { base.align };
+    Ok(Some(BlockStyle { keep, glyphs, vertical, align, ..base }))
 }
 
 fn compact(text: &str) -> String {
@@ -167,6 +173,8 @@ fn style(block: &ImageBlock, boxes: Vec<Rect>, region: bool) -> BlockStyle {
         heading: false,
         slant: None,
         run: None,
+        ink_height: None,
+        ink_center: None,
     }
 }
 
@@ -198,6 +206,62 @@ fn glyph_boxes(spans: &[LineSpan], lines: &[&OcrLine]) -> Vec<GlyphBox> {
 const BULLETS: &str = "・●•◆◇■□※▼▲★☆○◎";
 
 /// 每段範圍前一個字是項目符號的，記下它的位置（擦字時避開）
+/// 裁示 56：同一行緊接在範圍前後、但不屬於這段原文的字（例：「2026改良モデル」Claude 只取「改良モデル」，
+/// 「2026」不在任何區塊）不可擦：擦字外擴、框貼筆畫都會吃進去，「2026」就不見了。
+/// 只保護含英數或兩個字以上的字：單一假名／漢字可能是 OCR 認錯的原文（「デ」認成「テ」），不保護。
+/// 字跟範圍之間的空隙（一個字高以內）也保護：OCR 漏認的字在那裡（實例：圖 10「300ml」只認出「l」，「m」被擦掉）
+fn untranslated_neighbours(spans: &[LineSpan], lines: &[&OcrLine], ja: &str) -> Vec<Rect> {
+    let ja = compact(ja);
+    spans
+        .iter()
+        .zip(lines)
+        .flat_map(|(s, l)| [(s, l, s.from.checked_sub(1)), (s, l, Some(s.to + 1))])
+        .flat_map(|(s, l, i)| {
+            let i = i?;
+            let t = compact(&l.words.get(i)?.t);
+            let real = t.chars().any(|c| c.is_ascii_alphanumeric()) || t.chars().count() >= 2;
+            let bullet = t.chars().count() == 1 && t.chars().all(|c| BULLETS.contains(c));
+            if !real || bullet || ja.contains(&t) {
+                return None;
+            }
+            let (word, span) = (l.span_rect(i, i)?, l.span_rect(s.from, s.to)?);
+            let near = |gap: i32| gap > 0 && gap <= word.height().max(span.height());
+            // 字與空隙分成兩塊、邊貼邊：擦字前判斷「壓到其他段」只看字本身，字丟了空隙跟著丟（審查 P19 r2 問題 1）
+            let gap = if i > s.to && near(word.x0 - span.x1) {
+                Some(Rect { x0: span.x1 + GAP_PAD, x1: word.x0, ..word })
+            } else if i < s.from && near(span.x0 - word.x1) {
+                Some(Rect { x0: word.x1, x1: span.x0 - GAP_PAD, ..word })
+            } else {
+                None
+            };
+            Some(std::iter::once(word).chain(gap.filter(|g| g.x1 > g.x0)))
+        })
+        .flatten()
+        .collect()
+}
+
+/// 保護空隙時跟範圍留的距離：等於擦字時字框外擴的寬度（`mask::PAD`），
+/// 範圍自己的筆畫光暈照常擦得到，保護只從擦字範圍外開始（審查 P19 r1 質詢 2）
+const GAP_PAD: i32 = crate::retext::mask::PAD;
+
+/// 裁示 56：原文以數字結尾、OCR 那一行數字後面沒字（單位 OCR 沒認出來，Claude 也沒寫進原文）：
+/// 數字右邊留著的是原圖的單位（實例：圖 3、10「内容量：300ml」只剩「300」與殘餘的「l」），不可擦
+fn unit_after_number(spans: &[LineSpan], lines: &[&OcrLine], ja: &str) -> Option<Rect> {
+    let (s, l) = (spans.last()?, lines.get(spans.len() - 1)?);
+    let last = l.words.get(s.to)?;
+    let ends_with_digit = last.t.trim_end().chars().last().is_some_and(|c| c.is_ascii_digit());
+    if s.to + 1 != l.words.len() || !ends_with_digit || !compact(ja).ends_with(&compact(&last.t)) {
+        return None;
+    }
+    let word = l.span_rect(s.to, s.to)?;
+    let line = l.span_rect(s.from, s.to)?;
+    let unit = line.height() * UNIT_WIDTH / 2;
+    Some(Rect { x0: word.x1 + GAP_PAD, x1: word.x1 + GAP_PAD + unit, ..line })
+}
+
+/// 單位保護區寬度：字高的 UNIT_WIDTH/2 倍（「ml」「mm」約一個字寬多一點）
+const UNIT_WIDTH: i32 = 3;
+
 fn bullets_before(spans: &[LineSpan], lines: &[&OcrLine]) -> Vec<Rect> {
     spans
         .iter()

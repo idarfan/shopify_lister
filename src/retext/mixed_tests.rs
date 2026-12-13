@@ -103,3 +103,17 @@ fn tall_brackets_alone_do_not_make_a_line_mixed() {
     ];
     assert!(!is_mixed(&glyphs));
 }
+
+#[test]
+fn value_end_pushes_the_big_number_against_the_kept_unit() {
+    // 裁示 56 實例：B0HFJBNHFL 圖 10「内容量：300ml」，「ml」保留在框右邊（框到 469），譯文「容量:300」較短
+    let fonts = Fonts::load(std::path::Path::new(crate::retext::FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
+    let font = fonts.get(Face::Sans, false).unwrap();
+    let boxes = vec![g("内", 258, 492, 284, 522), g("容", 290, 491, 316, 521), g("量", 323, 492, 350, 521), g(":", 363, 496, 370, 518), g("300", 387, 483, 464, 525)];
+    let line = Rect { x0: 260, y0: 483, x1: 469, y1: 525 };
+    let lay = layout(&font, "容量:300", &line, &boxes, Align::ValueEnd).expect("排得下");
+    let last = lay.glyphs.last().unwrap();
+    let end = last.x + font.as_scaled(scale_for_em(&font, last.size.unwrap())).h_advance(font.glyph_id(last.ch));
+    assert!((end - 469.0).abs() < 1.5, "「300」貼到框右緣：{end}");
+    assert!((lay.glyphs[0].x - 260.0).abs() < 1.0, "標籤從框左緣起");
+}

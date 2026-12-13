@@ -6,13 +6,18 @@ use crate::retext::typeset::Align;
 use crate::retext::Face;
 use serde::{Deserialize, Serialize};
 
-/// P4 文字翻譯：一件商品一次呼叫，三個段落
+/// P4 文字翻譯＋SEO-2：一次呼叫產三段譯文與五個 SEO 欄位
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TextOutput {
     pub features: String,
     pub specs: String,
     pub description: String,
+    pub title_zh: String,
+    pub seo_title: String,
+    pub seo_description: String,
+    pub handle_keywords: String,
+    pub tags: Vec<String>,
 }
 
 /// P5 圖片文字翻譯：一張原圖一次呼叫。P6 使用者裁示：先判斷圖片類型與理由

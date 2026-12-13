@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"主視窗與大圖視窗的基本權限：invoke commands、listen events、拖放檔案","identifier":"default","permissions":["core:default","core:event:default","core:window:default","core:webview:default"],"windows":["main","viewer-*"]}

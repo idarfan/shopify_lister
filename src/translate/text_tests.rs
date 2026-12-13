@@ -27,7 +27,11 @@ fn envelope(features: &str, specs: &str, description: &str) -> String {
     serde_json::json!({
         "type": "result", "subtype": "success", "is_error": false, "api_error_status": null,
         "result": "", "total_cost_usd": 0.05,
-        "structured_output": { "features": features, "specs": specs, "description": description }
+        "structured_output": { "features": features, "specs": specs, "description": description,
+            "title_zh": "BRITA 濾水壺 2.4L", "seo_title": "BRITA 濾水壺 2.4L 家用推薦",
+            "seo_description": "BRITA 濾水壺容量 2.4L，適合小家庭日常飲水，濾芯過濾雜質與異味，壺身輕巧好拿取，放冰箱門邊也不占空間，是每天喝好水的簡單又安心的選擇。",
+            "handle_keywords": "brita-water-filter-pitcher",
+            "tags": ["濾水壺", "淨水", "廚房用品", "日本選物", "居家"] }
     })
     .to_string()
 }
@@ -41,7 +45,7 @@ fn ids(maker: Option<&str>, item: Option<&str>) -> Option<ProductIds> {
 }
 
 fn job(ids: Option<ProductIds>, force: bool) -> TextJob {
-    TextJob { source_url: URL.into(), description_text: SOURCE.into(), ids, force }
+    TextJob { source_url: URL.into(), title: "ブリタ ポット型浄水器 2.4L".into(), description_text: SOURCE.into(), ids, force }
 }
 
 async fn run(sb: &Sandbox, cfg: &CliConfig, job: &TextJob) -> Result<TextOutcome, String> {
@@ -67,7 +71,7 @@ fn splits_three_sections_and_hashes_after_nfkc() {
 #[test]
 fn prompt_sends_only_sections_to_translate() {
     let todo = vec![Todo { section: Section::Specs, source: "型番：X1".into(), hash: String::new(), keep_on_failure: false }];
-    let prompt = build_prompt(&todo);
+    let prompt = build_prompt(&todo, "原標題");
     assert!(prompt.contains("「万」一律寫成「萬」"));
     assert!(prompt.contains("<<<SOURCE_DATA name=\"specs\">>>\n型番：X1\n"));
     assert!(prompt.contains("<<<SOURCE_DATA name=\"features\">>>\n\n<<<END_SOURCE_DATA>>>"), "不用翻的段落送空白");
@@ -209,4 +213,43 @@ async fn p4_real_call_fixed_texts_all_draft() {
     assert_eq!((first.drafts, first.failed), (3, 0));
     assert!(!second.called);
     assert!(left.is_empty());
+}
+
+fn seo_row(sb: &Sandbox) -> Option<crate::db::product_seo_store::ProductSeo> {
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    crate::db::product_seo_store::load_product_seo(&conn, KEY).unwrap()
+}
+
+#[tokio::test]
+async fn seo_output_saved_and_old_cache_without_seo_not_retranslated() {
+    let sb = Sandbox::new("seo2_saved");
+    let cfg = sb.config(&good_body(), 5_000);
+    let first = run(&sb, &cfg, &job(None, false)).await.unwrap();
+    assert!(first.seo_error.is_none(), "{:?}", first.seo_error);
+    let seo = seo_row(&sb).expect("SEO 產出應存進 product_seo");
+    assert_eq!(seo.title_zh, "BRITA 濾水壺 2.4L");
+    assert_eq!(seo.tags.len(), 5);
+    // 舊快取相容：刪掉 SEO 列後再跑，三段沿用、不呼叫、不報錯（走備援）
+    {
+        let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+        crate::db::product_seo_store::delete_product_seo(&conn, KEY).unwrap();
+    }
+    let second = run(&sb, &cfg, &job(None, false)).await.unwrap();
+    assert!(!second.called && second.seo_error.is_none());
+    assert_eq!(sb.calls(), 1, "舊翻譯不強制重翻");
+    assert!(seo_row(&sb).is_none());
+}
+
+#[tokio::test]
+async fn invalid_seo_marked_failed_and_falls_back() {
+    let sb = Sandbox::new("seo2_bad");
+    // seo_title 含進貨來源字樣 → 整段 SEO 不合格
+    let bad = envelope(ZH_FEATURES, ZH_SPECS, ZH_DESCRIPTION)
+        .replace("BRITA 濾水壺 2.4L 家用推薦", "Amazon 熱銷濾水壺");
+    let cfg = sb.config(&echo(&bad), 5_000);
+    let outcome = run(&sb, &cfg, &job(None, false)).await.unwrap();
+    assert_eq!(outcome.drafts, 3, "三段譯文本身仍合格");
+    assert!(outcome.seo_error.as_deref().unwrap().contains("進貨來源"), "{:?}", outcome.seo_error);
+    assert!(outcome.status_line().contains("改用備援"));
+    assert!(seo_row(&sb).is_none(), "不合格不存 product_seo，61 欄走備援");
 }

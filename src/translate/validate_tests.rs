@@ -1,7 +1,7 @@
 //! P2 驗證規則測試：每條規則都有通過與不通過的案例。
 
 use super::super::numbers::extract;
-use super::super::schema::{parse_image_output, parse_text_output, TextOutput};
+use super::super::schema::{parse_image_output, parse_text_output};
 use super::*;
 
 fn rules(report: &Report) -> Vec<Rule> {
@@ -135,15 +135,15 @@ fn headings_same_or_changed() {
 
 #[test]
 fn text_output_schema() {
-    let good = r#"{"features":"a","specs":"b","description":"c"}"#;
-    assert_eq!(
-        parse_text_output(good).unwrap(),
-        TextOutput { features: "a".into(), specs: "b".into(), description: "c".into() }
-    );
+    let good = r#"{"features":"a","specs":"b","description":"c","title_zh":"t","seo_title":"s","seo_description":"d","handle_keywords":"a-b-c","tags":["x"]}"#;
+    let parsed = parse_text_output(good).unwrap();
+    assert_eq!(parsed.features, "a");
+    assert_eq!(parsed.title_zh, "t");
+    assert_eq!(parsed.tags, ["x"]);
     for bad in [
-        r#"{"features":"a","specs":"b"}"#,                            // 缺欄位
-        r#"{"features":"a","specs":"b","description":"c","x":1}"#,    // 多欄位
-        r#"{"features":1,"specs":"b","description":"c"}"#,            // 型別錯
+        r#"{"features":"a","specs":"b","description":"c"}"#,          // 缺 SEO 欄位
+        r#"{"features":"a","specs":"b","description":"c","title_zh":"t","seo_title":"s","seo_description":"d","handle_keywords":"a-b-c","tags":[],"x":1}"#, // 多欄位
+        r#"{"features":1,"specs":"b","description":"c","title_zh":"t","seo_title":"s","seo_description":"d","handle_keywords":"a-b-c","tags":[]}"#, // 型別錯
         "這不是 JSON",
     ] {
         assert_eq!(parse_text_output(bad).unwrap_err().rule, Rule::Schema, "{}", bad);

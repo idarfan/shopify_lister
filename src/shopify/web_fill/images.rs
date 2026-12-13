@@ -11,7 +11,7 @@ use chromiumoxide::cdp::browser_protocol::dom::SetFileInputFilesParams;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::page::Page;
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::{sleep, Instant};
 
@@ -123,6 +123,8 @@ fn download_failures(images: &[CachedImage]) -> Vec<String> {
 /// 上傳結果：「圖片」欄，加上這次上傳到商店檔案庫的檔案 ID（供清理用）
 pub(super) struct UploadOutcome {
     pub field: FieldFillResult,
+    /// 圖片 alt 設定結果（SEO-1：上傳後以 fileUpdate 寫入；沒上傳就 None）
+    pub alt_field: Option<FieldFillResult>,
     /// 有送出上傳的張數
     pub attempted: usize,
     /// 取得的檔案 ID（可能少於 attempted，見 id_problem）
@@ -133,8 +135,34 @@ pub(super) struct UploadOutcome {
 
 /// 上傳已下載的圖片並等待完成。
 /// 有任何一張下載或上傳失敗就判為失敗（其餘照常上傳，裁示 8），不假裝成功。
-pub(super) async fn upload_images(page: &Page, images: &[CachedImage], progress: Progress<'_>) -> UploadOutcome {
-    let none = |field| UploadOutcome { field, attempted: 0, file_ids: vec![], id_problem: None };
+/// 上傳前把圖複製到暫存目錄改名 `<handle>-01.jpg`（SEO-1 規格第 5 節）；原圖不動。
+/// 回傳暫存檔路徑（與輸入同序）；任一張複製失敗就整批回 Err，由呼叫端退回原檔名上傳並註記。
+pub(super) fn stage_renamed(files: &[&Path], handle: &str, dir: &Path) -> Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(dir).with_context(|| format!("建立上傳暫存目錄失敗：{}", dir.display()))?;
+    let mut out = Vec::new();
+    for (i, src) in files.iter().enumerate() {
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| "jpg".to_owned());
+        let dest = dir.join(format!("{}-{:02}.{}", handle, i + 1, ext));
+        std::fs::copy(src, &dest)
+            .with_context(|| format!("複製上傳暫存檔失敗（{} → {}）", src.display(), dest.display()))?;
+        out.push(dest);
+    }
+    Ok(out)
+}
+
+pub(super) async fn upload_images(
+    page: &Page,
+    images: &[CachedImage],
+    handle: &str,
+    alts: &[String],
+    progress: Progress<'_>,
+) -> UploadOutcome {
+    let none = |field| UploadOutcome { field, alt_field: None, attempted: 0, file_ids: vec![], id_problem: None };
     if images.is_empty() {
         return none(result(false, "商品沒有圖片網址，未上傳".to_owned()));
     }
@@ -146,8 +174,21 @@ pub(super) async fn upload_images(page: &Page, images: &[CachedImage], progress:
     if files.is_empty() {
         return none(result(false, failures.join("；")));
     }
+    // SEO-1：改名上傳（<handle>-01.jpg…）；改名失敗退回原檔名並在結果註記，不擋上傳
+    let stage_dir = std::env::temp_dir().join(format!("shopify_lister_upload_{}", std::process::id()));
+    let (staged, rename_note) = match stage_renamed(&files, handle, &stage_dir) {
+        Ok(paths) => (Some(paths), String::new()),
+        Err(e) => (None, format!("；圖片改名失敗，用原檔名上傳：{:#}", e)),
+    };
+    let upload_files: Vec<&Path> = match &staged {
+        Some(paths) => paths.iter().map(|p| p.as_path()).collect(),
+        None => files.clone(),
+    };
     let capture = FileIdCapture::start(page).await;
-    let uploaded = set_files_and_wait(page, &files, capture.as_ref().ok(), progress).await;
+    let uploaded = set_files_and_wait(page, &upload_files, capture.as_ref().ok(), progress).await;
+    if staged.is_some() {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+    }
     let (file_ids, id_problem) = match capture {
         Ok(c) => {
             let ids = c.finish(files.len(), FILE_ID_WAIT).await;
@@ -158,14 +199,15 @@ pub(super) async fn upload_images(page: &Page, images: &[CachedImage], progress:
         Err(e) => (vec![], Some(format!("無法監看上傳回應：{:#}", e))),
     };
     let field = match uploaded {
-        Ok(detail) if failures.is_empty() => result(true, detail),
-        Ok(detail) => result(false, format!("{}；{}", detail, failures.join("；"))),
+        Ok(detail) if failures.is_empty() => result(true, format!("{}{}", detail, rename_note)),
+        Ok(detail) => result(false, format!("{}{}；{}", detail, rename_note, failures.join("；"))),
         Err(e) => {
             let all: Vec<String> = std::iter::once(format!("{:#}", e)).chain(failures).collect();
             result(false, all.join("；"))
         }
     };
-    UploadOutcome { field, attempted: files.len(), file_ids, id_problem }
+    let alt_field = set_alts(&file_ids, alts).await;
+    UploadOutcome { field, alt_field, attempted: files.len(), file_ids, id_problem }
 }
 
 async fn set_files_and_wait(
@@ -300,4 +342,35 @@ async fn wait_uploaded(page: &Page, stems: &[String]) -> Result<String> {
 /// 已完成張數增加，或媒體區第一次讀到，都算有進度
 pub(super) fn made_progress(prev: Option<&MediaState>, now: &MediaState) -> bool {
     prev.is_none_or(|p| now.uploaded.len() > p.uploaded.len())
+}
+
+/// 上傳後以 Admin API fileUpdate 設定每張圖的 alt（SEO-1）。
+/// 檔案 ID 與 alt 依上傳順序對應；ID 沒收齊或憑證未設定就照實回報失敗，不假裝成功。
+async fn set_alts(file_ids: &[String], alts: &[String]) -> Option<FieldFillResult> {
+    if alts.is_empty() {
+        return None;
+    }
+    let field = |ok, detail| FieldFillResult { field: "圖片 alt".to_owned(), ok, detail };
+    if file_ids.len() != alts.len() {
+        return Some(field(
+            false,
+            format!("只取得 {}／{} 個上傳檔案 ID，alt 未設定", file_ids.len(), alts.len()),
+        ));
+    }
+    let api = match super::admin_api::AdminApi::from_env().await {
+        Ok(api) => api,
+        Err(e) => return Some(field(false, format!("alt 未設定：{:#}", e))),
+    };
+    let items: Vec<(String, String)> = file_ids.iter().cloned().zip(alts.iter().cloned()).collect();
+    let results = api.set_file_alts(&items).await;
+    let failed: Vec<String> = results
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, r))| r.as_ref().err().map(|e| format!("第 {} 張：{}", i + 1, e)))
+        .collect();
+    if failed.is_empty() {
+        Some(field(true, format!("已設定 {} 張圖片 alt", alts.len())))
+    } else {
+        Some(field(false, failed.join("；")))
+    }
 }
