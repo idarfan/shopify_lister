@@ -1,9 +1,12 @@
-// web-fill S1／S3／SEO-1：在 Shopify 新增商品頁填入標題、描述、售價、重量、庫存、SEO 三欄。
+// web-fill S1／S3／SEO-1／SEO-3：在 Shopify 新增商品頁填入標題、描述、售價、重量、
+// 庫存、SEO 三欄、廠商／類型／標籤。
 // 呼叫方式：`(<本檔內容>)(payload)`；payload = { title, html, price, weight, inventory,
-// seo_title, seo_description, handle }，欄位值為 null 表示該欄不填。
+// seo_title, seo_description, handle, vendor, product_type, tags }，
+// 欄位值為 null（tags 為空陣列）表示該欄不填。
 // 回傳 JSON 字串：[{ field, ok, detail }]。
-// 只填不存：不點儲存／發佈（使用者裁示 1）；唯一例外是點開「搜尋引擎產品資訊」
-// 編輯區（SEO-1，2026-12-13 裁示）。
+// 只填不存：不點儲存／發佈（使用者裁示 1）；例外是點開「搜尋引擎產品資訊」
+// 編輯區（SEO-1）與廠商／類型／標籤 popover 的選取／「新增」
+// （SEO-3，皆 2026-12-13 裁示）。
 // 定位方式依 docs/shopify-new-product-dom.md 與 SEO-0 探勘；任一欄失敗不影響其餘欄位。
 async (payload) => {
   const results = [];
@@ -261,6 +264,160 @@ async (payload) => {
         return r;
       });
     }
+  }
+
+  // SEO-3：廠商／類型／標籤是搜尋下拉欄位（SEO-0 探勘）：觸發按鈕開 popover，
+  // 內含 searchbox（placeholder「搜尋或新增廠商/產品類型/標籤」）；輸入值後
+  // 選既有選項，或等「新增「值」」按鈕出現再點建立。只設文字存不進去
+  // （2026-12-03 實測），必須真的點選；點完讀回欄位文字驗證，失敗逐欄回報。
+  const waitFor = async (fn, ms) => {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      const v = fn();
+      if (v) return v;
+      if (Date.now() >= deadline) return null;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
+  const deepText = (el) => {
+    let text = el.textContent || "";
+    if (el.shadowRoot) {
+      for (const child of el.shadowRoot.children) text += " " + deepText(child);
+    }
+    for (const child of el.children || []) {
+      if (child.shadowRoot) text += " " + deepText(child);
+    }
+    return text;
+  };
+  const pressEscape = (el) => {
+    for (const target of [el, document]) {
+      if (!target) continue;
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          code: "Escape",
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    }
+  };
+  // 搜尋框設值不派 blur（失焦可能關掉 popover）
+  const setSearchValue = (el, value) => {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    ).set;
+    el.focus();
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+  };
+  const findSearchBox = (placeholderWords) =>
+    deepAll(document, []).find(
+      (el) =>
+        el.tagName === "INPUT" &&
+        placeholderWords.some((w) =>
+          (el.getAttribute("placeholder") || "").includes(w),
+        ),
+    ) || null;
+  const findOption = (value) => {
+    const els = deepAll(document, []).filter((el) =>
+      ["BUTTON", "LI"].includes(el.tagName) ||
+      ["option", "menuitem", "button"].includes(el.getAttribute("role") || ""),
+    );
+    const text = (el) => (el.textContent || "").trim();
+    // 既有值精確比對優先（避免選到含此字串的另一個值），再找「新增「值」」
+    return (
+      els.find((el) => text(el) === value) ||
+      els.find(
+        (el) =>
+          text(el) === "新增「" + value + "」" ||
+          (text(el).startsWith("新增") && text(el).includes("「" + value + "」")),
+      ) ||
+      null
+    );
+  };
+  // 在一個搜尋下拉欄位選（或新增）一個值；label 是欄位標籤，placeholderWords
+  // 是 popover 搜尋框 placeholder 會含的字（類型欄 placeholder 是「產品類型」）
+  const pickSearchField = async (label, placeholderWords, value) => {
+    const host =
+      document.querySelector('s-internal-search-field[label="' + label + '"]') ||
+      deepAll(document, []).find((el) => labelOf(el) === label);
+    if (!host) return { ok: false, detail: "找不到「" + label + "」欄位" };
+    if (deepText(host).includes(value)) {
+      return { ok: true, detail: "已有「" + value + "」" };
+    }
+    let box = findSearchBox(placeholderWords);
+    if (!box) {
+      const trigger =
+        (host.shadowRoot &&
+          host.shadowRoot.querySelector("button, input")) ||
+        host.querySelector("button, input") ||
+        host;
+      trigger.click();
+      box = await waitFor(() => findSearchBox(placeholderWords), 2000);
+      if (!box) {
+        return { ok: false, detail: "點了「" + label + "」但搜尋框未出現" };
+      }
+    }
+    setSearchValue(box, value);
+    const option = await waitFor(() => findOption(value), 2500);
+    if (!option) {
+      pressEscape(box);
+      return {
+        ok: false,
+        detail: "輸入「" + value + "」後找不到既有選項也沒有「新增」按鈕",
+      };
+    }
+    option.click();
+    // 標籤 popover 選完可能還開著；Escape 關閉後讀回欄位文字驗證
+    await new Promise((r) => setTimeout(r, 200));
+    pressEscape(box);
+    const shown = await waitFor(
+      () => deepText(host).includes(value) || null,
+      1500,
+    );
+    if (!shown) {
+      return {
+        ok: false,
+        detail: "已點選「" + value + "」但欄位讀回不到，請檢查是否真的選上",
+      };
+    }
+    return { ok: true, detail: "已選「" + value + "」" };
+  };
+  if (payload.vendor) {
+    await record("廠商", () =>
+      pickSearchField("廠商", ["搜尋或新增廠商"], payload.vendor),
+    );
+  }
+  if (payload.product_type) {
+    await record("類型", () =>
+      pickSearchField(
+        "類型",
+        ["搜尋或新增產品類型", "搜尋或新增類型"],
+        payload.product_type,
+      ),
+    );
+  }
+  if (Array.isArray(payload.tags) && payload.tags.length > 0) {
+    await record("標籤", async () => {
+      const done = [];
+      const failed = [];
+      for (const tag of payload.tags) {
+        const r = await pickSearchField("標籤", ["搜尋或新增標籤"], tag);
+        if (r.ok) done.push(tag);
+        else failed.push(tag + "（" + r.detail + "）");
+      }
+      if (failed.length === 0) {
+        return { ok: true, detail: "已選 " + done.length + " 個：" + done.join("、") };
+      }
+      return {
+        ok: false,
+        detail:
+          "成功 " + done.length + " 個；失敗：" + failed.join("、"),
+      };
+    });
   }
 
   return JSON.stringify(results);

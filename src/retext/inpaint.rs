@@ -36,7 +36,9 @@ fn smooth_fill(img: &RgbaImage, mask: &GrayImage, g: &Grid) -> RgbaImage {
             if known[g.idx(x, y)] {
                 continue;
             }
-            let edge = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| g.inside(x + dx, y + dy) && known[g.idx(x + dx, y + dy)]);
+            let edge = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|(dx, dy)| g.inside(x + dx, y + dy) && known[g.idx(x + dx, y + dy)]);
             if edge {
                 queued[g.idx(x, y)] = true;
                 queue.push_back((x, y));
@@ -50,7 +52,11 @@ fn smooth_fill(img: &RgbaImage, mask: &GrayImage, g: &Grid) -> RgbaImage {
             for dx in -RADIUS..=RADIUS {
                 let (nx, ny) = (x + dx, y + dy);
                 let d2 = (dx * dx + dy * dy) as f32;
-                if d2 == 0.0 || d2 > (RADIUS * RADIUS) as f32 || !g.inside(nx, ny) || !known[g.idx(nx, ny)] {
+                if d2 == 0.0
+                    || d2 > (RADIUS * RADIUS) as f32
+                    || !g.inside(nx, ny)
+                    || !known[g.idx(nx, ny)]
+                {
                     continue;
                 }
                 let p = out.get_pixel(nx as u32, ny as u32).0;
@@ -61,7 +67,11 @@ fn smooth_fill(img: &RgbaImage, mask: &GrayImage, g: &Grid) -> RgbaImage {
             }
         }
         if total > 0.0 {
-            out.put_pixel(x as u32, y as u32, Rgba(acc.map(|v| (v / total).round().clamp(0.0, 255.0) as u8)));
+            out.put_pixel(
+                x as u32,
+                y as u32,
+                Rgba(acc.map(|v| (v / total).round().clamp(0.0, 255.0) as u8)),
+            );
         }
         known[g.idx(x, y)] = true;
         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
@@ -85,7 +95,13 @@ const BRIDGE: i32 = 320;
 const BRIDGE_SLOPE: f32 = 0.15;
 
 /// 修補完：裝飾像素放回原圖；被字蓋住的筆刷線一筆一筆接起來（使用者回報：字後面的線斷掉、一階一階、缺一段）
-fn restore_decoration(img: &RgbaImage, mask: &GrayImage, g: &Grid, out: &mut RgbaImage) {
+fn restore_decoration(
+    img: &RgbaImage,
+    mask: &GrayImage,
+    g: &Grid,
+    out: &mut RgbaImage,
+    max_thick: i32,
+) {
     let m = |x: i32, y: i32| mask.get_pixel(x as u32, y as u32).0[0];
     for y in 0..g.h {
         for x in 0..g.w {
@@ -96,8 +112,13 @@ fn restore_decoration(img: &RgbaImage, mask: &GrayImage, g: &Grid, out: &mut Rgb
     }
     let runs = decoration_runs(mask, g);
     for xa in 0..g.w {
-        for &a in &runs[xa as usize] {
-            if let Some((xb, b)) = continuation(&runs, g, xa, a) {
+        // 只接細長裝飾線（筆刷線/分隔線）；照片亮部（熊毛高光）成片被保護時
+        // 不可橫向接成楔形糊塊，裁示：修補不可傷及背景照片主體
+        for &a in runs[xa as usize]
+            .iter()
+            .filter(|r| r.1 - r.0 < max_thick)
+        {
+            if let Some((xb, b)) = continuation(&runs, g, xa, a, max_thick) {
                 fill_band(img, mask, out, (xa, a), (xb, b));
             }
         }
@@ -125,7 +146,13 @@ fn decoration_runs(mask: &GrayImage, g: &Grid) -> Vec<Vec<(i32, i32)>> {
 
 /// 同一筆在右邊哪一欄接上：中心差在斜率容許內、粗細相近的段裡，中心差最小的（同樣小取最近的；
 /// 不取第一個符合的，否則會接到下方另一條線）。緊鄰下一欄就接上的不用補，回 None
-fn continuation(runs: &[Vec<(i32, i32)>], g: &Grid, xa: i32, a: (i32, i32)) -> Option<(i32, (i32, i32))> {
+fn continuation(
+    runs: &[Vec<(i32, i32)>],
+    g: &Grid,
+    xa: i32,
+    a: (i32, i32),
+    max_thick: i32,
+) -> Option<(i32, (i32, i32))> {
     let center = |r: (i32, i32)| (r.0 + r.1) as f32 / 2.0;
     let thick = |r: (i32, i32)| r.1 - r.0 + 1;
     let mut best: Option<(f32, i32, (i32, i32))> = None;
@@ -133,7 +160,9 @@ fn continuation(runs: &[Vec<(i32, i32)>], g: &Grid, xa: i32, a: (i32, i32)) -> O
         let tol = BRIDGE_SLOPE * (xb - xa) as f32 + 2.0;
         for &b in &runs[xb as usize] {
             let dc = (center(b) - center(a)).abs();
-            let fits = dc <= tol && (thick(b) - thick(a)).abs() <= thick(a).max(thick(b)) / 2 + 2;
+            let fits = dc <= tol
+                && thick(b) <= max_thick
+                && (thick(b) - thick(a)).abs() <= thick(a).max(thick(b)) / 2 + 2;
             if fits && best.is_none_or(|(d, _, _)| dc < d) {
                 best = Some((dc, xb, b));
             }
@@ -146,7 +175,13 @@ fn continuation(runs: &[Vec<(i32, i32)>], g: &Grid, xa: i32, a: (i32, i32)) -> O
 }
 
 /// 兩端之間補一條帶子：上下緣線性內插；每個點的顏色取兩端同一相對高度的原圖顏色內插（保留筆刷的橫向紋理）。只填要擦的像素
-fn fill_band(img: &RgbaImage, mask: &GrayImage, out: &mut RgbaImage, (xa, a): (i32, (i32, i32)), (xb, b): (i32, (i32, i32))) {
+fn fill_band(
+    img: &RgbaImage,
+    mask: &GrayImage,
+    out: &mut RgbaImage,
+    (xa, a): (i32, (i32, i32)),
+    (xb, b): (i32, (i32, i32)),
+) {
     let lerp = |p: f32, q: f32, t: f32| p + (q - p) * t;
     let sample = |x: i32, r: (i32, i32), u: f32| {
         let y = (r.0 as f32 + u * (r.1 - r.0) as f32).round() as i32;
@@ -154,12 +189,19 @@ fn fill_band(img: &RgbaImage, mask: &GrayImage, out: &mut RgbaImage, (xa, a): (i
     };
     for x in xa + 1..xb {
         let t = (x - xa) as f32 / (xb - xa) as f32;
-        let (top, bot) = (lerp(a.0 as f32, b.0 as f32, t).round() as i32, lerp(a.1 as f32, b.1 as f32, t).round() as i32);
+        let (top, bot) = (
+            lerp(a.0 as f32, b.0 as f32, t).round() as i32,
+            lerp(a.1 as f32, b.1 as f32, t).round() as i32,
+        );
         for y in top..=bot {
             if mask.get_pixel(x as u32, y as u32).0[0] != 255 {
                 continue;
             }
-            let u = if bot > top { (y - top) as f32 / (bot - top) as f32 } else { 0.5 };
+            let u = if bot > top {
+                (y - top) as f32 / (bot - top) as f32
+            } else {
+                0.5
+            };
             let (pa, pb) = (sample(xa, a, u), sample(xb, b, u));
             let v = [0, 1, 2, 3].map(|c| lerp(pa[c] as f32, pb[c] as f32, t).round() as u8);
             out.put_pixel(x as u32, y as u32, Rgba(v));
@@ -173,7 +215,14 @@ const SAME_REGION: f32 = 18.0;
 const MAX_GRAIN: f32 = 14.0;
 
 /// 原圖在 (x, y) 的高頻細節：像素減去鄰近平均；鄰近有遮罩、底色跟 `base` 不同、或細節太強（線條、邊緣）都回 None
-fn detail(img: &RgbaImage, mask: &GrayImage, g: &Grid, x: i32, y: i32, base: [u8; 4]) -> Option<[f32; 3]> {
+fn detail(
+    img: &RgbaImage,
+    mask: &GrayImage,
+    g: &Grid,
+    x: i32,
+    y: i32,
+    base: [u8; 4],
+) -> Option<[f32; 3]> {
     let mut sum = [0f32; 3];
     let mut n = 0f32;
     for dy in -DETAIL_RADIUS..=DETAIL_RADIUS {
@@ -190,7 +239,10 @@ fn detail(img: &RgbaImage, mask: &GrayImage, g: &Grid, x: i32, y: i32, base: [u8
         }
     }
     let mean = sum.map(|s| s / n);
-    let region_gap = (0..3).map(|c| (mean[c] - base[c] as f32).powi(2)).sum::<f32>().sqrt();
+    let region_gap = (0..3)
+        .map(|c| (mean[c] - base[c] as f32).powi(2))
+        .sum::<f32>()
+        .sqrt();
     if region_gap > SAME_REGION {
         return None;
     }
@@ -202,7 +254,10 @@ fn detail(img: &RgbaImage, mask: &GrayImage, g: &Grid, x: i32, y: i32, base: [u8
 /// 修補遮罩內的像素；`boxes` 是字框，用來找借紋理的乾淨區（框的正上方或正下方）
 pub fn inpaint(img: &RgbaImage, mask: &GrayImage, boxes: &[Rect]) -> RgbaImage {
     let (w, h) = img.dimensions();
-    let g = Grid { w: w as i32, h: h as i32 };
+    let g = Grid {
+        w: w as i32,
+        h: h as i32,
+    };
     let mut out = smooth_fill(img, mask, &g);
     for b in boxes {
         let shift = b.height() + 2 * 6;
@@ -212,7 +267,9 @@ pub fn inpaint(img: &RgbaImage, mask: &GrayImage, boxes: &[Rect]) -> RgbaImage {
                     continue;
                 }
                 let base = out.get_pixel(x as u32, y as u32).0;
-                let grain = [-shift, shift].iter().find_map(|dy| detail(img, mask, &g, x, y + dy, base));
+                let grain = [-shift, shift]
+                    .iter()
+                    .find_map(|dy| detail(img, mask, &g, x, y + dy, base));
                 if let Some(d) = grain {
                     let p = out.get_pixel_mut(x as u32, y as u32);
                     for c in 0..3 {
@@ -222,6 +279,10 @@ pub fn inpaint(img: &RgbaImage, mask: &GrayImage, boxes: &[Rect]) -> RgbaImage {
             }
         }
     }
-    restore_decoration(img, mask, &g, &mut out);
+    // 裝飾線粗上限：字框高中位數的 1/6（筆刷線是細帶；照片亮部成片不接）
+    let mut hs: Vec<i32> = boxes.iter().map(Rect::height).filter(|h| *h > 0).collect();
+    hs.sort_unstable();
+    let max_thick = hs.get(hs.len() / 2).map_or(12, |h| (h / 6).clamp(6, 24));
+    restore_decoration(img, mask, &g, &mut out, max_thick);
     out
 }

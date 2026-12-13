@@ -370,6 +370,48 @@ pub fn seo_description_fallback(description_md: &str) -> String {
     plain_summary(description_md, 160)
 }
 
+/// 描述開頭摘要（SEO-3，規格設計第 7 節）：翻譯產出的 SEO 描述優先，
+/// 沒有就用「商品特色」首句，再沒有用「商品說明」首句；都沒有回 None 不加。
+/// 摘要只加在組 HTML 時，描述原文（審閱段落切分）不動。
+pub fn description_summary(description_md: &str, seo: &SeoInputs) -> Option<String> {
+    if let Some(d) = seo.seo_description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        return Some(d.to_owned());
+    }
+    let first_sentence = |line: &str| -> String {
+        let s = match line.find('。') {
+            Some(pos) => &line[..pos + '。'.len_utf8()],
+            None => line,
+        };
+        let s = s.trim();
+        if s.ends_with('。') { s.to_owned() } else { format!("{}。", s) }
+    };
+    if let Some(f) = section_lines(description_md, "商品特色").first() {
+        return Some(first_sentence(f));
+    }
+    section_lines(description_md, "商品說明").first().map(|d| first_sentence(d))
+}
+
+/// 描述 HTML（SEO-3）：開頭加一段摘要，61 欄／CSV／網頁填寫共用。
+/// 描述開頭（第一個小標前）已含同一段文字就不重複加（使用者手寫摘要、
+/// 或重跑組裝時不疊兩段）。
+pub fn description_html_with_summary(description_md: &str, seo: &SeoInputs) -> String {
+    let html = markdown_to_shopify_html(description_md);
+    let Some(summary) = description_summary(description_md, seo) else {
+        return html;
+    };
+    let opening: String = description_md
+        .lines()
+        .take_while(|l| !l.trim().starts_with("## "))
+        .map(strip_md)
+        .collect::<Vec<_>>()
+        .join("");
+    let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    if norm(&opening).contains(&norm(&summary)) {
+        return html;
+    }
+    format!("<p>{}</p>\n{}", escape_html(&summary), html)
+}
+
 /// 純文字摘要：跳過「商品規格」段與小標本身（規格表開頭不是給人點的句子）
 pub fn plain_summary(md: &str, max_chars: usize) -> String {
     let mut in_specs = false;
@@ -472,7 +514,7 @@ pub fn build_shopify_61_fields_with_seo(
         seo.handle_keywords.as_deref(),
         amazon_url,
     );
-    let body_html = markdown_to_shopify_html(description_md);
+    let body_html = description_html_with_summary(description_md, seo);
     let seo_title = seo.seo_title.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| seo_title_fallback(title));
     let seo_desc = seo.seo_description.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| seo_description_fallback(description_md));
     let tags = seo.tags.join(", ");
@@ -638,7 +680,8 @@ pub fn build_shopify_official_csv_with_seo(
             markdown_to_shopify_html(&ov3)
         }
     } else {
-        markdown_to_shopify_html(description_md)
+        // 無覆寫才自動加開頭摘要（SEO-3）；#3 有覆寫時描述歸使用者，不加
+        description_html_with_summary(description_md, seo)
     };
     let vendor = get_val(4);
     let product_category = get_val(5);
@@ -989,6 +1032,43 @@ mod seo_tests {
         );
         assert_eq!(fields[0].value, "jp-b0abc12345");
         assert_eq!(fields[43].value, "覆寫標題");
+    }
+
+    #[test]
+    fn description_summary_prefers_seo_desc_then_feature() {
+        let md = "## 商品特色\n- 輕量好攜帶，適合登山。第二句不取。\n- 另一點\n\n## 商品說明\n說明首句。";
+        let seo = SeoInputs { seo_description: Some("翻譯產出的摘要句。".into()), ..Default::default() };
+        assert_eq!(description_summary(md, &seo).as_deref(), Some("翻譯產出的摘要句。"));
+        // 無翻譯產出：特色首句；無特色：說明首句；都沒有：None
+        assert_eq!(description_summary(md, &SeoInputs::default()).as_deref(), Some("輕量好攜帶，適合登山。"));
+        assert_eq!(
+            description_summary("## 商品說明\n說明首句。次句。", &SeoInputs::default()).as_deref(),
+            Some("說明首句。")
+        );
+        assert_eq!(description_summary("## 商品規格\n- **重量**：100g", &SeoInputs::default()), None);
+    }
+
+    #[test]
+    fn description_html_prepends_summary_once() {
+        let md = "## 商品特色\n- 輕量好攜帶。";
+        let seo = SeoInputs { seo_description: Some("摘要句。".into()), ..Default::default() };
+        let html = description_html_with_summary(md, &seo);
+        assert!(html.starts_with("<p>摘要句。</p>\n<h3>商品特色</h3>"), "摘要在最前面：{html}");
+        // 開頭已有同一段（手寫摘要）不重複加
+        let md2 = "摘要句。\n\n## 商品特色\n- 輕量好攜帶。";
+        let html2 = description_html_with_summary(md2, &seo);
+        assert_eq!(html2.matches("摘要句。").count(), 1, "不疊兩段：{html2}");
+        // CSV 與 61 欄共用：CSV Body 開頭是摘要；#3 覆寫時不加
+        let csv = build_shopify_official_csv_with_seo(
+            "鈦杯", md, 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &BTreeMap::new(), &seo,
+        );
+        assert!(csv.contains("<p>摘要句。</p>"), "CSV 含摘要");
+        let mut ov = BTreeMap::new();
+        ov.insert(3, "自訂描述".to_owned());
+        let csv = build_shopify_official_csv_with_seo(
+            "鈦杯", md, 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &ov, &seo,
+        );
+        assert!(!csv.contains("<p>摘要句。</p>"), "#3 覆寫時 Body 不加摘要（SEO 描述欄仍有）");
     }
 
     #[test]

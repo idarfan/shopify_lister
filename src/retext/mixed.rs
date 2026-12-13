@@ -4,7 +4,7 @@
 //! 單位從左到右緊接排開，整行放不下就等比縮小（下限同一般排字）。
 
 use super::mask::Rect;
-use super::typeset::{scale_for_em, Align, Layout, Placed, IDEO_CENTER, INK_RATIO, MIN_SCALE, SHRINK_STEP};
+use super::typeset::{scale_for_em, Align, Layout, Placed, IDEO_CENTER, INK_RATIO, SHRINK_STEP};
 use ab_glyph::{Font, FontRef, ScaleFont};
 
 /// 原圖一個字（英數連續算一個）的 OCR 文字與字框
@@ -41,7 +41,8 @@ fn units(text: &str) -> Vec<String> {
 /// 算英數單位：全是半形、而且至少有一個字母或數字。OCR 單獨認出的標點（「:」認成「.」）不算，否則「Ginyanma」會對到小小的「.」；
 /// 黏著標點的英文字（OCR 的「:Constantia」）照樣算英數
 fn is_alnum_word(t: &str) -> bool {
-    t.chars().all(|c| c.is_ascii() && !c.is_ascii_whitespace()) && t.chars().any(|c| c.is_ascii_alphanumeric())
+    t.chars().all(|c| c.is_ascii() && !c.is_ascii_whitespace())
+        && t.chars().any(|c| c.is_ascii_alphanumeric())
 }
 
 /// 依英數項目切段：回傳（英數項目、各段非英數項目）；第 k 段是第 k 個英數之前的非英數
@@ -73,13 +74,26 @@ fn spread(n: usize, pool: &[Rect]) -> Vec<Option<Rect>> {
 /// 非英數單位依序對應的原字框：以英數為界分段、段內依比例；段數對不上就整串依比例
 fn other_refs(units: &[String], glyphs: &[GlyphBox]) -> Vec<Option<Rect>> {
     let (_, gsegs) = segments(glyphs, |g| is_alnum_word(&g.t));
-    let gsegs: Vec<Vec<Rect>> = gsegs.iter().map(|s| s.iter().map(|g| g.rect).collect()).collect();
+    let gsegs: Vec<Vec<Rect>> = gsegs
+        .iter()
+        .map(|s| s.iter().map(|g| g.rect).collect())
+        .collect();
     let (_, usegs) = segments(units, |u| is_alnum_word(u));
     let all: Vec<Rect> = gsegs.concat();
     if usegs.len() != gsegs.len() {
         return spread(usegs.iter().map(Vec::len).sum(), &all);
     }
-    usegs.iter().zip(&gsegs).flat_map(|(u, g)| if g.is_empty() { vec![all.last().copied(); u.len()] } else { spread(u.len(), g) }).collect()
+    usegs
+        .iter()
+        .zip(&gsegs)
+        .flat_map(|(u, g)| {
+            if g.is_empty() {
+                vec![all.last().copied(); u.len()]
+            } else {
+                spread(u.len(), g)
+            }
+        })
+        .collect()
 }
 
 /// 原字高度的中位數；沒有字回 None
@@ -98,7 +112,12 @@ fn is_kana(c: char) -> bool {
 pub fn is_mixed(glyphs: &[GlyphBox]) -> bool {
     // 只看漢字與英數：括號本來就比字高、假名的字高隨字形差很多（「ラ」高「シ」矮、小「ッ」）。
     // 實例：B0DGLNL2H1 圖 12「ブラック×シルバー」字一樣大，被當成混排後「黑」「銀」落到小框上
-    let mut hs: Vec<i32> = glyphs.iter().filter(|g| g.t.chars().any(|c| c.is_alphanumeric() && !is_kana(c))).map(|g| g.rect.height()).filter(|h| *h > 0).collect();
+    let mut hs: Vec<i32> = glyphs
+        .iter()
+        .filter(|g| g.t.chars().any(|c| c.is_alphanumeric() && !is_kana(c)))
+        .map(|g| g.rect.height())
+        .filter(|h| *h > 0)
+        .collect();
     hs.sort_unstable();
     match (hs.last(), hs.get(hs.len() / 2)) {
         (Some(max), Some(med)) => *max as f32 >= *med as f32 * MIXED_RATIO,
@@ -108,8 +127,16 @@ pub fn is_mixed(glyphs: &[GlyphBox]) -> bool {
 
 /// 每個單位對應的原字框：英數依序對英數（用完沿用最後一個）、非英數見 `other_refs`；那一組沒有字就用另一組的最後一個
 fn assign(units: &[String], glyphs: &[GlyphBox]) -> Option<Vec<Rect>> {
-    let words: Vec<Rect> = glyphs.iter().filter(|g| is_alnum_word(&g.t)).map(|g| g.rect).collect();
-    let others: Vec<Rect> = glyphs.iter().filter(|g| !is_alnum_word(&g.t)).map(|g| g.rect).collect();
+    let words: Vec<Rect> = glyphs
+        .iter()
+        .filter(|g| is_alnum_word(&g.t))
+        .map(|g| g.rect)
+        .collect();
+    let others: Vec<Rect> = glyphs
+        .iter()
+        .filter(|g| !is_alnum_word(&g.t))
+        .map(|g| g.rect)
+        .collect();
     let refs = other_refs(units, glyphs);
     let (mut a, mut o) = (0, 0);
     let picked: Option<Vec<Rect>> = units
@@ -120,7 +147,11 @@ fn assign(units: &[String], glyphs: &[GlyphBox]) -> Option<Vec<Rect>> {
                 words.get(a - 1).or(words.last()).or(others.last()).copied()
             } else {
                 o += 1;
-                refs.get(o - 1).copied().flatten().or(others.last().copied()).or(words.last().copied())
+                refs.get(o - 1)
+                    .copied()
+                    .flatten()
+                    .or(others.last().copied())
+                    .or(words.last().copied())
             }
         })
         .collect();
@@ -132,14 +163,48 @@ fn without_dots(refs: Vec<Rect>, median: i32) -> Vec<Rect> {
     let tiny = |r: &Rect| r.height() * 3 < median;
     let mut out: Vec<Rect> = Vec::with_capacity(refs.len());
     for (i, r) in refs.iter().enumerate() {
-        let near = out.last().copied().or_else(|| refs[i + 1..].iter().find(|n| !tiny(n)).copied());
+        let near = out
+            .last()
+            .copied()
+            .or_else(|| refs[i + 1..].iter().find(|n| !tiny(n)).copied());
         out.push(if tiny(r) { near.unwrap_or(*r) } else { *r });
     }
     out
 }
 
+/// 混排的基準字級（一般字/標籤的中位字高換算）；清單字級一致的上限以此為準，
+/// 數字等大字照原比例放大，不被上限壓成標籤大小
+pub fn base_px(glyphs: &[GlyphBox]) -> Option<f32> {
+    median_height(glyphs).map(|h| h as f32 / INK_RATIO)
+}
+
+/// 一般排字的字級上限：原字框中位高（框被鄰行/筆刷帶撐高時，
+/// 字級仍照原字大小，不可變大壓到上方色帶。裁示：原圖字級多大譯文就多大）
+pub fn glyph_cap(glyphs: &[GlyphBox]) -> f32 {
+    base_px(glyphs).map_or(f32::INFINITY, |px| px * 1.05)
+}
+
 /// 混排；放不下（縮到下限仍超出行框）回 None
-pub fn layout(font: &FontRef, text: &str, line: &Rect, glyphs: &[GlyphBox], align: Align) -> Option<Layout> {
+pub fn layout(
+    font: &FontRef,
+    text: &str,
+    line: &Rect,
+    glyphs: &[GlyphBox],
+    align: Align,
+) -> Option<Layout> {
+    layout_capped(font, text, line, glyphs, align, f32::INFINITY)
+}
+
+/// 同 `layout`，但基準字級不超過 cap（同清單字級一致用）；
+/// 超框會壓到其它物品時整行等比小一級塞入（下限 0.45，同單行排字），絕不溢出
+pub fn layout_capped(
+    font: &FontRef,
+    text: &str,
+    line: &Rect,
+    glyphs: &[GlyphBox],
+    align: Align,
+    cap: f32,
+) -> Option<Layout> {
     let units = units(text);
     let refs = assign(&units, glyphs)?;
     let width_at = |s: f32| -> f32 {
@@ -149,14 +214,18 @@ pub fn layout(font: &FontRef, text: &str, line: &Rect, glyphs: &[GlyphBox], alig
             .map(|(u, r)| {
                 let px = r.height() as f32 / INK_RATIO * s;
                 let scaled = font.as_scaled(scale_for_em(font, px));
-                u.chars().map(|c| scaled.h_advance(font.glyph_id(c))).sum::<f32>() + UNIT_GAP * px
+                u.chars()
+                    .map(|c| scaled.h_advance(font.glyph_id(c)))
+                    .sum::<f32>()
+                    + UNIT_GAP * px
             })
             .sum()
     };
-    let mut s = 1.0;
+    // 右側的字級是多少左側就多少：先照原字高排，只有清單一致上限或超框時才縮
+    let mut s = base_px(glyphs).map_or(1.0, |base| (cap / base).min(1.0));
     while width_at(s) > line.width() as f32 {
         s *= SHRINK_STEP;
-        if s < MIN_SCALE {
+        if s < 0.45 {
             return None;
         }
     }
@@ -171,13 +240,22 @@ pub fn layout(font: &FontRef, text: &str, line: &Rect, glyphs: &[GlyphBox], alig
         let scaled = font.as_scaled(scale_for_em(font, px));
         let baseline = (r.y0 + r.y1) as f32 / 2.0 + IDEO_CENTER * px;
         for c in u.chars() {
-            placed.push(Placed { ch: c, x, baseline, size: Some(px) });
+            placed.push(Placed {
+                ch: c,
+                x,
+                baseline,
+                size: Some(px),
+            });
             x += scaled.h_advance(font.glyph_id(c));
         }
         x += UNIT_GAP * px;
     }
-    let px = refs.iter().map(|r| r.height()).max()? as f32 / INK_RATIO * s;
-    Some(Layout { px, glyphs: placed, lines_used: 1 })
+    let px = base_px(glyphs)? * s;
+    Some(Layout {
+        px,
+        glyphs: placed,
+        lines_used: 1,
+    })
 }
 
 #[cfg(test)]

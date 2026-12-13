@@ -16,8 +16,9 @@ const SINGLE_LINE_MIN_SCALE: f32 = 0.45;
 const SINGLE_LINE_PREFER: f32 = 1.35;
 /// 兩端對齊時每個字間最多加寬（字級的倍數），超過就改靠左，避免字距散掉
 const MAX_JUSTIFY_GAP: f32 = 0.15;
-/// 不可放在行首的標點：允許超出行框這麼多（字級倍數）
-const HANG: f32 = 0.6;
+/// 不可放在行首的標點：不允許超出行框（裁示：超框壓到其它物品時字級小一級，
+/// 絕不溢出）；標點放不下就連前一字換行或縮字塞一行
+const HANG: f32 = 0.0;
 pub(super) const NO_LINE_START: &str = "，。、）」』：；！？％";
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -70,13 +71,18 @@ fn fill(font: &FontRef, px: f32, text: &str, boxes: &[Rect]) -> Option<Vec<Vec<(
     for ch in text.chars().filter(|c| *c != '\n') {
         let adv = scaled.h_advance(font.glyph_id(ch));
         let limit = boxes[lines.len() - 1].width() as f32;
-        let hang = if NO_LINE_START.contains(ch) { HANG * px } else { 0.0 };
+        let hang = if NO_LINE_START.contains(ch) {
+            HANG * px
+        } else {
+            0.0
+        };
         if width + adv > limit + hang && !lines.last().is_some_and(Vec::is_empty) {
             if lines.len() == boxes.len() {
                 return None;
             }
             // 避頭點：標點不放行首，連前一個字一起移到下一行
-            let carried = if NO_LINE_START.contains(ch) && lines.last().is_some_and(|l| l.len() > 1) {
+            let carried = if NO_LINE_START.contains(ch) && lines.last().is_some_and(|l| l.len() > 1)
+            {
                 lines.last_mut()?.pop()
             } else {
                 None
@@ -100,7 +106,13 @@ pub fn layout(font: &FontRef, text: &str, boxes: &[Rect], align: Align) -> Optio
 }
 
 /// 同 `layout`，但字級不超過 cap（段落各行字級一致用）
-pub fn layout_capped(font: &FontRef, text: &str, boxes: &[Rect], align: Align, cap: f32) -> Option<Layout> {
+pub fn layout_capped(
+    font: &FontRef,
+    text: &str,
+    boxes: &[Rect],
+    align: Align,
+    cap: f32,
+) -> Option<Layout> {
     if boxes.is_empty() || text.trim().is_empty() {
         return None;
     }
@@ -108,14 +120,21 @@ pub fn layout_capped(font: &FontRef, text: &str, boxes: &[Rect], align: Align, c
     // 只超出一點就縮字塞進第一行，不換行（換行會壓到下一列/圖上）
     let width_at_base: f32 = {
         let scaled = font.as_scaled(scale_for_em(font, base));
-        text.chars().filter(|c| *c != '\n').map(|c| scaled.h_advance(font.glyph_id(c))).sum()
+        text.chars()
+            .filter(|c| *c != '\n')
+            .map(|c| scaled.h_advance(font.glyph_id(c)))
+            .sum()
     };
     // 第二個框離第一行很遠（清單下一列/碎片框）時更要塞一行：換行會壓到下一列
     let far_next = boxes.len() > 1 && boxes[1].y0 - boxes[0].y1 > boxes[0].height() * 4 / 5;
     let prefer_single = boxes.len() == 1
         || width_at_base <= boxes[0].width() as f32 * SINGLE_LINE_PREFER
         || (far_next && width_at_base <= boxes[0].width() as f32 * 1.9);
-    let (use_boxes, min_scale) = if prefer_single { (&boxes[..1], SINGLE_LINE_MIN_SCALE) } else { (boxes, MIN_SCALE) };
+    let (use_boxes, min_scale) = if prefer_single {
+        (&boxes[..1], SINGLE_LINE_MIN_SCALE)
+    } else {
+        (boxes, MIN_SCALE)
+    };
     let mut px = base;
     let lines = loop {
         if let Some(lines) = fill(font, px, text, use_boxes) {
@@ -138,7 +157,24 @@ pub fn layout_capped(font: &FontRef, text: &str, boxes: &[Rect], align: Align, c
                 px = px2;
                 break lines;
             }
+            // 多行縮到下限仍放不下：字級再小一級塞進第一行，
+            // 也不要溢出框外壓到其它物品（裁示）
+            if boxes.len() > 1 {
+                let mut px2 = base * MIN_SCALE;
+                let lines = loop {
+                    if let Some(lines) = fill(font, px2, text, &boxes[..1]) {
+                        break lines;
+                    }
+                    px2 *= SHRINK_STEP;
+                    if px2 < base * SINGLE_LINE_MIN_SCALE {
             return None;
+        }
+    };
+                px = px2;
+                break lines;
+            } else {
+                return None;
+            }
         }
     };
     let boxes = if lines.len() == 1 { &boxes[..1] } else { boxes };
@@ -149,7 +185,10 @@ pub fn layout_capped(font: &FontRef, text: &str, boxes: &[Rect], align: Align, c
         let used: f32 = line.iter().map(|(_, a)| a).sum();
         let room = rect.width() as f32 - used;
         let gaps = line.len().saturating_sub(1) as f32;
-        let justify = align == Align::Justify && lines.len() == 1 && gaps > 0.0 && room / gaps <= MAX_JUSTIFY_GAP * px;
+        let justify = align == Align::Justify
+            && lines.len() == 1
+            && gaps > 0.0
+            && room / gaps <= MAX_JUSTIFY_GAP * px;
         let (mut x, extra) = match align {
             _ if justify => (rect.x0 as f32, room.max(0.0) / gaps),
             Align::Center => (rect.x0 as f32 + room.max(0.0) / 2.0, 0.0),
@@ -157,11 +196,20 @@ pub fn layout_capped(font: &FontRef, text: &str, boxes: &[Rect], align: Align, c
         };
         let baseline = (rect.y0 + rect.y1) as f32 / 2.0 + center_offset;
         for (ch, adv) in line {
-            glyphs.push(Placed { ch: *ch, x, baseline, size: None });
+            glyphs.push(Placed {
+                ch: *ch,
+                x,
+                baseline,
+                size: None,
+            });
             x += adv + extra;
         }
     }
-    Some(Layout { px, glyphs, lines_used: lines.len() })
+    Some(Layout {
+        px,
+        glyphs,
+        lines_used: lines.len(),
+    })
 }
 
 fn saturation(c: [u8; 3]) -> u8 {
@@ -180,7 +228,13 @@ fn is_number_char(c: char) -> bool {
 /// 混色行畫字（裁示：原本字是什麼色就應該是什麼色）：主色淺、第二色飽和時
 /// 數字用第二色（白標籤＋橘數字）；主色飽和、第二色淺時非數字用第二色。
 /// 兩色性質不明就全用主色，不亂分
-pub fn draw_colored(layer: &mut RgbaImage, font: &FontRef, layout: &Layout, main: [u8; 3], second: Option<[u8; 3]>) {
+pub fn draw_colored(
+    layer: &mut RgbaImage,
+    font: &FontRef,
+    layout: &Layout,
+    main: [u8; 3],
+    second: Option<[u8; 3]>,
+) {
     let Some(second) = second else {
         return draw(layer, font, layout, main);
     };
@@ -198,7 +252,12 @@ pub fn draw_colored(layer: &mut RgbaImage, font: &FontRef, layout: &Layout, main
     for (color, want_number) in [(other_color, false), (number_color, true)] {
         let part = Layout {
             px: layout.px,
-            glyphs: layout.glyphs.iter().filter(|g| is_number_char(g.ch) == want_number).cloned().collect(),
+            glyphs: layout
+                .glyphs
+                .iter()
+                .filter(|g| is_number_char(g.ch) == want_number)
+                .cloned()
+                .collect(),
             lines_used: layout.lines_used,
         };
         draw(layer, font, &part, color);
@@ -210,11 +269,18 @@ pub fn draw(layer: &mut RgbaImage, font: &FontRef, layout: &Layout, color: [u8; 
     let (w, h) = layer.dimensions();
     for g in &layout.glyphs {
         let scale = scale_for_em(font, g.size.unwrap_or(layout.px));
-        let glyph = font.glyph_id(g.ch).with_scale_and_position(scale, ab_glyph::point(g.x, g.baseline));
-        let Some(outlined) = font.outline_glyph(glyph) else { continue };
+        let glyph = font
+            .glyph_id(g.ch)
+            .with_scale_and_position(scale, ab_glyph::point(g.x, g.baseline));
+        let Some(outlined) = font.outline_glyph(glyph) else {
+            continue;
+        };
         let bounds = outlined.px_bounds();
         outlined.draw(|gx, gy, coverage| {
-            let (x, y) = (bounds.min.x as i32 + gx as i32, bounds.min.y as i32 + gy as i32);
+            let (x, y) = (
+                bounds.min.x as i32 + gx as i32,
+                bounds.min.y as i32 + gy as i32,
+            );
             if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
                 return;
             }

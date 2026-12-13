@@ -21,7 +21,12 @@ impl Rect {
     }
     /// 往外擴（不夾在圖內；用的地方自己夾）
     pub fn expand_by(&self, by: i32) -> Rect {
-        Rect { x0: self.x0 - by, y0: self.y0 - by, x1: self.x1 + by, y1: self.y1 + by }
+        Rect {
+            x0: self.x0 - by,
+            y0: self.y0 - by,
+            x1: self.x1 + by,
+            y1: self.y1 + by,
+        }
     }
     pub(super) fn expand(&self, by: i32, w: u32, h: u32) -> Rect {
         Rect {
@@ -100,9 +105,14 @@ fn plate_background(img: &RgbaImage, rect: &Rect, outer: [u8; 3]) -> [u8; 3] {
         return median;
     }
     let key = |c: [u8; 3]| (c[0] / 32, c[1] / 32, c[2] / 32);
-    let mut counts: std::collections::HashMap<(u8, u8, u8), usize> = std::collections::HashMap::new();
-    inside.iter().for_each(|c| *counts.entry(key(*c)).or_insert(0) += 1);
-    let Some((top, n)) = counts.iter().max_by_key(|(_, n)| **n) else { return outer };
+    let mut counts: std::collections::HashMap<(u8, u8, u8), usize> =
+        std::collections::HashMap::new();
+    inside
+        .iter()
+        .for_each(|c| *counts.entry(key(*c)).or_insert(0) += 1);
+    let Some((top, n)) = counts.iter().max_by_key(|(_, n)| **n) else {
+        return outer;
+    };
     // 主色至少佔框內 55%，且緊貼字框那圈也常出現（底牌延伸到框外），才認定是底牌背景（漸層/照片底的主色群不到這個比例）
     let near_share = near.iter().filter(|c| key(**c) == *top).count();
     if *n * 20 < inside.len() * 11 || near.is_empty() || near_share * 4 < near.len() {
@@ -112,13 +122,24 @@ fn plate_background(img: &RgbaImage, rect: &Rect, outer: [u8; 3]) -> [u8; 3] {
         if dist(&as_rgba, outer) < MIN_THRESHOLD {
             return outer;
         }
-        let plate = inside.iter().filter(|c| dist(&Rgba([c[0], c[1], c[2], 255]), near_med) < MIN_THRESHOLD).count();
-        return if plate * 2 >= inside.len() { near_med } else { outer };
+        let plate = inside
+            .iter()
+            .filter(|c| dist(&Rgba([c[0], c[1], c[2], 255]), near_med) < MIN_THRESHOLD)
+            .count();
+        return if plate * 2 >= inside.len() {
+            near_med
+        } else {
+            outer
+        };
     }
     let members: Vec<[u8; 3]> = inside.iter().copied().filter(|c| key(*c) == *top).collect();
     let candidate = median_color(members);
     // 主色跟外圈差不多＝一般漸層/照片底，不是底牌，照用外圈
-    if dist(&Rgba([candidate[0], candidate[1], candidate[2], 255]), outer) < MIN_THRESHOLD {
+    if dist(
+        &Rgba([candidate[0], candidate[1], candidate[2], 255]),
+        outer,
+    ) < MIN_THRESHOLD
+    {
         outer
     } else {
         candidate
@@ -149,7 +170,11 @@ pub(super) fn otsu(values: &[f32]) -> f32 {
         hist[((v / MAX) * (BINS - 1) as f32) as usize] += 1;
     }
     let total = values.len() as f64;
-    let sum: f64 = hist.iter().enumerate().map(|(i, n)| i as f64 * *n as f64).sum();
+    let sum: f64 = hist
+        .iter()
+        .enumerate()
+        .map(|(i, n)| i as f64 * *n as f64)
+        .sum();
     let (mut w0, mut sum0, mut best, mut best_t) = (0.0, 0.0, 0.0, 0usize);
     for (t, n) in hist.iter().enumerate() {
         w0 += *n as f64;
@@ -171,7 +196,14 @@ pub(super) fn otsu(values: &[f32]) -> f32 {
 /// 大字（標題）另外擦掉周圍較大範圍的柔和陰影，但只擦「站在背景另一側、離字色更遠」的像素：
 /// 白字的陰影比背景深會擦掉；比背景淺的裝飾（標題下的米色筆刷線，使用者要保留）不動。
 /// 回傳每個像素離最近筆畫的距離（棋盤距離；超過陰影範圍是 i32::MAX）
-fn mark_halo(img: &RgbaImage, ds: &[(i32, i32, f32)], strokes: &[(i32, i32, f32)], inner: &Rect, mask: &mut GrayImage, tone: Tone) -> Vec<i32> {
+fn mark_halo(
+    img: &RgbaImage,
+    ds: &[(i32, i32, f32)],
+    strokes: &[(i32, i32, f32)],
+    inner: &Rect,
+    mask: &mut GrayImage,
+    tone: Tone,
+) -> Vec<i32> {
     let big = tone.line_h >= BIG_TEXT;
     let reach = if big { HALO.max(tone.line_h / 5) } else { HALO };
     let (w, h) = (inner.width() as usize, inner.height() as usize);
@@ -191,7 +223,10 @@ fn mark_halo(img: &RgbaImage, ds: &[(i32, i32, f32)], strokes: &[(i32, i32, f32)
     for &(x, y, d) in ds {
         let r = near[at(x, y)];
         let halo = d > HALO_THRESHOLD && r <= HALO;
-        let shadow = big && r <= reach && d > BIG_HALO_THRESHOLD && dist(img.get_pixel(x as u32, y as u32), tone.text) > bg_to_text;
+        let shadow = big
+            && r <= reach
+            && d > BIG_HALO_THRESHOLD
+            && dist(img.get_pixel(x as u32, y as u32), tone.text) > bg_to_text;
         if halo || shadow {
             mask.put_pixel(x as u32, y as u32, Luma([255]));
         }
@@ -238,7 +273,11 @@ const RULE_RATIO: f32 = 0.6;
 
 /// 字框外（外擴區）的橫線、直線不算筆畫（實例：營養表下方「●数値は…」外擴 5px 碰到表格下框線，框線被擦掉變糊）
 /// 回傳判定為線的列與欄（擦字遮罩外擴後也要把它們清掉）
-fn drop_rules(strokes: &mut Vec<(i32, i32, f32)>, rect: &Rect, inner: &Rect) -> (Vec<i32>, Vec<i32>) {
+fn drop_rules(
+    strokes: &mut Vec<(i32, i32, f32)>,
+    rect: &Rect,
+    inner: &Rect,
+) -> (Vec<i32>, Vec<i32>) {
     let mut rows = std::collections::HashMap::new();
     let mut cols = std::collections::HashMap::new();
     for &(x, y, _) in strokes.iter() {
@@ -251,24 +290,57 @@ fn drop_rules(strokes: &mut Vec<(i32, i32, f32)>, rect: &Rect, inner: &Rect) -> 
     }
     let row_min = (inner.width() as f32 * RULE_RATIO) as usize;
     let col_min = (inner.height() as f32 * RULE_RATIO) as usize;
-    let rule_rows: Vec<i32> = rows.iter().filter(|(_, n)| **n >= row_min).map(|(y, _)| *y).collect();
-    let rule_cols: Vec<i32> = cols.iter().filter(|(_, n)| **n >= col_min).map(|(x, _)| *x).collect();
+    let rule_rows: Vec<i32> = rows
+        .iter()
+        .filter(|(_, n)| **n >= row_min)
+        .map(|(y, _)| *y)
+        .collect();
+    let rule_cols: Vec<i32> = cols
+        .iter()
+        .filter(|(_, n)| **n >= col_min)
+        .map(|(x, _)| *x)
+        .collect();
     strokes.retain(|(x, y, _)| !rule_rows.contains(y) && !rule_cols.contains(x));
     (rule_rows, rule_cols)
 }
 
 /// 線往外（字框的反方向）到外擴區邊緣、線往內多 RULE_EDGE 像素（線的反鋸齒邊）都還原成這個框標記前的遮罩
 /// （`before` 是標記前 inner 範圍的遮罩值；別的框標的不動）：擦到線邊的話，修補會把線的深色抹進字與線之間
-fn unmark_rules(mask: &mut GrayImage, before: &[u8], rect: &Rect, inner: &Rect, (rows, cols): &(Vec<i32>, Vec<i32>)) {
-    let top = rows.iter().filter(|y| **y < rect.y0).max().map_or(inner.y0, |y| y + 1 + RULE_EDGE);
-    let bottom = rows.iter().filter(|y| **y >= rect.y1).min().map_or(inner.y1, |y| y - RULE_EDGE);
-    let left = cols.iter().filter(|x| **x < rect.x0).max().map_or(inner.x0, |x| x + 1 + RULE_EDGE);
-    let right = cols.iter().filter(|x| **x >= rect.x1).min().map_or(inner.x1, |x| x - RULE_EDGE);
+fn unmark_rules(
+    mask: &mut GrayImage,
+    before: &[u8],
+    rect: &Rect,
+    inner: &Rect,
+    (rows, cols): &(Vec<i32>, Vec<i32>),
+) {
+    let top = rows
+        .iter()
+        .filter(|y| **y < rect.y0)
+        .max()
+        .map_or(inner.y0, |y| y + 1 + RULE_EDGE);
+    let bottom = rows
+        .iter()
+        .filter(|y| **y >= rect.y1)
+        .min()
+        .map_or(inner.y1, |y| y - RULE_EDGE);
+    let left = cols
+        .iter()
+        .filter(|x| **x < rect.x0)
+        .max()
+        .map_or(inner.x0, |x| x + 1 + RULE_EDGE);
+    let right = cols
+        .iter()
+        .filter(|x| **x >= rect.x1)
+        .min()
+        .map_or(inner.x1, |x| x - RULE_EDGE);
     for y in inner.y0..inner.y1 {
         for x in inner.x0..inner.x1 {
             let i = ((y - inner.y0) * inner.width() + (x - inner.x0)) as usize;
             let on_rule = rows.contains(&y) || cols.contains(&x);
-            if on_rule || (y >= top - 1 - RULE_EDGE && y < top) || (y >= bottom && y < bottom + 1 + RULE_EDGE) {
+            if on_rule
+                || (y >= top - 1 - RULE_EDGE && y < top)
+                || (y >= bottom && y < bottom + 1 + RULE_EDGE)
+            {
                 // 線與線邊標成裝飾：修補不拿它當填色來源（否則深色被抹進字底），修補後放回原像素
                 if (top > inner.y0 && y < top) || (bottom < inner.y1 && y >= bottom) || on_rule {
                     // 別的框已標記要擦的像素不可改成保護（上下行框重疊時會把上一行字放回來）
@@ -289,12 +361,22 @@ fn unmark_rules(mask: &mut GrayImage, before: &[u8], rect: &Rect, inner: &Rect, 
 const RULE_EDGE: i32 = 1;
 
 /// 同 `mark_text`，框往外多取 `pad` 像素（表格格子用較小的值）；字高另外給（大小字混排的行框被大字撐高，要用一般字的高度判斷是不是大字標題）
-pub fn mark_text_sized(img: &RgbaImage, rect: &Rect, pad: i32, line_h: i32, mask: &mut GrayImage) -> BoxMask {
+pub fn mark_text_sized(
+    img: &RgbaImage,
+    rect: &Rect,
+    pad: i32,
+    line_h: i32,
+    mask: &mut GrayImage,
+) -> BoxMask {
     let (w, h) = img.dimensions();
     // 大字的陰影會超出字框，擦字範圍跟著放寬
-    let pad = if line_h >= BIG_TEXT { pad + line_h / 5 } else { pad };
-    let inner = rect.expand(pad, w, h);
-    let before: Vec<u8> = (inner.y0..inner.y1)
+    let pad = if line_h >= BIG_TEXT {
+        pad + line_h / 5
+    } else {
+        pad
+    };
+    let mut inner = rect.expand(pad, w, h);
+    let mut before: Vec<u8> = (inner.y0..inner.y1)
         .flat_map(|y| (inner.x0..inner.x1).map(move |x| (x, y)))
         .map(|(x, y)| mask.get_pixel(x as u32, y as u32).0[0])
         .collect();
@@ -308,7 +390,27 @@ pub fn mark_text_sized(img: &RgbaImage, rect: &Rect, pad: i32, line_h: i32, mask
             }
         }
     }
-    let background = plate_background(img, rect, median_color(ring));
+    let ring_median = median_color(ring);
+    let background = plate_background(img, rect, ring_median);
+    // 底牌/色帶上的字（橘標籤帶白字）：OCR 框常比文字窄，兩端字在框外留殘影。
+    // 背景認定為底牌時水平擴大擦字範圍到框外字尾；色帶本身是背景色不會被擦，
+    // 照片區像素離底牌色遠可能被標，但只在色帶同高範圍內、且鄰段會重畫/保護
+    // 底牌/色帶背景是飽和色（橘標籤帶、紅筆刷帶）；外圈取樣也可能是色帶本身，
+    // 不能只看 background 與外圈是否不同
+    let saturation = background.iter().max().unwrap_or(&0) - background.iter().min().unwrap_or(&0);
+    let plate = saturation > 60 && pad >= PAD;
+    if plate {
+        let grow = line_h * 2;
+        inner = Rect {
+            x0: (rect.x0 - grow).max(0),
+            x1: (rect.x1 + grow).min(w as i32),
+            ..inner
+        };
+        before = (inner.y0..inner.y1)
+            .flat_map(|y| (inner.x0..inner.x1).map(move |x| (x, y)))
+            .map(|(x, y)| mask.get_pixel(x as u32, y as u32).0[0])
+            .collect();
+    }
     let mut ds = Vec::new();
     for y in inner.y0..inner.y1 {
         for x in inner.x0..inner.x1 {
@@ -316,8 +418,13 @@ pub fn mark_text_sized(img: &RgbaImage, rect: &Rect, pad: i32, line_h: i32, mask
         }
     }
     let values: Vec<f32> = ds.iter().map(|d| d.2).collect();
-    let threshold = if luma(background) < 80.0 { otsu(&values).clamp(MIN_THRESHOLD, MAX_THRESHOLD) } else { otsu(&values).max(MIN_THRESHOLD) };
-    let mut strokes: Vec<(i32, i32, f32)> = ds.iter().copied().filter(|d| d.2 > threshold).collect();
+    let threshold = if luma(background) < 80.0 {
+        otsu(&values).clamp(MIN_THRESHOLD, MAX_THRESHOLD)
+    } else {
+        otsu(&values).max(MIN_THRESHOLD)
+    };
+    let mut strokes: Vec<(i32, i32, f32)> =
+        ds.iter().copied().filter(|d| d.2 > threshold).collect();
     strokes.sort_by(|a, b| b.2.total_cmp(&a.2));
     let core: Vec<[u8; 3]> = strokes
         .iter()
@@ -329,7 +436,12 @@ pub fn mark_text_sized(img: &RgbaImage, rect: &Rect, pad: i32, line_h: i32, mask
         .collect();
     let text_color = median_color(core);
     // 表格格子（外擴小於 PAD）不判斷線：格子貼著表框，背景色取樣會偏，整排白底會被當成線；格子本來就只擴 1～2px
-    let rules = if pad >= PAD { drop_rules(&mut strokes, rect, &inner) } else { (Vec::new(), Vec::new()) };
+    // 底牌/色帶擴大範圍內的框外筆畫是字尾，不可當框線還原（橘標籤帶殘影）
+    let rules = if pad >= PAD && !plate {
+        drop_rules(&mut strokes, rect, &inner)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let big = line_h >= BIG_TEXT;
     let mut deco_lines = Vec::new();
     if big {
@@ -337,13 +449,34 @@ pub fn mark_text_sized(img: &RgbaImage, rect: &Rect, pad: i32, line_h: i32, mask
         let glyph_area = rect.expand(PAD, w, h);
         // 先只留跟字同色的筆畫，再找越過字框的線（筆刷線顏色不同，不可跟字連成一塊）
         // 混色大標（白字＋橘字）：第二種字色離背景夠遠也算筆畫，不可當裝飾留下來
-        let bg_to_text = dist(&Rgba([background[0], background[1], background[2], 255]), text_color);
-        strokes.retain(|&(x, y, d)| dist(img.get_pixel(x as u32, y as u32), text_color) < BIG_INK_RATIO * d || d > SECOND_INK_RATIO * bg_to_text);
+        let bg_to_text = dist(
+            &Rgba([background[0], background[1], background[2], 255]),
+            text_color,
+        );
+        strokes.retain(|&(x, y, d)| {
+            dist(img.get_pixel(x as u32, y as u32), text_color) < BIG_INK_RATIO * d
+                || d > SECOND_INK_RATIO * bg_to_text
+        });
         deco_lines = split_crossing(&mut strokes, &inner, &glyph_area);
         strokes.retain(|&(x, y, _)| glyph_area.contains(x, y));
     }
-    let near = mark_halo(img, &ds, &strokes, &inner, mask, Tone { bg: background, text: text_color, line_h });
-    let dilate = if big { DILATE.max(rect.height() / 16) } else { DILATE };
+    let near = mark_halo(
+        img,
+        &ds,
+        &strokes,
+        &inner,
+        mask,
+        Tone {
+            bg: background,
+            text: text_color,
+            line_h,
+        },
+    );
+    let dilate = if big {
+        DILATE.max(rect.height() / 16)
+    } else {
+        DILATE
+    };
     for &(x, y, _) in &strokes {
         for dy in -dilate..=dilate {
             for dx in -dilate..=dilate {
@@ -355,26 +488,50 @@ pub fn mark_text_sized(img: &RgbaImage, rect: &Rect, pad: i32, line_h: i32, mask
         }
     }
     if big {
-        keep_only_decoration(img, &ds, rect, &inner, &near, mask, Tone { bg: background, text: text_color, line_h });
+        keep_only_decoration(
+            img,
+            &ds,
+            rect,
+            &inner,
+            &near,
+            mask,
+            Tone {
+                bg: background,
+                text: text_color,
+                line_h,
+            },
+        );
     }
     protect(mask, &inner, &deco_lines);
     unmark_rules(mask, &before, rect, &inner, &rules);
     // 第二種字色：離主色遠、離背景也遠的筆畫夠多（橘數字佔一成上下）才算
     // 只取飽和像素：抗鋸齒/照片混入會把橘色沖淡成米色
-    let saturated = |p: &Rgba<u8>| p.0[..3].iter().max().unwrap_or(&0) - p.0[..3].iter().min().unwrap_or(&0) > 70;
+    let saturated = |p: &Rgba<u8>| {
+        p.0[..3].iter().max().unwrap_or(&0) - p.0[..3].iter().min().unwrap_or(&0) > 70
+    };
     let second: Vec<[u8; 3]> = strokes
         .iter()
-        .filter(|&&(x, y, d)| d > threshold && dist(img.get_pixel(x as u32, y as u32), text_color) > 90.0 && saturated(img.get_pixel(x as u32, y as u32)))
+        .filter(|&&(x, y, d)| {
+            d > threshold
+                && dist(img.get_pixel(x as u32, y as u32), text_color) > 90.0
+                && saturated(img.get_pixel(x as u32, y as u32))
+        })
         .map(|&(x, y, _)| {
             let p = img.get_pixel(x as u32, y as u32).0;
             [p[0], p[1], p[2]]
         })
         .collect();
-    let second_color = (second.len() >= 20 && second.len() * 20 >= strokes.len()).then(|| median_color(second));
-    BoxMask { text_color, pixels: strokes.len(), background, second_color }
+    let second_color =
+        (second.len() >= 20 && second.len() * 20 >= strokes.len()).then(|| median_color(second));
+    BoxMask {
+        text_color,
+        pixels: strokes.len(),
+        background,
+        second_color,
+    }
 }
 
-/// 大字：整個字框（含陰影範圍）都重補，只留下裝飾（比背景淺、偏向字色那一側、不是筆畫、且成片的像素，例：標題下的筆刷線），
+/// 大字：只重補筆畫附近的光暈/陰影，乾淨背景與照片主體原樣保留；留下裝飾（比背景淺、偏向字色那一側、不是筆畫、且成片的像素，例：標題下的筆刷線），
 /// 標成 PROTECTED：修補時不拿它當顏色來源，修補完原樣放回。零星的紙紋亮點不算裝飾。
 /// 字與字之間殘留的陰影若留著，修補時會被當成顏色來源，留下偏暗的字形殘影。
 fn luma(c: [u8; 3]) -> f32 {
@@ -407,21 +564,44 @@ fn column_runs(deco: &[bool], w: usize, h: usize) -> Vec<(usize, usize, usize)> 
 /// 筆刷線是細長的橫帶：同一欄裡連續超過 `max` 像素的候選段，是字的光暈黏在線上（白字字腳壓在米色筆刷線上會留下淺色三角）。
 /// 字腳在線的上方，所以只留下段底部「一般線粗」（細段粗細的中位數）那一截，上面的不算裝飾
 /// 貼著字筆畫（離筆畫 `touch` 內）的段也一樣只留底部一般線粗：字腳光暈較薄時不會超過 `max`，但會在線上方留下小三角
-fn drop_thick_runs(deco: &mut [bool], w: usize, h: usize, max: usize, near: &[i32], touch: i32, rect_y: (usize, usize)) -> usize {
+fn drop_thick_runs(
+    deco: &mut [bool],
+    w: usize,
+    h: usize,
+    max: usize,
+    near: &[i32],
+    touch: i32,
+    rect_y: (usize, usize),
+) -> usize {
     let runs = column_runs(deco, w, h);
-    let mut thin: Vec<usize> = runs.iter().map(|(_, s, e)| e - s).filter(|t| *t <= max).collect();
+    let mut thin: Vec<usize> = runs
+        .iter()
+        .map(|(_, s, e)| e - s)
+        .filter(|t| *t <= max)
+        .collect();
     thin.sort_unstable();
     let line = thin.get(thin.len() / 2).copied().unwrap_or(max);
     let touches = |x: usize, s: usize, e: usize| (s..e).any(|y| near[y * w + x] <= touch);
     // 伸到字框下方/上方的裝飾（標題下的山形 logo）整塊保留，不照筆刷線厚度裁掉上半
     let outside = |s: usize, e: usize| e > rect_y.1 + 2 || s + 2 < rect_y.0;
-    for (x, s, e) in runs.into_iter().filter(|&(x, s, e)| !outside(s, e) && (e - s > max || (e - s > line && touches(x, s, e)))) {
+    for (x, s, e) in runs
+        .into_iter()
+        .filter(|&(x, s, e)| !outside(s, e) && (e - s > max || (e - s > line && touches(x, s, e))))
+    {
         (s..e - line).for_each(|y| deco[y * w + x] = false);
     }
     line
 }
 
-fn keep_only_decoration(img: &RgbaImage, ds: &[(i32, i32, f32)], rect: &Rect, inner: &Rect, near: &[i32], mask: &mut GrayImage, tone: Tone) {
+fn keep_only_decoration(
+    img: &RgbaImage,
+    ds: &[(i32, i32, f32)],
+    rect: &Rect,
+    inner: &Rect,
+    near: &[i32],
+    mask: &mut GrayImage,
+    tone: Tone,
+) {
     let bg_to_text = dist(&Rgba([tone.bg[0], tone.bg[1], tone.bg[2], 255]), tone.text);
     let (w, h) = (inner.width() as usize, inner.height() as usize);
     let at = |x: i32, y: i32| (y - inner.y0) as usize * w + (x - inner.x0) as usize;
@@ -440,26 +620,45 @@ fn keep_only_decoration(img: &RgbaImage, ds: &[(i32, i32, f32)], rect: &Rect, in
     }
     // 字的光暈會延伸到陰影範圍（行高 1/5）
     let touch = HALO.max(tone.line_h / 5);
-    let rect_y = ((rect.y0 - inner.y0).max(0) as usize, (rect.y1 - inner.y0).max(0) as usize);
-    drop_thick_runs(&mut deco, w, h, (tone.line_h / DECO_MAX_THICK) as usize, near, touch, rect_y);
+    let rect_y = (
+        (rect.y0 - inner.y0).max(0) as usize,
+        (rect.y1 - inner.y0).max(0) as usize,
+    );
+    drop_thick_runs(
+        &mut deco,
+        w,
+        h,
+        (tone.line_h / DECO_MAX_THICK) as usize,
+        near,
+        touch,
+        rect_y,
+    );
     // 筆刷線被字切成好幾小段，每段都要留著當接線的錨點（門檻太高會整段被擦掉、中間缺一截）
     let keep = large_components(&deco, w, h, tone.line_h as usize);
-    // 深色字沒有大片柔光，只重補筆畫陰影範圍內（範圍外的豆子插圖、斜線末端、紙箱邊整塊重補會拖出污痕）；
-    // 白字標題有大片柔光，整個字框都要重補（否則留下淺色三角）
-    let dark_text = luma(tone.text) < luma(tone.bg);
-    let reach = HALO.max(tone.line_h / 5);
-    for &(x, y, _) in ds {
-        if mask.get_pixel(x as u32, y as u32).0[0] != 0 || (dark_text && near[at(x, y)] > reach) {
+    // 只重補筆畫附近的光暈/陰影，乾淨背景與離筆畫遠的像素原樣保留：
+    // 整塊字框重補會把鄰近金色邊框的顏色滲成色塊（規格圖標題左後方 tan 色塊），
+    // 也會把背景照片主體抹糊（圖7「配合」下的熊毛）。裁示：修補不可傷及照片主體。
+    let reach = HALO.max(tone.line_h / 10);
+    for &(x, y, d) in ds {
+        if mask.get_pixel(x as u32, y as u32).0[0] != 0 {
+            continue;
+        }
+        if !keep[at(x, y)] && (near[at(x, y)] > reach || d <= BIG_HALO_THRESHOLD) {
             continue;
         }
         // 字框外擴 PAD 以外、又不是陰影（站在背景另一側）的像素不整片重補：
         // 標題下 logo、旁邊圖示的暗部被抹掉會糊（陰影照擦）
-        let outside = x < rect.x0 - PAD || x >= rect.x1 + PAD || y < rect.y0 - PAD || y >= rect.y1 + PAD;
+        let outside =
+            x < rect.x0 - PAD || x >= rect.x1 + PAD || y < rect.y0 - PAD || y >= rect.y1 + PAD;
         let shadow = dist(img.get_pixel(x as u32, y as u32), tone.text) > bg_to_text;
         if outside && !shadow && !keep[at(x, y)] {
             continue;
         }
-        let v = if keep[at(x, y)] { super::inpaint::PROTECTED } else { 255 };
+        let v = if keep[at(x, y)] {
+            super::inpaint::PROTECTED
+        } else {
+            255
+        };
         mask.put_pixel(x as u32, y as u32, Luma([v]));
     }
 }
@@ -487,7 +686,12 @@ fn components(on: &[bool], w: usize, h: usize) -> Vec<Vec<usize>> {
         while let Some(i) = stack.pop() {
             comp.push(i);
             let (x, y) = (i % w, i / w);
-            let next = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
+            let next = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then(|| i + 1),
+                (y > 0).then(|| i - w),
+                (y + 1 < h).then(|| i + w),
+            ];
             for n in next.into_iter().flatten() {
                 if on[n] && !seen[n] {
                     seen[n] = true;
@@ -501,20 +705,31 @@ fn components(on: &[bool], w: usize, h: usize) -> Vec<Vec<usize>> {
 }
 
 /// 大字：越過字框的深色筆畫是裝飾線（例：標題兩側的「＼」「／」末端伸進擦字範圍），從筆畫拿掉，回傳它們的位置
-fn split_crossing(strokes: &mut Vec<(i32, i32, f32)>, inner: &Rect, glyph_area: &Rect) -> Vec<(i32, i32)> {
+fn split_crossing(
+    strokes: &mut Vec<(i32, i32, f32)>,
+    inner: &Rect,
+    glyph_area: &Rect,
+) -> Vec<(i32, i32)> {
     let (w, h) = (inner.width() as usize, inner.height() as usize);
     let at = |x: i32, y: i32| (y - inner.y0) as usize * w + (x - inner.x0) as usize;
     let mut on = vec![false; w * h];
     strokes.iter().for_each(|&(x, y, _)| on[at(x, y)] = true);
     let mut crossing = vec![false; w * h];
     for comp in components(&on, w, h) {
-        let outside = comp.iter().any(|i| !glyph_area.contains(inner.x0 + (i % w) as i32, inner.y0 + (i / w) as i32));
+        let outside = comp
+            .iter()
+            .any(|i| !glyph_area.contains(inner.x0 + (i % w) as i32, inner.y0 + (i / w) as i32));
         if outside {
             comp.into_iter().for_each(|i| crossing[i] = true);
         }
     }
     strokes.retain(|&(x, y, _)| !crossing[at(x, y)]);
-    crossing.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| (inner.x0 + (i % w) as i32, inner.y0 + (i / w) as i32)).collect()
+    crossing
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| **c)
+        .map(|(i, _)| (inner.x0 + (i % w) as i32, inner.y0 + (i / w) as i32))
+        .collect()
 }
 
 /// 裝飾線與它外圍 1px（反鋸齒邊）標成 PROTECTED：修補不拿它當來源，修補後放回
@@ -522,8 +737,14 @@ fn protect(mask: &mut GrayImage, inner: &Rect, pixels: &[(i32, i32)]) {
     for &(x, y) in pixels {
         for (dx, dy) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
             // 已標記要擦的像素（別的框的字）不可改成保護，否則修補後原字被放回
-            if inner.contains(x + dx, y + dy) && mask.get_pixel((x + dx) as u32, (y + dy) as u32).0[0] != 255 {
-                mask.put_pixel((x + dx) as u32, (y + dy) as u32, Luma([super::inpaint::PROTECTED]));
+            if inner.contains(x + dx, y + dy)
+                && mask.get_pixel((x + dx) as u32, (y + dy) as u32).0[0] != 255
+            {
+                mask.put_pixel(
+                    (x + dx) as u32,
+                    (y + dy) as u32,
+                    Luma([super::inpaint::PROTECTED]),
+                );
             }
         }
     }
