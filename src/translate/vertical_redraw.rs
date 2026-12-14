@@ -14,6 +14,8 @@ pub const DONE_KEY: &str = "retext_vertical_band_v1";
 pub struct Outcome {
     pub redrawn: usize,
     pub failed: Vec<String>,
+    /// 重畫成功但要提醒的事（裁示 60：照片大字 AI 修補失敗，已改用一般修補）
+    pub warnings: Vec<String>,
 }
 
 fn already_done(conn: &Connection) -> Result<bool> {
@@ -49,21 +51,31 @@ pub fn run_once(conn: &Connection, progress: impl Fn(usize, usize)) -> Result<Op
     }
     let images = affected(conn)?;
     let mut failed = Vec::new();
+    let mut warnings = Vec::new();
     for (i, image) in images.iter().enumerate() {
         progress(i + 1, images.len());
         let old: Vec<String> = [image.retext_path.clone(), image.retext_bg_path.clone()].into_iter().flatten().collect();
-        if let Err(e) = build_image(conn, image, &old) {
-            failed.push(format!("圖 {}（{}）：{:#}", image.idx, image.local_path, e));
+        match build_image(conn, image, &old) {
+            Ok(rebuilt) => warnings.extend(rebuilt.warnings.iter().map(|w| format!("圖 {}：{}", image.idx, w))),
+            Err(e) => failed.push(format!("圖 {}（{}）：{:#}", image.idx, image.local_path, e)),
         }
     }
     if failed.is_empty() {
         mark_done(conn)?;
     }
-    Ok(Some(Outcome { redrawn: images.len() - failed.len(), failed }))
+    Ok(Some(Outcome { redrawn: images.len() - failed.len(), failed, warnings }))
 }
 
 /// 狀態列文字
 pub fn summary(outcome: &Outcome) -> String {
+    let base = base_summary(outcome);
+    match outcome.warnings.first() {
+        Some(first) => format!("{base}。⚠️ {} 張提醒：{first}", outcome.warnings.len()),
+        None => base,
+    }
+}
+
+fn base_summary(outcome: &Outcome) -> String {
     match (outcome.redrawn, outcome.failed.first()) {
         (0, None) => "✅ 沒有含日文直書的舊換字圖，不用重畫".to_owned(),
         (n, None) => format!("✅ 已把 {} 張含日文直書的換字圖重畫（譯文改放圖下白底區），請到翻譯審閱檢查", n),

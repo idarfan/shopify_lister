@@ -202,6 +202,8 @@ pub struct Built {
     pub composite: String,
     /// 跟 `items` 同順序，已填 color／rendered／overflow
     pub styles: Vec<BlockStyle>,
+    /// 換字完成但要提醒使用者的事（裁示 60：照片大字 AI 修補失敗，已改用一般修補）
+    pub warnings: Vec<String>,
 }
 
 /// 第一次換字：去字、修補、排字、合成（約數秒）
@@ -212,6 +214,7 @@ pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Resul
     let (mask, background, colors) = erase(&img, &gs);
     let gs = with_measured(&with_second_colors(&with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy, &colors.light, &colors.number_bold), &colors.second), &colors.measured);
     let gs = super::ink::measure_runs(&img, &gs);
+    let warnings: Vec<String> = colors.repair_failed.into_iter().collect();
     let colors = colors.main;
     let (mut text, overflow) = render_text(img.dimensions(), &gs, &colors, fonts)?;
     super::carry::carry_units(&mut text, &img, &mask, &gs, &overflow);
@@ -221,7 +224,7 @@ pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Resul
     let bg_path = save_png(&background, &dir, idx, "bg_")?;
     let out = band::append(&composite(&background, &text), &band_entries(items), fonts)?;
     let out_path = save_png(&out, &dir, idx, "")?;
-    Ok(Built { background: bg_path, composite: out_path, styles: finish(items, &gs, &colors, &overflow) })
+    Ok(Built { background: bg_path, composite: out_path, styles: finish(items, &gs, &colors, &overflow), warnings })
 }
 
 #[cfg(test)]

@@ -467,3 +467,34 @@ fn tiny_fragment_box_is_not_a_second_line() {
     let lay = typeset::layout(&font, "象牙白", &boxes, Align::Left).unwrap();
     assert_eq!(lines_of(&lay), vec!["象牙白"]);
 }
+
+#[test]
+fn overlapping_photo_regions_are_repaired_once() {
+    // 裁示 60 實例：B0HFJBNHFL 圖 13「緊急時の／対策を／サポート」三個範圍互相重疊，併成一個
+    let rects = [
+        Rect { x0: 985, y0: 430, x1: 1409, y1: 639 },
+        Rect { x0: 962, y0: 529, x1: 1388, y1: 751 },
+        Rect { x0: 970, y0: 611, x1: 1453, y1: 843 },
+        Rect { x0: 603, y0: 0, x1: 1442, y1: 232 },
+    ];
+    let merged = rects.into_iter().fold(Vec::new(), merge_overlapping);
+    assert_eq!(merged.len(), 2);
+    assert!(merged.contains(&Rect { x0: 962, y0: 430, x1: 1453, y1: 843 }), "{merged:?}");
+}
+
+#[test]
+fn decorations_outside_the_text_box_survive_the_ai_repair() {
+    // 裁示 60 實例：圖 10 標題下的山形、圖 12 盾牌在字框外、被擦字外擴蓋到；舊修補原樣放回，AI 修補要照舊保留。
+    // 字框內舊修補放回的（熊毛、筆刷邊）不保留；靠框邊慢慢過渡（P23 r3：圖 7 熊毛直線）
+    let original = RgbaImage::from_pixel(100, 100, Rgba([200, 150, 0, 255]));
+    let mask = GrayImage::from_pixel(100, 100, Luma([255]));
+    let old = original.clone();
+    let repaired = RgbaImage::from_pixel(100, 100, Rgba([10, 20, 10, 255]));
+    let text_box = (Rect { x0: 0, y0: 0, x1: 100, y1: 50 }, 40);
+    let out = keep_decorations(&repaired, &old, &original, &mask, &[text_box]);
+    assert_eq!(out.get_pixel(50, 80).0, [200, 150, 0, 255], "字框外：保留原圖裝飾");
+    assert_eq!(out.get_pixel(50, 25).0, [10, 20, 10, 255], "字框內深處：全用 AI 修補");
+    let edge = out.get_pixel(50, 45).0[0];
+    assert!(10 < edge && edge < 200, "離框邊 4px（過渡 8px）：原圖與 AI 各半，{edge}");
+    assert!(out.get_pixel(50, 48).0[0] > out.get_pixel(50, 43).0[0], "越靠框邊越接近原圖");
+}

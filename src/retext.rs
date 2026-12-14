@@ -8,10 +8,12 @@ pub mod files;
 pub mod glyph;
 pub(crate) mod ink;
 pub mod inpaint;
+pub mod lama;
 pub mod mask;
 pub mod mixed;
 pub mod ocr;
 pub mod paragraph;
+pub mod photo;
 pub mod runs;
 mod shadow;
 pub mod slant;
@@ -178,6 +180,8 @@ pub struct Layers {
     pub composite: RgbaImage,
     /// 排不進行框的組（譯文太長），列給使用者處理
     pub overflow: Vec<String>,
+    /// 裁示 60：照片大字 AI 修補失敗（已改用一般修補）的原因
+    pub repair_failed: Option<String>,
 }
 
 
@@ -447,6 +451,8 @@ pub struct Colors {
     pub second: Vec<Option<[u8; 3]>>,
     /// 每組實測原字墨跡高與筆畫中心（量測制）
     pub measured: Vec<(Option<f32>, Option<f32>)>,
+    /// 裁示 60：照片大字的 LaMa 修補失敗（改用舊修補）的原因；None＝沒失敗或沒用到
+    pub repair_failed: Option<String>,
 }
 
 /// 原字筆畫佔字框的比例到這裡就算粗體（實測：粗體 0.21～0.38、明體細字 0.14～0.15；「各種4袋入り」0.38，Claude 判成細體）
@@ -646,6 +652,7 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         number_bold,
         second,
         measured,
+        repair_failed: None,
     };
     let flat = flat_fills(original, groups, &marks_bg);
     let boxes: Vec<Rect> = groups
@@ -653,6 +660,18 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         .flat_map(|g| g.boxes.iter().copied())
         .collect();
     let mut background = inpaint::inpaint(original, &mask, &boxes);
+    // 裁示 60：照片上的大字改用 LaMa 修補；失敗就保留上面的舊修補，原因記下來給畫面列警告
+    let photo_boxes = photo_boxes(original, groups);
+    let photo = photo_boxes.iter().map(|(b, line_h)| b.expand_by(mask::PAD + line_h * 2 / 5)).fold(Vec::new(), merge_overlapping);
+    let mut colors = colors;
+    if !photo.is_empty() {
+        match lama::inpaint(&background, &mask, &photo) {
+            Ok(repaired) => {
+                background = keep_decorations(&repaired, &background, original, &mask, &photo_boxes);
+            }
+            Err(e) => colors.repair_failed = Some(format!("照片大字的 AI 修補失敗，改用一般修補（{e:#}）")),
+        }
+    }
     paint_flat(&mut background, &mask, &flat);
     // 保留段（2026 等）像素原樣還原：鄰段擦字擴張/修補不許碰（裁示）
     for k in &keep_boxes {
@@ -663,6 +682,67 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         }
     }
     (mask, background, colors)
+}
+
+/// 裁示 60：照片上的大字與字高：框高（混排用一般字高）達大字門檻的框裡，上下背景是照片的小段（`photo::photo_stretches`）。
+/// 修補範圍是框往外放寬擦字外擴（PAD＋字高 1/5）再加陰影（字高 1/5），重疊的併成一個
+fn photo_boxes(original: &RgbaImage, groups: &[Group]) -> Vec<(Rect, i32)> {
+    groups
+        .iter()
+        .filter(|g| !g.unchanged && g.pieces.is_empty())
+        .flat_map(|g| {
+            let line_h = |b: &Rect| mixed::median_height(&g.glyphs).unwrap_or(b.height());
+            g.boxes
+                .iter()
+                .filter(move |b| line_h(b) >= mask::BIG_TEXT)
+                .flat_map(move |b| photo::photo_stretches(original, b, line_h(b)).into_iter().map(move |s| (s, line_h(b))))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// 字框外、舊修補原樣放回的裝飾（遮罩內、跟原圖一模一樣的像素：標題下的山形、盾牌圖示）照舊保留；
+/// LaMa 會把它們當成字一起補掉（B0HFJBNHFL 圖 10 山形、圖 12 盾牌被吃掉一角）。
+/// 字框內的不保留：舊修補也會把熊毛、筆刷邊當裝飾放回，那正是要 LaMa 修掉的橫條（圖 7「素」後面、圖 13 筆刷上緣）。
+/// 框邊不一刀切：框內靠邊一段由原圖慢慢過渡到 AI 修補（`ai_weight`）
+fn keep_decorations(repaired: &RgbaImage, old: &RgbaImage, original: &RgbaImage, mask: &GrayImage, boxes: &[(Rect, i32)]) -> RgbaImage {
+    RgbaImage::from_fn(repaired.width(), repaired.height(), |x, y| {
+        let (o, r) = (original.get_pixel(x, y), repaired.get_pixel(x, y));
+        let restored = mask.get_pixel(x, y).0[0] > 0 && old.get_pixel(x, y) == o && luma(o) + SHADOW_DARKER >= luma(r);
+        if !restored {
+            return *r;
+        }
+        let w = boxes.iter().map(|(b, line_h)| ai_weight(b, *line_h, x as i32, y as i32)).fold(0.0_f32, f32::max);
+        image::Rgba(std::array::from_fn(|c| (o.0[c] as f32 + (r.0[c] as f32 - o.0[c] as f32) * w).round() as u8))
+    })
+}
+
+/// 比 AI 修補暗這麼多（亮度）的原圖像素是日文字的陰影，不放回（P23 r3：圖 7 熊毛上的暗色階梯）。
+/// 要保留的裝飾（山形、盾牌）都比補出來的背景亮
+const SHADOW_DARKER: u32 = 24;
+
+fn luma(p: &image::Rgba<u8>) -> u32 {
+    (p.0[0] as u32 * 299 + p.0[1] as u32 * 587 + p.0[2] as u32 * 114) / 1000
+}
+
+/// AI 修補的比重：框外 0（保留原圖）；框內離邊越遠越大，進框 `FEATHER` 以上（字高 1/5，至少 8px）全用 AI。
+/// P23 r3：原本框邊一刀切，原圖熊毛清楚、AI 補的較糊，邊上成一條直線與橫的階梯（使用者 12-14「直線真的太明顯」）
+fn ai_weight(b: &Rect, line_h: i32, x: i32, y: i32) -> f32 {
+    let inside = (x - b.x0).min(b.x1 - 1 - x).min(y - b.y0).min(b.y1 - 1 - y);
+    let feather = (line_h / 5).max(8);
+    (inside as f32 / feather as f32).clamp(0.0, 1.0)
+}
+
+/// 重疊的範圍併成一個（同一塊背景只修一次；圖 13「緊急時の／対策を／サポート」三框互相重疊）
+fn merge_overlapping(mut acc: Vec<Rect>, r: Rect) -> Vec<Rect> {
+    let overlaps = |a: &Rect, b: &Rect| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+    let mut merged = r;
+    while let Some(k) = acc.iter().position(|a| overlaps(a, &merged)) {
+        let a = acc.remove(k);
+        merged = Rect { x0: a.x0.min(merged.x0), y0: a.y0.min(merged.y0), x1: a.x1.max(merged.x1), y1: a.y1.max(merged.y1) };
+    }
+    acc.push(merged);
+    acc
 }
 
 /// 畫文字圖層；回傳圖層與排不下的組
@@ -932,6 +1012,7 @@ pub fn retext(original: &RgbaImage, groups: &[Group], fonts: &Fonts) -> Result<L
         text,
         composite,
         overflow,
+        repair_failed: colors.repair_failed.clone(),
     })
 }
 

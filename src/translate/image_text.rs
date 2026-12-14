@@ -277,7 +277,7 @@ async fn translate_one(
     outcome.translated += 1;
     if blocks.iter().any(|b| b.retext.is_some()) || !old_files.is_empty() {
         let (db, img) = (db_path.to_path_buf(), image.clone());
-        let built = tokio::task::spawn_blocking(move || -> Result<image_retext::Retexted, String> {
+        let built = tokio::task::spawn_blocking(move || -> Result<image_retext::Rebuilt, String> {
             let conn = open(&db)?;
             image_retext::build_image(&conn, &img, &old_files).map_err(|e| format!("{:#}", e))
         })
@@ -285,8 +285,13 @@ async fn translate_one(
         .map_err(|e| format!("換字中斷：{}", e))
         .and_then(|r| r);
         match built {
-            Ok(Some(_)) => outcome.retexted += 1,
-            Ok(None) => {}
+            Ok(rebuilt) => {
+                // 裁示 60：照片大字 AI 修補失敗只是提醒（已改用一般修補），換字照樣完成
+                outcome.warnings.extend(rebuilt.warnings.iter().map(|w| format!("圖 {}：{}", image.idx, w)));
+                if rebuilt.composite.is_some() {
+                    outcome.retexted += 1;
+                }
+            }
             Err(e) => outcome.warnings.push(format!("圖 {}：換字失敗（{}），可到審閱畫面按「🖼 重畫」或上傳翻譯圖", image.idx, e)),
         }
     }

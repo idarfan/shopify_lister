@@ -110,7 +110,7 @@ fn build_edit_rerender_and_listing_replacement() {
     ];
     replace_blocks(&conn, KEY, &image, &blocks, "圖文說明：測試").unwrap();
 
-    let first = build_image(&conn, &image, &[]).unwrap().expect("有區塊要換字");
+    let first = build_image(&conn, &image, &[]).unwrap().composite.expect("有區塊要換字");
     assert!(Path::new(&first).exists() && first.contains("retext"), "合成圖存在 retext/：{}", first);
     let data = review::load(&conn, KEY, std::slice::from_ref(&url)).unwrap();
     let img = &data.images[0];
@@ -231,7 +231,7 @@ fn keep_original_block_leaves_its_region_untouched() {
         NewBlock { role: "特色".into(), ja: "保存".into(), zh: "保存".into(), duplicate_of_text: false, retext: None },
     ];
     replace_blocks(&conn, KEY, &image, &blocks, "圖文說明：測試").unwrap();
-    build_image(&conn, &image, &[]).unwrap().unwrap();
+    build_image(&conn, &image, &[]).unwrap().composite.unwrap();
     let load = || review::load(&conn, KEY, std::slice::from_ref(&url)).unwrap();
     let data = load();
     assert_eq!(review::issues(&data).len(), 1, "第 1 段太長擋送出");
@@ -285,7 +285,7 @@ fn accept_block_clears_validation_issue_until_edited() {
     let retext = resolve(&block("Point 01 野菜", "蔬菜", vec![LineSpan { line: 1, from: 0, to: 1 }]), &lines).unwrap();
     let nb = NewBlock { role: "特色".into(), ja: "Point 01 野菜".into(), zh: "蔬菜".into(), duplicate_of_text: false, retext };
     replace_blocks(&conn, KEY, &image, &[nb], "圖文說明：測試").unwrap();
-    build_image(&conn, &image, &[]).unwrap().unwrap();
+    build_image(&conn, &image, &[]).unwrap().composite.unwrap();
     let load = || review::load(&conn, KEY, std::slice::from_ref(&url)).unwrap();
     let data = load();
     assert_eq!(review::issues(&data).len(), 1, "缺少數字 1 擋送出");
@@ -440,7 +440,7 @@ fn redraw_completes_when_region_ocr_fails() {
     assert!(!rows[0].1.contains("region_ocr"), "失敗不標成已跑過，下次重畫再試");
 
     let (out, positions) = redraw_after_fill(&conn, &image, filled).unwrap();
-    assert!(out.is_some_and(|p| Path::new(&p).exists()), "照舊用大約範圍畫完");
+    assert!(out.composite.is_some_and(|p| Path::new(&p).exists()), "照舊用大約範圍畫完");
     assert_eq!(positions, super::super::image_positions::Positions::Recomputed { mismatched: 0, ocr_failed: 1 });
     let _ = std::fs::remove_dir_all(&dir);
 }

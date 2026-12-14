@@ -15,6 +15,8 @@ VERSION="$(awk -F'"' '/^version *=/{print $2; exit}' "$ROOT/Cargo.toml")"
 cd "$ROOT"
 # P6b 換字字型：沒有就先下載（tools/fetch_fonts.sh 會驗 sha256）
 [[ -f assets/fonts/NotoSansTC-Light.otf ]] || tools/fetch_fonts.sh
+# x-post 裁示 60 照片大字修補：LaMa 模型與 ONNX Runtime 每次都驗 sha256（已有檔不重新下載）
+tools/fetch_lama.sh
 command cargo build --release --target "$TARGET" --manifest-path src-tauri/Cargo.toml
 
 mkdir -p dist
@@ -22,6 +24,6 @@ EXE="dist/shopify_lister.exe"
 x86_64-w64-mingw32-strip -o "$EXE" "src-tauri/target/$TARGET/release/shopify_lister.exe"
 
 OUT="dist/ShopifyLister-Setup-$VERSION.exe"
-makensis -V2 -DVERSION="$VERSION" -DFONTS_DIR="$ROOT/assets/fonts" -DEXE_PATH="$ROOT/$EXE" -DOUT_FILE="$ROOT/$OUT" installer/shopify_lister.nsi
+makensis -V2 -DVERSION="$VERSION" -DFONTS_DIR="$ROOT/assets/fonts" -DLAMA_DIR="$ROOT/assets/lama" -DEXE_PATH="$ROOT/$EXE" -DOUT_FILE="$ROOT/$OUT" installer/shopify_lister.nsi
 ls -la "$OUT"
 sha256sum "$OUT"

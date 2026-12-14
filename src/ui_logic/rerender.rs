@@ -11,8 +11,8 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Instant;
 
-/// 重畫結果：成功＝（圖序號, 字框是否用現行程式重算）
-pub type Done = Result<(i64, Positions), String>;
+/// 重畫結果：成功＝（圖序號, 字框是否用現行程式重算, 要提醒的事）
+pub type Done = Result<(i64, Positions, Vec<String>), String>;
 
 /// 進行中的重畫工作
 pub struct RerenderJob {
@@ -66,8 +66,17 @@ where
 
 /// 做完後顯示的訊息
 pub fn done_note(res: &Done, secs: f32) -> String {
+    let mut note = base_note(res, secs);
+    // 裁示 60：照片大字 AI 修補失敗（已改用一般修補）
+    if let Ok((_, _, warnings)) = res {
+        warnings.iter().for_each(|w| note.push_str(&format!("。⚠️ {w}")));
+    }
+    note
+}
+
+fn base_note(res: &Done, secs: f32) -> String {
     match res {
-        Ok((idx, Positions::Recomputed { mismatched, ocr_failed })) => {
+        Ok((idx, Positions::Recomputed { mismatched, ocr_failed }, _)) => {
             let mut note = format!("✅ 圖 {idx} 已重畫：字框用現行程式重算，從原圖重新擦字、畫字（{secs:.1} 秒）");
             if *mismatched > 0 {
                 note.push_str(&format!("。⚠️ 其中 {mismatched} 段位置對不上，列為未換字"));
@@ -77,7 +86,7 @@ pub fn done_note(res: &Done, secs: f32) -> String {
             }
             note
         }
-        Ok((idx, Positions::NoSource)) => format!(
+        Ok((idx, Positions::NoSource, _)) => format!(
             "✅ 圖 {idx} 已從原圖重畫（{secs:.1} 秒）。⚠️ 這張是舊翻譯，沒有存位置來源，字框沿用舊的；新的位置修正要按「🔁 重翻這張」才會套用"
         ),
         Err(e) => format!("❌ 重畫失敗：{e}"),

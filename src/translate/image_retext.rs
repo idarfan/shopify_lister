@@ -354,26 +354,33 @@ fn reload(conn: &Connection, image: &StoredImage) -> Result<(StoredImage, Vec<St
 /// 換字結果：合成圖路徑；這張沒有要換的區塊回 None
 pub type Retexted = Option<String>;
 
+/// 一張圖換字的結果與要提醒使用者的事（裁示 60：照片大字 AI 修補失敗，已改用一般修補）
+#[derive(Debug, Default, PartialEq)]
+pub struct Rebuilt {
+    pub composite: Retexted,
+    pub warnings: Vec<String>,
+}
+
 /// 第一次換字（去字＋修補＋排字，約數秒）：存背景圖層與合成圖，更新區塊樣式；刪掉這張圖舊的換字檔
-pub fn build_image(conn: &Connection, image: &StoredImage, old_files: &[String]) -> Result<Retexted> {
+pub fn build_image(conn: &Connection, image: &StoredImage, old_files: &[String]) -> Result<Rebuilt> {
     let (fresh, blocks) = reload(conn, image)?;
     let list = items(&blocks);
     if list.is_empty() {
         store::set_retext(conn, fresh.id, None, None)?;
         old_files.iter().for_each(|f| files::remove_old(f));
-        return Ok(None);
+        return Ok(Rebuilt::default());
     }
     let pairs: Vec<(String, BlockStyle)> = list.iter().map(|(_, zh, s)| (zh.clone(), s.clone())).collect();
     let built = files::build(Path::new(&fresh.local_path), fresh.idx, &pairs)?;
     store::set_retext(conn, fresh.id, Some(&built.composite), Some(&built.background))?;
     save_styles(conn, &list.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(), &built.styles)?;
     old_files.iter().filter(|f| **f != built.composite && **f != built.background).for_each(|f| files::remove_old(f));
-    Ok(Some(built.composite))
+    Ok(Rebuilt { composite: Some(built.composite), warnings: built.warnings })
 }
 
 /// 「🖼 重畫這張圖」（裁示 55）：一律從原圖整套重做（擦字、畫字），不再沿用背景圖層；
 /// 有位置來源就先用現行程式重算字框，舊翻譯沒存位置來源就沿用舊框
-pub fn redraw(conn: &Connection, image: &StoredImage) -> Result<(Retexted, super::image_positions::Positions)> {
+pub fn redraw(conn: &Connection, image: &StoredImage) -> Result<(Rebuilt, super::image_positions::Positions)> {
     // 裁示 58：只有大約範圍的區塊先裁切那一列重跑 OCR（跑過的不再跑）
     let filled = super::region_ocr::fill(conn, image.id, Path::new(&image.local_path))?;
     redraw_after_fill(conn, image, filled)
@@ -384,7 +391,7 @@ pub(crate) fn redraw_after_fill(
     conn: &Connection,
     image: &StoredImage,
     filled: super::region_ocr::Filled,
-) -> Result<(Retexted, super::image_positions::Positions)> {
+) -> Result<(Rebuilt, super::image_positions::Positions)> {
     use super::image_positions::Positions;
     let positions = match super::image_positions::recompute(conn, image.id)? {
         Positions::Recomputed { mismatched, .. } => Positions::Recomputed { mismatched, ocr_failed: filled.failed.len() },

@@ -56,7 +56,7 @@ pub(super) const MAX_THRESHOLD: f32 = 80.0;
 const HALO: i32 = 6;
 const HALO_THRESHOLD: f32 = 22.0;
 /// 字高達這個值算大字（標題），色暈範圍與擴張隨字高放大
-const BIG_TEXT: i32 = 80;
+pub(crate) const BIG_TEXT: i32 = 80;
 const BIG_HALO_THRESHOLD: f32 = 12.0;
 
 pub(super) fn dist(a: &Rgba<u8>, b: [u8; 3]) -> f32 {

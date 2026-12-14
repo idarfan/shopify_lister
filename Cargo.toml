@@ -1,6 +1,6 @@
 [package]
 name = "shopify_lister"
-version = "0.14.3"
+version = "0.15.0"
 edition = "2021"
 description = "Shopify 單品上架助手核心（抓取、翻譯、換字、Shopify／X／Threads 填寫）；介面在 src-tauri（Tauri 2）"
 
@@ -28,3 +28,6 @@ unicode-normalization = "0.1.26"
 sha2 = "0.11.3"
 # 圖片換字（translation-spec P6b 使用者裁示）：用 Noto TC 字型把中文畫在原日文位置
 ab_glyph = "0.2.32"
+# 照片大字修補（x-post 裁示 60）：LaMa 模型用 ONNX Runtime 在本機推論；執行時載入安裝目錄的 onnxruntime.dll（load-dynamic，GNU 交叉編譯不用連結 MSVC 函式庫）
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-31"] }
+ndarray = "0.17"

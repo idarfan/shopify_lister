@@ -11,6 +11,8 @@
 # 商品圖片預存（translation-spec D2／P5），路徑記在 products.db
 /image_store/
 /assets/fonts/
+# 照片大字修補的 LaMa 模型與 ONNX Runtime（x-post 裁示 60；tools/fetch_lama.sh 下載，打包時內建）
+/assets/lama/
 /shopify_config.json
 /translate_config.json
 

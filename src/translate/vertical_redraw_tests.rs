@@ -72,7 +72,7 @@ fn vertical_block_keeps_japanese_and_goes_to_band_below() {
     let block = NewBlock { role: "特色".into(), ja: "肌に触れ".into(), zh: "接觸肌膚".into(), duplicate_of_text: false, retext: Some(style) };
     replace_blocks(&conn, KEY, &image, &[block], "圖文說明：測試").unwrap();
 
-    let composite = build_image(&conn, &image, &[]).unwrap().expect("有區塊");
+    let composite = build_image(&conn, &image, &[]).unwrap().composite.expect("有區塊");
     let fresh = store::get_image(&conn, image.id).unwrap();
     let (w, h) = size(&composite);
     assert_eq!(w, 200, "與圖等寬");
@@ -116,7 +116,7 @@ fn old_vertical_images_are_redrawn_once() {
     assert_eq!(affected(&conn).unwrap().len(), 1, "舊資料依框推估為直書");
     let seen = std::cell::RefCell::new(Vec::new());
     let outcome = run_once(&conn, |i, n| seen.borrow_mut().push((i, n))).unwrap().unwrap();
-    assert_eq!(outcome, Outcome { redrawn: 1, failed: vec![] });
+    assert_eq!(outcome, Outcome { redrawn: 1, failed: vec![], warnings: vec![] });
     assert_eq!(*seen.borrow(), vec![(1, 1)]);
     let fresh = store::get_image(&conn, image.id).unwrap();
     assert!(size(fresh.retext_path.as_deref().unwrap()).1 > 160, "重畫後有白底區");
@@ -129,7 +129,7 @@ fn cancelled_vertical_blocks_and_failures_are_handled() {
     let (conn, image, _) = setup("skip");
     store_old(&conn, &image, true);
     assert!(affected(&conn).unwrap().is_empty(), "「取消（用原圖）」的段不算");
-    let outcome = Outcome { redrawn: 2, failed: vec!["圖 3：讀不到原圖".into()] };
+    let outcome = Outcome { redrawn: 2, failed: vec!["圖 3：讀不到原圖".into()], warnings: vec![] };
     assert!(summary(&outcome).starts_with("⚠️") && summary(&outcome).contains("1 張失敗"));
     let (conn, image, original) = setup("fail");
     store_old(&conn, &image, false);
@@ -176,4 +176,12 @@ fn p11_real_translate_one_image() {
             b.zh
         );
     }
+}
+
+#[test]
+fn repair_warnings_are_shown_in_the_summary() {
+    // 裁示 60：照片大字 AI 修補失敗（已改用一般修補）不算失敗，但要提醒
+    let outcome = Outcome { redrawn: 2, failed: vec![], warnings: vec!["圖 7：照片大字的 AI 修補失敗，改用一般修補（x）".into()] };
+    let s = summary(&outcome);
+    assert!(s.starts_with("✅ 已把 2 張") && s.contains("⚠️ 1 張提醒：圖 7：照片大字的 AI 修補失敗"), "{s}");
 }

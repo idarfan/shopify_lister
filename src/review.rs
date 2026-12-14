@@ -118,29 +118,32 @@ pub fn set_block_accepted(conn: &Connection, data: &ReviewData, block_id: i64, a
 }
 
 /// 區塊「取消（用原圖）」或恢復：整張重新去字（那段的原字要留著或擦掉），並重建 image_text；回傳圖序號
-pub fn set_block_keep_original(conn: &Connection, data: &ReviewData, block_id: i64, keep: bool) -> Result<i64> {
+/// 回傳（圖序號, 要提醒使用者的事：裁示 60 照片大字 AI 修補失敗）
+pub fn set_block_keep_original(conn: &Connection, data: &ReviewData, block_id: i64, keep: bool) -> Result<(i64, Vec<String>)> {
     let image = data
         .images
         .iter()
         .find(|i| i.blocks.iter().any(|b| b.id == block_id))
         .ok_or_else(|| anyhow::anyhow!("區塊不存在"))?;
     images_db::set_block_keep_original(conn, block_id, keep)?;
+    let mut warnings = Vec::new();
     if image.image.retext_path.is_some() || image.blocks.iter().any(|b| b.retext.is_some()) {
         let old: Vec<String> = [image.image.retext_path.clone(), image.image.retext_bg_path.clone()].into_iter().flatten().collect();
-        crate::translate::image_retext::build_image(conn, &image.image, &old)?;
+        warnings = crate::translate::image_retext::build_image(conn, &image.image, &old)?.warnings;
     }
     let images = images_db::list_images(conn, &data.product_key, &data.images.iter().map(|i| i.image.url.clone()).collect::<Vec<_>>())?;
     refresh_image_text(conn, &data.product_key, &images, &model(), &[])?;
-    Ok(image.image.idx)
+    Ok((image.image.idx, warnings))
 }
 
 /// 「🖼 重畫這張圖」：從原圖整套重做（有位置來源就先重算字框，裁示 55），並重建 image_text；回傳圖序號與字框是否重算
-pub fn rerender(conn: &Connection, data: &ReviewData, image_id: i64) -> Result<(i64, Positions)> {
+/// 回傳（圖序號, 字框是否重算, 要提醒使用者的事：裁示 60 照片大字 AI 修補失敗）
+pub fn rerender(conn: &Connection, data: &ReviewData, image_id: i64) -> Result<(i64, Positions, Vec<String>)> {
     let image = data.images.iter().find(|i| i.image.id == image_id).ok_or_else(|| anyhow::anyhow!("圖片不存在"))?;
-    let (_, positions) = redraw(conn, &image.image)?;
+    let (rebuilt, positions) = redraw(conn, &image.image)?;
     let images = images_db::list_images(conn, &data.product_key, &data.images.iter().map(|i| i.image.url.clone()).collect::<Vec<_>>())?;
     refresh_image_text(conn, &data.product_key, &images, &model(), &[])?;
-    Ok((image.image.idx, positions))
+    Ok((image.image.idx, positions, rebuilt.warnings))
 }
 
 /// 這張圖上架用的是換字圖（不是使用者上傳的，也沒有整張改用原圖）

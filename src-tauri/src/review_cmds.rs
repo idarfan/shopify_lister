@@ -270,9 +270,11 @@ pub fn review_keep_original(
     keep: bool,
 ) -> Value {
     edit(&state, &url, &image_urls, |data, conn| {
-        let idx = review::set_block_keep_original(conn, data, block_id, keep).map_err(err)?;
+        let (idx, warnings) = review::set_block_keep_original(conn, data, block_id, keep).map_err(err)?;
         let note = if keep { "這段已取消，圖上保留原本的字" } else { "這段已恢復，重新換到圖上" };
-        Ok(Some(format!("✅ 圖 {}：{}", idx, note)))
+        // 裁示 60：照片大字 AI 修補失敗（已改用一般修補）
+        let extra: String = warnings.iter().map(|w| format!("。⚠️ {w}")).collect();
+        Ok(Some(format!("✅ 圖 {}：{}{}", idx, note, extra)))
     })
 }
 

@@ -17,6 +17,9 @@ Unicode true
 !ifndef FONTS_DIR
   !error "請由 installer/build.sh 傳入 -DFONTS_DIR=<字型資料夾>"
 !endif
+!ifndef LAMA_DIR
+  !error "請由 installer/build.sh 傳入 -DLAMA_DIR=<修補模型資料夾>"
+!endif
 !ifndef OUT_FILE
   !error "請由 installer/build.sh 傳入 -DOUT_FILE=<輸出檔>"
 !endif
@@ -95,6 +98,13 @@ Section "安裝"
   File "${FONTS_DIR}/NotoSerifTC-Regular.otf"
   File "${FONTS_DIR}/NotoSerifTC-Bold.otf"
   File "${FONTS_DIR}/LICENSE"
+  ; x-post 裁示 60 照片大字修補：LaMa 模型（Apache-2.0）與 ONNX Runtime 1.32（MIT），授權檔一併附上
+  SetOutPath "$INSTDIR\assets\lama"
+  File "${LAMA_DIR}/lama_fp32.onnx"
+  File "${LAMA_DIR}/onnxruntime.dll"
+  File "${LAMA_DIR}/MODEL-LICENSE.txt"
+  File "${LAMA_DIR}/ONNXRUNTIME-LICENSE.txt"
+  File "${LAMA_DIR}/ThirdPartyNotices.txt"
   SetOutPath "$INSTDIR"
   Call MigrateOldData
 
@@ -122,6 +132,10 @@ Section "Uninstall"
   Delete "$INSTDIR\assets\fonts\*.otf"
   Delete "$INSTDIR\assets\fonts\LICENSE"
   RMDir "$INSTDIR\assets\fonts"
+  Delete "$INSTDIR\assets\lama\lama_fp32.onnx"
+  Delete "$INSTDIR\assets\lama\onnxruntime.dll"
+  Delete "$INSTDIR\assets\lama\*.txt"
+  RMDir "$INSTDIR\assets\lama"
   RMDir "$INSTDIR\assets"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
