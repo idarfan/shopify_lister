@@ -255,9 +255,19 @@ fn detail(
     if region_gap > SAME_REGION {
         return None;
     }
+    // 裁示 57：小窗內有明顯結構（分隔線、字邊）就不借：紋理是整片細小起伏，
+    // 借到線的旁邊會在擦字處留下一條條淡紋（B0HFJBNHFL 圖 12 借到下方橘線）
+    let structured = (-DETAIL_RADIUS..=DETAIL_RADIUS)
+        .flat_map(|dy| (-DETAIL_RADIUS..=DETAIL_RADIUS).map(move |dx| (x + dx, y + dy)))
+        .any(|(nx, ny)| {
+            let q = img.get_pixel(nx as u32, ny as u32).0;
+            (0..3).any(|c| (q[c] as f32 - mean[c]).abs() > MAX_GRAIN)
+        });
+    if structured {
+        return None;
+    }
     let p = img.get_pixel(x as u32, y as u32).0;
-    let d = [0, 1, 2].map(|c| p[c] as f32 - mean[c]);
-    d.iter().all(|v| v.abs() <= MAX_GRAIN).then_some(d)
+    Some([0, 1, 2].map(|c| p[c] as f32 - mean[c]))
 }
 
 /// 修補遮罩內的像素；`boxes` 是字框，用來找借紋理的乾淨區（框的正上方或正下方）
@@ -315,6 +325,28 @@ pub fn ring_is_textured(img: &RgbaImage, b: &Rect) -> bool {
         .filter(|&(x, y)| !(x >= inner.x0 && x < inner.x1 && y >= inner.y0 && y < inner.y1))
         .collect();
     samples.len() >= 20 && texture_std(img, &samples) >= TEXTURE_STD
+}
+
+/// 框上下兩條（不含左右：左右是同一行的其他字）的底色；是照片紋理或取樣不夠時 None
+pub fn strip_tone(img: &RgbaImage, b: &Rect) -> Option<[u8; 3]> {
+    let h = img.height() as i32;
+    let x_range = b.x0.max(0)..b.x1.min(img.width() as i32);
+    let rows = ((b.y0 - 2 * RING).max(0)..(b.y0 - RING).max(0)).chain((b.y1 + RING).min(h)..(b.y1 + 2 * RING).min(h));
+    let samples: Vec<(i32, i32)> = rows
+        .step_by(SAMPLE as usize)
+        .flat_map(|y| x_range.clone().step_by(SAMPLE as usize).map(move |x| (x, y)))
+        .collect();
+    if samples.len() < 20 || texture_std(img, &samples) >= TEXTURE_STD {
+        return None;
+    }
+    let px: Vec<[u8; 3]> = samples
+        .iter()
+        .map(|&(x, y)| {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            [p[0], p[1], p[2]]
+        })
+        .collect();
+    Some(super::mask::median_color(px))
 }
 
 fn texture_std(img: &RgbaImage, samples: &[(i32, i32)]) -> f32 {

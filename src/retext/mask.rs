@@ -541,6 +541,17 @@ pub fn mark_text_sized(
             },
         );
     }
+    // 裁示 57：平坦底色上的柔和陰影一起擦（大字照片底不套用，雜訊判斷在裡面）
+    super::shadow::mark_shadow(
+        img,
+        &rect.expand(pad + super::shadow::AREA, w, h),
+        &strokes,
+        super::shadow::Shade {
+            bg: background,
+            text: text_color,
+        },
+        mask,
+    );
     protect(mask, &inner, &deco_lines);
     unmark_rules(mask, &before, rect, &inner, &rules);
     // 第二種字色：離主色遠、離背景也遠的筆畫夠多（橘數字佔一成上下）才算

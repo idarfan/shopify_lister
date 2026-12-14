@@ -204,6 +204,8 @@ fn glyph_boxes(spans: &[LineSpan], lines: &[&OcrLine]) -> Vec<GlyphBox> {
 
 /// 項目符號（OCR 常把「●」讀成「・」）
 const BULLETS: &str = "・●•◆◇■□※▼▲★☆○◎";
+/// 單位符號：緊鄰範圍、沒翻到的單一個也要保護
+const UNIT_MARKS: &str = "%％℃°㎜㎝㎏㎎㎖㎡";
 
 /// 每段範圍前一個字是項目符號的，記下它的位置（擦字時避開）
 /// 裁示 56：同一行緊接在範圍前後、但不屬於這段原文的字（例：「2026改良モデル」Claude 只取「改良モデル」，
@@ -219,7 +221,9 @@ fn untranslated_neighbours(spans: &[LineSpan], lines: &[&OcrLine], ja: &str) -> 
         .flat_map(|(s, l, i)| {
             let i = i?;
             let t = compact(&l.words.get(i)?.t);
-            let real = t.chars().any(|c| c.is_ascii_alphanumeric()) || t.chars().count() >= 2;
+            // 裁示 57：單一個單位符號（2%配合 的「%」）也是原圖的字，擦了不會重畫
+            let real = t.chars().any(|c| c.is_ascii_alphanumeric() || UNIT_MARKS.contains(c))
+                || t.chars().count() >= 2;
             let bullet = t.chars().count() == 1 && t.chars().all(|c| BULLETS.contains(c));
             if !real || bullet || ja.contains(&t) {
                 return None;

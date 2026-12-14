@@ -11,6 +11,7 @@ pub mod mixed;
 pub mod ocr;
 pub mod paragraph;
 pub mod runs;
+mod shadow;
 pub mod slant;
 pub mod table;
 pub mod typeset;
@@ -751,6 +752,9 @@ fn table_text_colors(g: &Group, marks: &[mask::BoxMask]) -> Vec<[u8; 3]> {
 
 /// 表格內容格（非表頭）擦掉的位置直接填背景色：底色是平的，用修補抹開會把旁邊的框線、深色表頭帶進來變灰影。
 /// 背景色取整張表各內容格背景的中位數（第一列、最後一列外圈貼著深色表頭與框線，單格取色會偏灰）
+/// 一欄欄塗平底色時每欄的寬
+const FLAT_COLUMN: i32 = 8;
+
 fn flat_fills(
     original: &RgbaImage,
     groups: &[Group],
@@ -769,7 +773,9 @@ fn flat_fills(
                 // 裁示 56：框周圍是照片（熊毛、樹林）就不塗：整塊單色就是使用者看到的深色方塊，交給一般修補
                 (b.height() >= 80 && luma < 80.0 && sat < 60 && !inpaint::ring_is_textured(original, b))
                     .then_some((b.expand_by(mask::PAD), *bg))
-            }).collect::<Vec<_>>()
+            })
+            .flat_map(|(r, _)| flat_segments(original, &r))
+            .collect::<Vec<_>>()
         })
         .collect();
     let table: Vec<(Rect, [u8; 3])> = groups
@@ -832,6 +838,21 @@ fn header_rows(original: &RgbaImage, b: &Rect) -> Vec<(Rect, [u8; 3])> {
 
 /// 表頭逐列填色時，格子左右各取幾個像素
 const HEADER_SAMPLE: i32 = 4;
+
+/// 裁示 57：框周圍大致平坦，但字後面的底色左右不同（圖 2「安全な距離を確保」左段壓暗、右段透出樹林）：
+/// 整框塗同一個顏色，右段就是深色方塊。改成一欄欄塗，每欄用它上下兩條（左右各半個字高內）的顏色；
+/// 上下條是照片紋理的欄不塗，交給一般修補
+fn flat_segments(original: &RgbaImage, r: &Rect) -> Vec<(Rect, [u8; 3])> {
+    let half = r.height() / 2;
+    (r.x0..r.x1)
+        .step_by(FLAT_COLUMN as usize)
+        .filter_map(|x0| {
+            let column = Rect { x0, x1: (x0 + FLAT_COLUMN).min(r.x1), ..*r };
+            let around = Rect { x0: (x0 - half).max(r.x0), x1: (column.x1 + half).min(r.x1), ..*r };
+            inpaint::strip_tone(original, &around).map(|c| (column, c))
+        })
+        .collect()
+}
 
 fn paint_flat(background: &mut RgbaImage, mask: &GrayImage, fills: &[(Rect, [u8; 3])]) {
     let (w, h) = background.dimensions();

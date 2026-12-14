@@ -381,6 +381,15 @@ fn untranslated_word_next_to_the_span_is_kept() {
 }
 
 #[test]
+fn single_percent_sign_next_to_the_span_is_kept() {
+    // 裁示 57 實例：B0HFJBNHFL 圖 9「2%配合」，Claude 只取「配合」（第 2～3 個字）：「%」被擦掉、沒重畫，變成「2 添加」
+    let json = r#"[{"id":83,"words":[{"t":"2","x0":934,"y0":1500,"x1":952,"y1":1524},{"t":"%","x0":958,"y0":1500,"x1":982,"y1":1524},{"t":"配","x0":986,"y0":1500,"x1":1008,"y1":1524},{"t":"合","x0":1010,"y0":1500,"x1":1032,"y1":1524}]}]"#;
+    let lines = ocr::parse(json).unwrap();
+    let style = resolve(&block("配合", "添加", vec![LineSpan { line: 83, from: 2, to: 3 }]), &lines).unwrap().unwrap();
+    assert_eq!(style.keep, vec![Rect { x0: 958, y0: 1500, x1: 982, y1: 1524 }]);
+}
+
+#[test]
 fn gap_before_an_untranslated_unit_is_kept_too() {
     // 實例：B0HFJBNHFL 圖 10「内容量：300ml」，Claude 只取「内容量：300」，OCR 只認出「ml」的「l」：「m」在空隙裡，也不可擦
     let json = r#"[{"id":4,"words":[{"t":"内","x0":100,"y0":170,"x1":124,"y1":194},{"t":"300","x0":180,"y0":166,"x1":240,"y1":196},{"t":"l","x0":262,"y0":176,"x1":268,"y1":196}]}]"#;

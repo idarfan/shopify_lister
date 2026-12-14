@@ -360,3 +360,45 @@ fn narrow_word_behind_a_wide_gap_is_dropped_with_its_gap() {
     let out = refine(&RgbaImage::new(600, 120), &[a, b]);
     assert_eq!(out[0].keep, vec![other]);
 }
+
+#[test]
+fn dark_title_is_painted_column_by_column_with_its_own_background() {
+    // 裁示 57 實例：B0HFJBNHFL 圖 2「安全な距離を確保」左段壓暗、右段透出樹林：整框塗一色，右段露出深色方塊
+    let r = Rect { x0: 0, y0: 100, x1: 400, y1: 200 };
+    let img = RgbaImage::from_fn(400, 300, |x, _| {
+        if x < 200 { image::Rgba([3, 8, 6, 255]) } else { image::Rgba([16, 25, 11, 255]) }
+    });
+    let fills = flat_segments(&img, &r);
+    assert_eq!(fills.first().map(|f| f.1), Some([3, 8, 6]));
+    assert_eq!(fills.last().map(|f| f.1), Some([16, 25, 11]));
+    assert_eq!(fills.iter().map(|f| f.0.width()).sum::<i32>(), 400, "每欄都塗");
+    // 右段上下是照片紋理：那幾欄不塗，交給一般修補
+    let photo = RgbaImage::from_fn(400, 300, |x, y| {
+        if x < 200 { image::Rgba([3, 8, 6, 255]) } else { let v = ((x * 37 + y * 91) % 97) as u8 * 2; image::Rgba([v, v / 2, v / 3, 255]) }
+    });
+    let fills = flat_segments(&photo, &r);
+    assert!(fills.iter().all(|f| f.0.x1 <= 250), "{:?}", fills.last());
+    assert!(fills.iter().any(|f| f.0.x0 == 0));
+}
+
+#[test]
+fn grain_is_not_borrowed_from_next_to_a_line() {
+    // 裁示 57 實例：B0HFJBNHFL 圖 12 第二行擦字處往下借到橘色分隔線旁的細節，留下一條條淡紋
+    let mut img = RgbaImage::from_pixel(100, 120, image::Rgba([20, 20, 20, 255]));
+    for x in 0..100 {
+        img.put_pixel(x, 60, image::Rgba([60, 60, 60, 255]));
+    }
+    let mut mask = image::GrayImage::new(100, 120);
+    for y in 10..30 {
+        for x in 20..80 {
+            mask.put_pixel(x, y, image::Luma([255]));
+        }
+    }
+    let out = inpaint::inpaint(&img, &mask, &[Rect { x0: 20, y0: 0, x1: 80, y1: 40 }]);
+    for y in 10..30 {
+        for x in 20..80 {
+            let v = out.get_pixel(x, y).0[0];
+            assert!((18..=22).contains(&v), "({x},{y}) = {v}");
+        }
+    }
+}
