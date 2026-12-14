@@ -660,19 +660,31 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         .flat_map(|g| g.boxes.iter().copied())
         .collect();
     let mut background = inpaint::inpaint(original, &mask, &boxes);
+    // P23 審查觀察（圖 2 暗色長方塊）：平底色先塗，照片段再交給 AI 蓋過去；
+    // 以前塗在 AI 之後，AI 修好的暗樹林又被整塊蓋成單色
+    paint_flat(&mut background, &mask, &flat);
     // 裁示 60：照片上的大字改用 LaMa 修補；失敗就保留上面的舊修補，原因記下來給畫面列警告
-    let photo_boxes = photo_boxes(original, groups);
-    let photo = photo_boxes.iter().map(|(b, line_h)| b.expand_by(mask::PAD + line_h * 2 / 5)).fold(Vec::new(), merge_overlapping);
+    let stretches = photo_boxes(original, groups);
+    let photo_boxes: Vec<(Rect, i32)> = stretches.iter().map(|s| (s.b, s.line_h)).collect();
+    let regions = |dim: bool| -> Vec<Rect> {
+        stretches
+            .iter()
+            .filter(|s| s.dim == dim)
+            .map(|s| s.b.expand_by(mask::PAD + s.line_h * 2 / 5))
+            .fold(Vec::new(), merge_overlapping)
+    };
+    let (dim, bright) = (regions(true), regions(false));
     let mut colors = colors;
-    if !photo.is_empty() {
-        match lama::inpaint(&background, &mask, &photo) {
+    if !stretches.is_empty() {
+        // 暗照片先補、遮罩放寬（否則模型在暗底上照字形畫出淡黃細線）；亮照片後補、遮罩不放寬（熊毛邊才接得上），重疊處以亮的為準
+        let both = lama::inpaint(&background, &mask, &dim, lama::DIM_GROW).and_then(|d| lama::inpaint(&d, &mask, &bright, 0));
+        match both {
             Ok(repaired) => {
                 background = keep_decorations(&repaired, &background, original, &mask, &photo_boxes);
             }
             Err(e) => colors.repair_failed = Some(format!("照片大字的 AI 修補失敗，改用一般修補（{e:#}）")),
         }
     }
-    paint_flat(&mut background, &mask, &flat);
     // 保留段（2026 等）像素原樣還原：鄰段擦字擴張/修補不許碰（裁示）
     for k in &keep_boxes {
         for y in k.y0.max(0)..k.y1.min(h as i32) {
@@ -686,8 +698,8 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
 
 /// 裁示 60：照片上的大字與字高：框高（混排用一般字高）達大字門檻的框裡，上下背景是照片的小段（`photo::photo_stretches`）。
 /// 修補範圍是框往外放寬擦字外擴（PAD＋字高 1/5）再加陰影（字高 1/5），重疊的併成一個
-fn photo_boxes(original: &RgbaImage, groups: &[Group]) -> Vec<(Rect, i32)> {
-    groups
+fn photo_boxes(original: &RgbaImage, groups: &[Group]) -> Vec<photo::PhotoStretch> {
+    let measured = groups
         .iter()
         .filter(|g| !g.unchanged && g.pieces.is_empty())
         .flat_map(|g| {
@@ -695,10 +707,11 @@ fn photo_boxes(original: &RgbaImage, groups: &[Group]) -> Vec<(Rect, i32)> {
             g.boxes
                 .iter()
                 .filter(move |b| line_h(b) >= mask::BIG_TEXT)
-                .flat_map(move |b| photo::photo_stretches(original, b, line_h(b)).into_iter().map(move |s| (s, line_h(b))))
+                .map(move |b| photo::measure(original, b, line_h(b)))
                 .collect::<Vec<_>>()
         })
-        .collect()
+        .collect::<Vec<_>>();
+    photo::photo_regions(&measured)
 }
 
 /// 字框外、舊修補原樣放回的裝飾（遮罩內、跟原圖一模一樣的像素：標題下的山形、盾牌圖示）照舊保留；
@@ -708,7 +721,8 @@ fn photo_boxes(original: &RgbaImage, groups: &[Group]) -> Vec<(Rect, i32)> {
 fn keep_decorations(repaired: &RgbaImage, old: &RgbaImage, original: &RgbaImage, mask: &GrayImage, boxes: &[(Rect, i32)]) -> RgbaImage {
     RgbaImage::from_fn(repaired.width(), repaired.height(), |x, y| {
         let (o, r) = (original.get_pixel(x, y), repaired.get_pixel(x, y));
-        let restored = mask.get_pixel(x, y).0[0] > 0 && old.get_pixel(x, y) == o && luma(o) + SHADOW_DARKER >= luma(r);
+        let shadow = luma(o) + SHADOW_DARKER < luma(r) && boxes.iter().any(|(b, line_h)| near_box(b, *line_h, x as i32, y as i32));
+        let restored = mask.get_pixel(x, y).0[0] > 0 && old.get_pixel(x, y) == o && !shadow;
         if !restored {
             return *r;
         }
@@ -727,6 +741,12 @@ fn luma(p: &image::Rgba<u8>) -> u32 {
 
 /// AI 修補的比重：框外 0（保留原圖）；框內離邊越遠越大，進框 `FEATHER` 以上（字高 1/5，至少 8px）全用 AI。
 /// P23 r3：原本框邊一刀切，原圖熊毛清楚、AI 補的較糊，邊上成一條直線與橫的階梯（使用者 12-14「直線真的太明顯」）
+/// 字的陰影只會在框裡或框外一個過渡寬度內；更遠、比 AI 結果暗的是深色裝飾，要放回原圖（P23 審查觀察）
+fn near_box(b: &Rect, line_h: i32, x: i32, y: i32) -> bool {
+    let outside = (b.x0 - x).max(x - (b.x1 - 1)).max(b.y0 - y).max(y - (b.y1 - 1));
+    outside <= (line_h / 5).max(8)
+}
+
 fn ai_weight(b: &Rect, line_h: i32, x: i32, y: i32) -> f32 {
     let inside = (x - b.x0).min(b.x1 - 1 - x).min(y - b.y0).min(b.y1 - 1 - y);
     let feather = (line_h / 5).max(8);

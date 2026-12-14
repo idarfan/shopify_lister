@@ -498,3 +498,17 @@ fn decorations_outside_the_text_box_survive_the_ai_repair() {
     assert!(10 < edge && edge < 200, "離框邊 4px（過渡 8px）：原圖與 AI 各半，{edge}");
     assert!(out.get_pixel(50, 48).0[0] > out.get_pixel(50, 43).0[0], "越靠框邊越接近原圖");
 }
+
+#[test]
+fn dark_decorations_far_from_the_text_box_survive_the_ai_repair() {
+    // P24（P23 審查觀察）：比 AI 結果暗 24 以上的只在框裡或框邊一個過渡寬度內當字的陰影；
+    // 更遠的深色裝飾（深色圖示）要放回原圖
+    let original = RgbaImage::from_pixel(100, 100, Rgba([5, 5, 5, 255]));
+    let mask = GrayImage::from_pixel(100, 100, Luma([255]));
+    let old = original.clone();
+    let repaired = RgbaImage::from_pixel(100, 100, Rgba([120, 120, 120, 255]));
+    let text_box = (Rect { x0: 0, y0: 0, x1: 100, y1: 50 }, 40);
+    let out = keep_decorations(&repaired, &old, &original, &mask, &[text_box]);
+    assert_eq!(out.get_pixel(50, 54).0, [120, 120, 120, 255], "框外 5px（過渡 8px 內）：當陰影，用 AI 修補");
+    assert_eq!(out.get_pixel(50, 80).0, [5, 5, 5, 255], "框外 31px：深色裝飾，放回原圖");
+}

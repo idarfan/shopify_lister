@@ -63,8 +63,20 @@ fn model_fills_a_hole_in_a_flat_background_with_the_background_color() {
             mask.put_pixel(x, y, image::Luma([255]));
         }
     }
-    let out = inpaint(&holed, &mask, &[r(240, 240, 360, 360)]).expect("修補模型要能載入與推論");
+    let out = inpaint(&holed, &mask, &[r(240, 240, 360, 360)], 0).expect("修補模型要能載入與推論");
     let p = out.get_pixel(300, 300).0;
     assert!(p[0].abs_diff(20) < 25 && p[1].abs_diff(90) < 25 && p[2].abs_diff(30) < 25, "補成背景的綠色：{p:?}");
     assert_eq!(out.get_pixel(10, 10), img.get_pixel(10, 10), "遮罩外不動");
+}
+
+#[test]
+fn dim_photos_widen_the_hole_fed_to_the_model() {
+    // P24：暗照片餵給模型的遮罩放寬 `DIM_GROW` 格，亮照片（grow 0）不放寬
+    let mut mask = GrayImage::new(20, 20);
+    mask.put_pixel(10, 10, image::Luma([255]));
+    assert!(near_hole(&mask, 10, 10, 0));
+    assert!(!near_hole(&mask, 12, 10, 0), "不放寬：只有洞本身");
+    assert!(near_hole(&mask, 12, 12, DIM_GROW), "放寬 2 格：斜角 2 格內也算洞");
+    assert!(!near_hole(&mask, 13, 10, DIM_GROW), "3 格外不算");
+    assert!(!near_hole(&mask, 0, 0, DIM_GROW), "邊角不越界");
 }

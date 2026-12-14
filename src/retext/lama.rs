@@ -25,6 +25,8 @@ const SIDE: u32 = 512;
 const CONTEXT_PER_LINE: f32 = 2.2;
 /// 往右接下一塊時，前一塊右邊這個比例的範圍不採用（右側沒看到背景，品質較差，留給下一塊補）
 const EDGE_SHARE: u32 = 4;
+/// 暗照片（放寬門檻才算進來的段）餵給模型的遮罩往外放寬幾格（縮到 512 後的格數）
+pub const DIM_GROW: i32 = 2;
 
 static SESSION: OnceLock<Result<Mutex<Session>, String>> = OnceLock::new();
 
@@ -73,8 +75,9 @@ pub(crate) fn windows(r: &Rect, w: u32, h: u32) -> Vec<Window> {
     out
 }
 
-/// 修補 `img` 中遮罩（> 0）在 `regions` 內的像素，回傳新圖；其他像素不動
-pub fn inpaint(img: &RgbaImage, mask: &GrayImage, regions: &[Rect]) -> Result<RgbaImage> {
+/// 修補 `img` 中遮罩（> 0）在 `regions` 內的像素，回傳新圖；其他像素不動。
+/// `grow`：餵給模型的遮罩往外放寬幾格（只影響模型看到的已知背景，貼回仍只貼遮罩內）
+pub fn inpaint(img: &RgbaImage, mask: &GrayImage, regions: &[Rect], grow: i32) -> Result<RgbaImage> {
     let mut out = img.clone();
     let mut todo = mask.clone();
     let (w, h) = img.dimensions();
@@ -82,7 +85,7 @@ pub fn inpaint(img: &RgbaImage, mask: &GrayImage, regions: &[Rect]) -> Result<Rg
     for r in regions {
         let wins = windows(r, w, h);
         for (k, win) in wins.iter().enumerate() {
-            let filled = run(&mut session, &out, &todo, win)?;
+            let filled = run(&mut session, &out, &todo, win, grow)?;
             // 不是最後一塊：右邊 1/EDGE_SHARE 不採用，留給下一塊
             let keep_x1 = if k + 1 < wins.len() { win.x0 + win.side - win.side / EDGE_SHARE } else { win.x0 + win.side };
             paste(&mut out, &mut todo, &filled, win, r, keep_x1);
@@ -91,15 +94,27 @@ pub fn inpaint(img: &RgbaImage, mask: &GrayImage, regions: &[Rect]) -> Result<Rg
     Ok(out)
 }
 
+/// 縮小後的遮罩 (x, y) 周圍 `grow` 格內有洞。暗照片要放寬：不放寬時模型在暗底上沿遮罩邊
+/// 畫出原字形的淡黃細線（P24，圖 2「確」左邊）；亮照片（熊毛）放寬反而在框邊接出直線，所以不放寬
+fn near_hole(mask: &GrayImage, x: i32, y: i32, grow: i32) -> bool {
+    let (w, h) = (mask.width() as i32, mask.height() as i32);
+    (-grow..=grow).any(|dy| {
+        (-grow..=grow).any(|dx| {
+            let (nx, ny) = (x + dx, y + dy);
+            nx >= 0 && ny >= 0 && nx < w && ny < h && mask.get_pixel(nx as u32, ny as u32).0[0] > 0
+        })
+    })
+}
+
 /// 跑一塊：裁切、縮放到 512、推論、放大回原尺寸
-fn run(session: &mut Session, img: &RgbaImage, mask: &GrayImage, win: &Window) -> Result<RgbaImage> {
+fn run(session: &mut Session, img: &RgbaImage, mask: &GrayImage, win: &Window, grow: i32) -> Result<RgbaImage> {
     let crop = imageops::crop_imm(img, win.x0, win.y0, win.side, win.side).to_image();
     let mcrop = imageops::crop_imm(mask, win.x0, win.y0, win.side, win.side).to_image();
     let small = imageops::resize(&crop, SIDE, SIDE, imageops::FilterType::CatmullRom);
     let msmall = imageops::resize(&mcrop, SIDE, SIDE, imageops::FilterType::Nearest);
     let n = SIDE as usize;
     let image = ndarray::Array4::from_shape_fn((1, 3, n, n), |(_, c, y, x)| small.get_pixel(x as u32, y as u32).0[c] as f32 / 255.0);
-    let holes = ndarray::Array4::from_shape_fn((1, 1, n, n), |(_, _, y, x)| if msmall.get_pixel(x as u32, y as u32).0[0] > 0 { 1.0f32 } else { 0.0 });
+    let holes = ndarray::Array4::from_shape_fn((1, 1, n, n), |(_, _, y, x)| if near_hole(&msmall, x as i32, y as i32, grow) { 1.0f32 } else { 0.0 });
     let outputs = session
         .run(ort::inputs!["image" => TensorRef::from_array_view(&image)?, "mask" => TensorRef::from_array_view(&holes)?])
         .context("修補模型推論失敗")?;
