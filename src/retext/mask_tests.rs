@@ -323,7 +323,8 @@ fn orange_band_text_ends_outside_the_box_are_erased() {
     // 實例（圖11）：橘標籤帶「バックパックに装着」兩端白字在 OCR 框外，擦不乾淨留殘影
     let mut img = RgbaImage::from_pixel(700, 200, Rgba([90, 110, 80, 255]));
     fill(&mut img, rect(150, 60, 650, 110), [232, 116, 24]);
-    for x0 in [180, 240, 300, 360, 420, 480, 540] {
+    // P25：字距照實際（字寬 36、間隔 8）；舊版間隔 24（0.7 字高）比「OK」前的空白還寬，擦字範圍會停在空白
+    for x0 in [189, 233, 277, 321, 365, 409, 453, 497, 541] {
         fill(&mut img, rect(x0, 72, x0 + 7, 98), [250, 250, 248]);
         fill(&mut img, rect(x0, 82, x0 + 36, 88), [250, 250, 248]);
     }
@@ -331,7 +332,7 @@ fn orange_band_text_ends_outside_the_box_are_erased() {
     let ocr = rect(235, 68, 520, 102);
     let mut mask = GrayImage::new(700, 200);
     mark_text_sized(&img, &ocr, PAD, ocr.height(), &mut mask);
-    assert_eq!(mask.get_pixel(183, 85).0[0], 255, "行首字要擦");
+    assert_eq!(mask.get_pixel(192, 85).0[0], 255, "行首字要擦");
     assert_eq!(mask.get_pixel(560, 85).0[0], 255, "行尾字要擦");
     assert_eq!(mask.get_pixel(640, 85).0[0], 0, "色帶本身保留");
 }
@@ -350,4 +351,32 @@ fn stroke_ratio_tells_thin_from_bold() {
     let (thin, bold) = (bars(4), bars(10));
     assert!(thin < 0.0725, "細：{thin}");
     assert!(bold >= 0.1275, "粗：{bold}");
+}
+
+/// P25：底牌外的灰底不能被當成底牌上的字擦掉（圖 17 標籤補成箭頭、刷子被抹糊）
+#[test]
+fn plate_widening_stops_where_the_plate_ends() {
+    let img = plate_image();
+    let (x0, x1) = plate_span(&img, &rect(113, 52, 261, 85), PINK, 33, PAD);
+    assert!(x0 >= 109 && x1 <= 274, "擦字範圍超出底牌：{x0}..{x1}");
+}
+
+/// P25：OCR 框比字窄時，框外的字尾仍要擦到
+#[test]
+fn plate_widening_still_reaches_glyphs_just_outside_the_box() {
+    // 框外的字（214..236）有一道佔整欄七成的直筆，底牌色不到三成，但上下兩端還是底牌
+    let img = plate_image();
+    let (_, x1) = plate_span(&img, &rect(113, 52, 200, 85), PINK, 33, PAD);
+    assert!(x1 >= 236, "框外的字尾（214..236）沒擦到：{x1}");
+}
+
+/// P25：字後面隔一段空白的別的字（「刻名・雕刻」後的「OK」）不算這個框的字尾
+#[test]
+fn plate_widening_stops_at_a_blank_gap_before_the_next_word() {
+    let mut img = plate_image();
+    fill(&mut img, rect(109, 47, 400 - 101, 94), PINK);
+    fill(&mut img, rect(262, 56, 290, 84), [255, 255, 255]);
+    fill(&mut img, rect(268, 62, 284, 78), PINK);
+    let (_, x1) = plate_span(&img, &rect(113, 52, 240, 85), PINK, 33, PAD);
+    assert!(x1 < 262, "擦到後面的「O」：{x1}");
 }

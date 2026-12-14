@@ -148,6 +148,47 @@ fn plate_background(img: &RgbaImage, rect: &Rect, outer: [u8; 3]) -> [u8; 3] {
 
 /// 判斷底牌用的緊貼字框那圈寬度
 const PLATE_RING: i32 = 2;
+/// 一欄裡離底牌色 < `PLATE_NEAR` 的像素至少佔這個比例，才算底牌還沒結束（字的筆畫會佔掉一部分）
+const PLATE_COLUMN_SHARE: f32 = 0.3;
+const PLATE_NEAR: f32 = 70.0;
+
+/// 底牌從字框往左右延伸到哪裡（最多各 `max_grow`）：逐欄看字框同高的像素，
+/// 底牌色不夠多（底牌結束）或連續 `line_h/3` 欄沒有筆畫（字已結束，後面是別的字，例：「刻名」後的「OK」）就停；
+/// 回傳最後一欄筆畫再外推 `margin`（不超出底牌）
+pub(super) fn plate_span(img: &RgbaImage, rect: &Rect, plate: [u8; 3], line_h: i32, margin: i32) -> (i32, i32) {
+    let w = img.width() as i32;
+    let (y0, y1) = (rect.y0.max(0), rect.y1.min(img.height() as i32));
+    let near = |x: i32| (y0..y1).filter(|&y| dist(img.get_pixel(x as u32, y as u32), plate) < PLATE_NEAR).count();
+    let gap = (line_h / 3).max(2);
+    let is_plate = |x: i32, y: i32| dist(img.get_pixel(x as u32, y as u32), plate) < PLATE_NEAR;
+    let capped = |x: i32| y1 - y0 >= 4 && [y0, y0 + 1, y1 - 2, y1 - 1].iter().all(|&y| is_plate(x, y));
+    let reach = |xs: &mut dyn Iterator<Item = i32>| -> Option<(i32, i32)> {
+        let (mut ink, mut end, mut blank) = (None, None, 0);
+        for x in xs.take_while(|&x| x >= 0 && x < w) {
+            let n = near(x);
+            // 直筆佔一欄七成以上時底牌色不到三成，但字框上下兩端還是底牌（字蓋在底牌中間）仍算底牌；
+            // 真正走出底牌時上下兩端先變成外面的底色。不能改成「越過幾欄」或降門檻：會越過真正的底牌邊（水滴凹痕、包裝白斑）
+            if y1 <= y0 || ((n as f32) < (y1 - y0) as f32 * PLATE_COLUMN_SHARE && !capped(x)) {
+                break;
+            }
+            end = Some(x);
+            if n < (y1 - y0) as usize {
+                ink = Some(x);
+                blank = 0;
+            } else {
+                blank += 1;
+                if blank > gap {
+                    break;
+                }
+            }
+        }
+        ink.zip(end)
+    };
+    let max_grow = line_h * 2;
+    let left = reach(&mut (1..=max_grow).map(|d| rect.x0 - d)).map_or(rect.x0, |(i, e)| (i - margin).max(e));
+    let right = reach(&mut (0..max_grow).map(|d| rect.x1 + d)).map_or(rect.x1, |(i, e)| (i + 1 + margin).min(e + 1));
+    (left, right)
+}
 
 pub(super) fn median_color(mut px: Vec<[u8; 3]>) -> [u8; 3] {
     if px.is_empty() {
@@ -412,10 +453,12 @@ pub fn mark_text_sized(
     let saturation = background.iter().max().unwrap_or(&0) - background.iter().min().unwrap_or(&0);
     let plate = saturation > 60 && pad >= PAD;
     if plate {
-        let grow = line_h * 2;
+        // P25：只放寬到底牌結束的地方；以前固定放寬 2 個字高，底牌外的灰底、刷子也被當筆畫擦掉，
+        // 修補再用底牌色補出尖角（B0DGLNL2H1 圖 17 標籤變箭頭、B084DRZ4JQ 圖 8 水滴缺口）
+        let (x0, x1) = plate_span(img, rect, background, line_h, pad);
         inner = Rect {
-            x0: (rect.x0 - grow).max(0),
-            x1: (rect.x1 + grow).min(w as i32),
+            x0: x0.min(inner.x0),
+            x1: x1.max(inner.x1),
             ..inner
         };
         before = (inner.y0..inner.y1)
