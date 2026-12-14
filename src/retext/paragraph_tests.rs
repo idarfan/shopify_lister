@@ -9,7 +9,7 @@ fn group(zh: &str, b: Rect, bold: bool) -> Group {
         zh: zh.to_owned(),
         align: Align::Center,
         face: Face::Sans,
-        light: false, number_bold: false,
+        light: false, number_bold: false, carry: None,
         bold,
         region: false,
         pieces: Vec::new(),
@@ -424,4 +424,29 @@ fn inflated_box_does_not_press_the_right_column() {
     assert!(overflow.is_empty(), "{:?}", overflow);
     let (_, right, _) = ink(&layer, colors[0]);
     assert!(right <= 300, "萬瓶不可壓到右欄（右緣 {}）", right);
+}
+
+#[test]
+fn lone_segment_next_to_an_existing_run_joins_it() {
+    // 裁示 59 實例：B0HFJBNHFL 圖 11 底部標語，後兩段翻譯時已是 run 19，「戶外」單獨在左邊
+    let run = |zh: &str, b: Rect| Group { run: Some(19), ..group(zh, b, true) };
+    let gs = auto_runs(&[
+        run("與登山時", r(873, 1106, 1276, 1175)),
+        run("攜帶方便", r(1298, 1105, 1691, 1175)),
+        group("戶外", r(491, 1109, 873, 1172), true),
+    ]);
+    assert_eq!(gs.iter().map(|g| g.run).collect::<Vec<_>>(), vec![Some(19); 3]);
+    assert_eq!(crate::retext::runs::members(&gs, 19), vec![2, 0, 1], "由左到右");
+}
+
+#[test]
+fn punctuation_only_segment_does_not_join_a_run() {
+    // B0HFJBNHFL 圖 9「今こそ、確かな1本を。」：「を。」譯成「。」，併進去句點會跟「1瓶」隔一段
+    let run = |zh: &str, b: Rect| Group { run: Some(36), ..group(zh, b, true) };
+    let gs = auto_runs(&[
+        run("現在就選", r(827, 990, 934, 1022)),
+        run("可靠的1瓶", r(944, 986, 1122, 1022)),
+        group("。", r(1116, 993, 1170, 1020), true),
+    ]);
+    assert_eq!(gs[2].run, None);
 }

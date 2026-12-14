@@ -399,14 +399,16 @@ fn gap_before_an_untranslated_unit_is_kept_too() {
 }
 
 #[test]
-fn unit_after_a_number_that_ocr_missed_is_kept() {
-    // 實例：B0HFJBNHFL 圖 10「内容量：300ml」，OCR 這行只到「300」，Claude 原文也只到「300」：右邊的「ml」不可擦
+fn unit_after_a_number_that_ocr_missed_is_carried() {
+    // 實例：B0HFJBNHFL 圖 10「内容量：300ml」，OCR 這行只到「300」，Claude 原文也只到「300」。
+    // 裁示 59：「ml」一起擦、搬到畫好的數字後面，整列照原本對齊連著排（以前保留原位，標籤和數字中間空一大段）
     let json = r#"[{"id":4,"words":[{"t":"内","x0":258,"y0":492,"x1":284,"y1":522},{"t":"容","x0":290,"y0":491,"x1":316,"y1":521},{"t":"量","x0":323,"y0":492,"x1":350,"y1":521},{"t":":","x0":363,"y0":496,"x1":370,"y1":518},{"t":"300","x0":385,"y0":483,"x1":466,"y1":525}]}]"#;
     let lines = ocr::parse(json).unwrap();
     let span = vec![LineSpan { line: 4, from: 0, to: 4 }];
     let style = resolve(&block("内容量：300", "容量:300", span.clone()), &lines).unwrap().unwrap();
-    assert_eq!(style.keep, vec![Rect { x0: 471, y0: 483, x1: 534, y1: 525 }]);
-    assert_eq!(style.align, Align::ValueEnd, "數字貼到單位左邊");
+    assert_eq!(style.carry, Some(Rect { x0: 471, y0: 483, x1: 534, y1: 525 }));
+    assert!(style.keep.is_empty(), "{:?}", style.keep);
+    assert_ne!(style.align, Align::ValueEnd, "不再貼到單位左邊");
     // 譯文自己帶單位（重畫一份）就照常擦
     let with_unit = resolve(&block("内容量：300ml", "容量:300ml", span), &lines).unwrap().unwrap();
     assert!(with_unit.keep.is_empty(), "{:?}", with_unit.keep);
@@ -441,4 +443,29 @@ fn redraw_completes_when_region_ocr_fails() {
     assert!(out.is_some_and(|p| Path::new(&p).exists()), "照舊用大約範圍畫完");
     assert_eq!(positions, super::super::image_positions::Positions::Recomputed { mismatched: 0, ocr_failed: 1 });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn span_with_no_matching_characters_keeps_the_japanese() {
+    // 裁示 59 實例：B0HFJBNHFL 圖 9「万本」指到「第〇」（麥穗、盾牌）：不擦不畫，不可畫在錯的位置
+    let json = r#"[{"id":56,"words":[{"t":"も","x0":53,"y0":955,"x1":99,"y1":994},{"t":"10","x0":116,"y0":926,"x1":201,"y1":989},{"t":"第","x0":332,"y0":891,"x1":407,"y1":989},{"t":"〇","x0":438,"y0":885,"x1":527,"y1":993}]}]"#;
+    let lines = ocr::parse(json).unwrap();
+    let style = resolve(&block("万本", "万瓶", vec![LineSpan { line: 56, from: 2, to: 3 }]), &lines).unwrap().unwrap();
+    assert!(style.unchanged);
+    // 有一個字相同就照常換字
+    let style = resolve(&block("10万本", "10万瓶", vec![LineSpan { line: 56, from: 1, to: 3 }]), &lines).unwrap().unwrap();
+    assert!(!style.unchanged);
+}
+#[test]
+fn misplaced_block_is_not_drawn_but_a_stale_unchanged_mark_is_ignored() {
+    let lines = ocr::parse(r#"[{"id":56,"words":[{"t":"第","x0":332,"y0":891,"x1":407,"y1":989}]}]"#).unwrap();
+    let misplaced = resolve(&block("万本", "万瓶", vec![LineSpan { line: 56, from: 0, to: 0 }]), &lines).unwrap().unwrap();
+    let stored = |zh: &str, s: BlockStyle| crate::db::image_text_store::StoredBlock {
+        id: 1, image_idx: 9, role: "特色".into(), ja: "万本".into(), zh: zh.into(), zh_raw: zh.into(), edited: false,
+        duplicate_of_text: false, include_choice: None, included: false, retext: Some(s), keep_original: false, accepted: false,
+    };
+    assert!(items(&[stored("万瓶", misplaced.clone())])[0].2.unchanged, "位置不可信：保留日文");
+    // 上次譯文跟原文一樣存下的 unchanged，改了譯文後不可沿用
+    let stale = BlockStyle { misplaced: false, unchanged: true, ..misplaced };
+    assert!(!items(&[stored("万瓶", stale)])[0].2.unchanged);
 }

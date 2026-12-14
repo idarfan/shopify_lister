@@ -3,7 +3,7 @@
 //! 只能整列一個字級、數字也不會放大；單獨一列重跑通常讀得出橫的整行，找到就補進 OCR 結果並指給區塊，
 //! 之後重畫跟一般區塊一樣有每個字的框。只採用大小字混排的列（字一樣大的不需要）。結果存進資料庫，重跑過的不再重跑（沒找到也記著）
 
-use super::image_retext::region_rect;
+use super::image_retext::{region_rect, unrelated};
 use super::schema::{ImageBlock, LineSpan};
 use crate::db::image_text_store as store;
 use crate::retext::mask::Rect;
@@ -13,9 +13,22 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::path::Path;
 
-/// 等著裁切重跑的區塊：沒有行、不是表格、有大約範圍、還沒跑過
-fn waiting(b: &ImageBlock) -> bool {
-    b.lines.is_empty() && b.cells.is_empty() && !b.region_ocr && region_rect(&b.region).is_some()
+/// 等著裁切重跑的區塊與要裁的範圍（還沒跑過、不是表格）：
+/// 沒有行的用大約範圍；裁示 59：指到的 OCR 字跟原文完全不同的，裁指到的那幾整行（原文的字通常在同一行別處）
+fn waiting(b: &ImageBlock, lines: &[OcrLine]) -> Option<Rect> {
+    if b.region_ocr || !b.cells.is_empty() {
+        return None;
+    }
+    if b.lines.is_empty() {
+        return region_rect(&b.region);
+    }
+    if !unrelated(b, lines) {
+        return None;
+    }
+    b.lines
+        .iter()
+        .filter_map(|s| lines.iter().find(|l| l.id == s.line).and_then(|l| l.span_rect(0, l.words.len().checked_sub(1)?)))
+        .reduce(|a, r| Rect { x0: a.x0.min(r.x0), y0: a.y0.min(r.y0), x1: a.x1.max(r.x1), y1: a.y1.max(r.y1) })
 }
 
 fn compact(text: &str) -> Vec<char> {
@@ -23,7 +36,7 @@ fn compact(text: &str) -> Vec<char> {
 }
 
 /// 在重跑出的各行中挑跟原文最像的一行，頭尾不在原文裡的字（隔壁欄位）去掉；回傳（行, 第幾～第幾個字）
-pub(crate) fn pick(found: &[OcrLine], ja: &str) -> Option<(OcrLine, usize, usize)> {
+pub(crate) fn pick(found: &[OcrLine], ja: &str, need_mixed: bool) -> Option<(OcrLine, usize, usize)> {
     let ja = compact(ja);
     let in_ja = |t: &str| compact(t).iter().all(|c| ja.contains(c));
     let best = found
@@ -49,7 +62,7 @@ pub(crate) fn pick(found: &[OcrLine], ja: &str) -> Option<(OcrLine, usize, usize
     // 只為了大小字混排才需要每個字的框；字一樣大的（標題、照片上的大字）照舊用大約範圍，
     // 改用 OCR 字框會讓框往旁邊圖示擴（B0HFJBNHFL 圖 13「緊急時の」擴到盾牌上）
     let glyphs: Vec<GlyphBox> = (from..=to).filter_map(|i| Some(GlyphBox { t: line.words[i].t.clone(), rect: line.span_rect(i, i)? })).collect();
-    (complete && mixed::is_mixed(&mixed::join_ascii(&glyphs))).then(|| (line.clone(), from, to))
+    (complete && (!need_mixed || mixed::is_mixed(&mixed::join_ascii(&glyphs)))).then(|| (line.clone(), from, to))
 }
 
 /// 把每個等著的區塊的重跑結果補進去：找到的行用新行號加進 OCR 結果，區塊指向它；全部標成已重跑
@@ -58,14 +71,15 @@ pub(crate) fn attach(lines: &[OcrLine], raw: &[ImageBlock], rerun: &[(usize, Vec
     let mut out_raw = raw.to_vec();
     for (i, found) in rerun {
         let Some(block) = out_raw.get(*i).cloned() else { continue };
-        let picked = pick(found, &block.ja);
+        // 原本就有行（指錯位置）的不限大小字混排：字一樣大也要換到正確位置；沒找到就維持原本的行（保留日文）
+        let picked = pick(found, &block.ja, block.lines.is_empty());
         let next_id = out_lines.iter().map(|l| l.id).max().unwrap_or(0) + 1;
         let spans = match picked {
             Some((line, from, to)) => {
                 out_lines.push(OcrLine { id: next_id, ..line });
                 vec![LineSpan { line: next_id, from, to }]
             }
-            None => vec![],
+            None => block.lines.clone(),
         };
         out_raw[*i] = ImageBlock { lines: spans, region_ocr: true, ..block };
     }
@@ -99,8 +113,8 @@ pub(crate) fn fill_with(conn: &Connection, image_id: i64, rerun: impl Fn(&Rect) 
         .context("存的區塊位置來源讀不出來")?;
     let mut rerun_ok = Vec::new();
     let mut failed = Vec::new();
-    for (i, b) in raw.iter().enumerate().filter(|(_, b)| waiting(b)) {
-        let Some(r) = region_rect(&b.region) else { continue };
+    for (i, b) in raw.iter().enumerate() {
+        let Some(r) = waiting(b, &lines) else { continue };
         match rerun(&r) {
             Ok(found) => rerun_ok.push((i, found)),
             Err(e) => failed.push(format!("「{}」裁切重跑 OCR 失敗，先用大約範圍（{:#}）", b.ja.chars().take(15).collect::<String>(), e)),
@@ -110,7 +124,7 @@ pub(crate) fn fill_with(conn: &Connection, image_id: i64, rerun: impl Fn(&Rect) 
         return Ok(Filled { found: 0, failed });
     }
     let (lines, raw) = attach(&lines, &raw, &rerun_ok);
-    let found = rerun_ok.iter().filter(|(i, _)| !raw[*i].lines.is_empty()).count();
+    let found = rerun_ok.iter().filter(|(i, _)| !raw[*i].lines.is_empty() && !unrelated(&raw[*i], &lines)).count();
     let sources = raw.iter().map(serde_json::to_string).collect::<serde_json::Result<Vec<_>>>()?;
     store::save_sources(conn, image_id, &serde_json::to_string(&lines)?, &sources)?;
     Ok(Filled { found, failed })

@@ -15,12 +15,15 @@ const SEGMENT_GAP: f32 = 0.06;
 
 /// 這個 run 的成員（依 groups 順序）
 pub fn members(groups: &[Group], run: u32) -> Vec<usize> {
-    groups
+    let mut idx: Vec<usize> = groups
         .iter()
         .enumerate()
         .filter(|(_, g)| g.run == Some(run) && !g.unchanged)
         .map(|(i, _)| i)
-        .collect()
+        .collect();
+    // 同一列由左到右（裁示 59：後來併進的段序號可能在後面，但位置在左邊）
+    idx.sort_by_key(|i| groups[*i].boxes.first().map_or(0, |b| b.x0));
+    idx
 }
 
 /// 各段框的聯集

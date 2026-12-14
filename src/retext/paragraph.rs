@@ -96,6 +96,20 @@ pub fn auto_runs(groups: &[Group]) -> Vec<Group> {
         .filter_map(|g| g.run)
         .max()
         .map_or(0, |m| m + 1);
+    // 裁示 59：單獨的段緊接在已合成一行（翻譯時同一條 OCR 行拆出的 run）的段旁邊，也併進那一行。
+    // 實例：B0HFJBNHFL 圖 11 底部「アウトドア／や登山時の携帯に便利」被 OCR 切成兩行，後段已是 run，
+    // 「戶外」單獨靠左排，中間空一大段
+    // 只有標點的段（「を。」譯成「。」）不併：併進去整行分散對齊，句點跟前面的字隔一段（B0HFJBNHFL 圖 9）
+    let joined_run = |i: usize| {
+        if !groups[i].zh.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+        groups.iter().find_map(|o| {
+            let r = o.run?;
+            let (a, b) = (&groups[i].boxes[0], o.boxes.first()?);
+            (!o.unchanged && (joins(a, b) || joins(b, a))).then_some(r)
+        })
+    };
     groups
         .iter()
         .enumerate()
@@ -106,6 +120,8 @@ pub fn auto_runs(groups: &[Group]) -> Vec<Group> {
                     run: Some(base + rep[i] as u32),
                     ..g.clone()
                 }
+            } else if let Some(run) = free(i).then(|| joined_run(i)).flatten() {
+                Group { run: Some(run), ..g.clone() }
             } else {
                 g.clone()
             }

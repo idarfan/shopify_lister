@@ -62,6 +62,12 @@ pub struct BlockStyle {
     pub ink_height: Option<f32>,
     #[serde(default)]
     pub ink_center: Option<f32>,
+    /// 裁示 59：數字後面 OCR 沒認出的單位：一起擦掉，原圖筆畫搬到畫好的數字後面
+    #[serde(default)]
+    pub carry: Option<Rect>,
+    /// 裁示 59：指到的 OCR 字跟原文完全不同（位置不可信）：保留日文，不擦不畫
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub misplaced: bool,
 }
 
 /// 這段是不是直書：有判斷結果就用；舊資料（框已被撐寬）看框是不是並排的高欄
@@ -134,7 +140,7 @@ fn groups(items: &[(String, BlockStyle)]) -> Vec<Group> {
             unchanged: s.unchanged || is_vertical(s),
             slant: s.slant,
             run: s.run,
-            second_color: None, ink_height: s.ink_height, ink_center: s.ink_center, light: false, number_bold: false,
+            second_color: None, ink_height: s.ink_height, ink_center: s.ink_center, light: false, number_bold: false, carry: s.carry,
         })
         .collect()
 }
@@ -166,7 +172,12 @@ const RESTORE_PAD: i32 = super::mask::PAD + 2;
 
 /// 放不下（沒畫）的段的框
 fn overflow_boxes(gs: &[Group], overflow: &[usize]) -> Vec<Rect> {
-    gs.iter().enumerate().filter(|(i, g)| !g.unchanged && overflow.contains(i)).flat_map(|(_, g)| g.boxes.iter().map(|b| b.expand_by(RESTORE_PAD))).collect()
+    // 裁示 59：要搬的單位也一起貼回
+    gs.iter()
+        .enumerate()
+        .filter(|(i, g)| !g.unchanged && overflow.contains(i))
+        .flat_map(|(_, g)| g.boxes.iter().chain(g.carry.as_ref()).map(|b| b.expand_by(RESTORE_PAD)))
+        .collect()
 }
 
 /// 背景在這些框內被擦掉的像素換回原圖
@@ -202,7 +213,8 @@ pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Resul
     let gs = with_measured(&with_second_colors(&with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy, &colors.light, &colors.number_bold), &colors.second), &colors.measured);
     let gs = super::ink::measure_runs(&img, &gs);
     let colors = colors.main;
-    let (text, overflow) = render_text(img.dimensions(), &gs, &colors, fonts)?;
+    let (mut text, overflow) = render_text(img.dimensions(), &gs, &colors, fonts)?;
+    super::carry::carry_units(&mut text, &img, &mask, &gs, &overflow);
     // 裁示 51：放不下的段不擦，擦掉的筆畫貼回原圖（保留日文）
     let background = restore(&background, &img, &mask, &overflow_boxes(&gs, &overflow));
     let dir = dir_for(original);
@@ -232,7 +244,7 @@ mod restore_tests {
             unchanged: false,
             slant: None,
             run: None,
-            second_color: None, ink_height: None, ink_center: None, light: false, number_bold: false,
+            second_color: None, ink_height: None, ink_center: None, light: false, number_bold: false, carry: None,
         }
     }
 

@@ -3,6 +3,7 @@
 //! 修改譯文時只要重畫文字圖層再合成，不用重跑 OCR 或 Claude。
 
 pub mod band;
+mod carry;
 pub mod files;
 pub mod glyph;
 pub(crate) mod ink;
@@ -81,6 +82,9 @@ pub struct Group {
     /// 裁示 56：混色行的數字比標籤粗，數字用粗體字型
     #[serde(default)]
     pub number_bold: bool,
+    /// 裁示 59：數字後面 OCR 沒認出的單位（「300ml」的「ml」）：一起擦掉，原圖筆畫搬到畫好的數字後面
+    #[serde(default)]
+    pub carry: Option<Rect>,
 }
 
 /// 表格的一格譯文
@@ -542,6 +546,10 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
                 .enumerate()
                 .map(|(i, b)| mask::mark_text_sized(original, b, pad(i), line_h(b), &mut mask))
                 .collect();
+            // 裁示 59：數字後面的單位一起擦（筆畫畫完字後搬到數字後面，見 carry_units）
+            if let Some(c) = g.carry {
+                mask::mark_text_sized(original, &c, mask::PAD, line_h(&c), &mut mask);
+            }
             per_box.push(table_text_colors(g, &marks));
             marks_bg.push(marks.iter().map(|m| m.background).collect::<Vec<_>>());
             // 大小字混排的行框被大字撐高，其他字上方是空的；改用每個字自己的框算面積
@@ -914,7 +922,8 @@ pub fn retext(original: &RgbaImage, groups: &[Group], fonts: &Fonts) -> Result<L
         &colors.measured,
     );
     let groups = &ink::measure_runs(original, groups);
-    let (text, overflow) = render_text(original.dimensions(), groups, &colors.main, fonts)?;
+    let (mut text, overflow) = render_text(original.dimensions(), groups, &colors.main, fonts)?;
+    carry::carry_units(&mut text, original, &mask, groups, &overflow);
     let overflow = overflow.iter().map(|i| groups[*i].zh.clone()).collect();
     let composite = composite(&background, &text);
     Ok(Layers {

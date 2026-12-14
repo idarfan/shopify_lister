@@ -153,7 +153,7 @@ fn numbers_are_drawn_in_the_original_orange() {
 }
 
 fn measure_group(zh: &str, b: Rect, unchanged: bool) -> Group {
-    Group { boxes: vec![b], zh: zh.into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold: true,
+    Group { boxes: vec![b], zh: zh.into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, carry: None, bold: true,
         region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![],
         unchanged, slant: None, run: None, second_color: None, ink_height: None, ink_center: None }
 }
@@ -281,7 +281,7 @@ fn same_row_fragment_boxes_collapse_to_union() {
 #[test]
 fn weights_follow_measured_strokes_but_never_undo_claude_bold() {
     // 裁示 56：量得細→細體；量得粗→粗體；Claude 判粗體的不會被改成細體
-    let g = |bold: bool| Group { boxes: vec![], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold,
+    let g = |bold: bool| Group { boxes: vec![], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, carry: None, bold,
         region: false, pieces: vec![], box_colors: vec![], keep: vec![], glyphs: vec![], unchanged: false, slant: None, run: None,
         second_color: None, ink_height: None, ink_center: None };
     let out = with_weights(&[g(false), g(false), g(true)], &[false, true, false], &[true, false, true], &[true, false, false]);
@@ -309,7 +309,7 @@ fn value_end_puts_the_number_against_the_kept_unit() {
 fn keep_over_another_translated_segment_is_dropped() {
     // 審查 P19 r1 問題 1：同一行「サイズ約5cm」「2026年モデル」拆成兩段；前段把緊鄰的「2026」與空隙列為不可擦，
     // 但「2026」屬於後段（要擦掉重畫）：不可保護。不屬於任何段的（例：單位「ml」）照舊保護
-    let g = |b: Rect, keep: Vec<Rect>| Group { boxes: vec![b], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold: false,
+    let g = |b: Rect, keep: Vec<Rect>| Group { boxes: vec![b], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, carry: None, bold: false,
         region: false, pieces: vec![], box_colors: vec![], keep, glyphs: vec![], unchanged: false, slant: Some(0.0), run: None,
         second_color: None, ink_height: None, ink_center: None };
     let a = g(Rect { x0: 10, y0: 10, x1: 200, y1: 50 }, vec![Rect { x0: 205, y0: 10, x1: 280, y1: 50 }, Rect { x0: 10, y0: 60, x1: 40, y1: 90 }]);
@@ -322,7 +322,7 @@ fn keep_over_another_translated_segment_is_dropped() {
 #[test]
 fn keep_only_touching_another_box_stays() {
     // 圖 8 實例：「2026」的保護範圍下緣碰到下一行大標題的框，不算壓到
-    let g = |b: Rect, keep: Vec<Rect>| Group { boxes: vec![b], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold: false,
+    let g = |b: Rect, keep: Vec<Rect>| Group { boxes: vec![b], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, carry: None, bold: false,
         region: false, pieces: vec![], box_colors: vec![], keep, glyphs: vec![], unchanged: false, slant: Some(0.0), run: None,
         second_color: None, ink_height: None, ink_center: None };
     let k = Rect { x0: 20, y0: 10, x1: 120, y1: 50 };
@@ -349,7 +349,7 @@ fn dark_title_on_a_photo_is_not_painted_flat() {
 fn narrow_word_behind_a_wide_gap_is_dropped_with_its_gap() {
     // 審查 P19 r2 問題 1：「サイズ約5cm　3個セット」拆兩段，前段保護「3」（字寬 22）與前面一個字高的空隙。
     // 合在一起算重疊到不了一半；只看字本身就被後段蓋住：字和貼著它的空隙一起丟
-    let g = |b: Rect, keep: Vec<Rect>| Group { boxes: vec![b], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, bold: false,
+    let g = |b: Rect, keep: Vec<Rect>| Group { boxes: vec![b], zh: "字".into(), align: Align::Left, face: Face::Sans, light: false, number_bold: false, carry: None, bold: false,
         region: false, pieces: vec![], box_colors: vec![], keep, glyphs: vec![], unchanged: false, slant: Some(0.0), run: None,
         second_color: None, ink_height: None, ink_center: None };
     let word = Rect { x0: 240, y0: 10, x1: 262, y1: 50 };

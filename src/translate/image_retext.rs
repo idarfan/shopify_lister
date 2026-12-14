@@ -98,6 +98,12 @@ pub fn resolve(block: &ImageBlock, lines: &[OcrLine]) -> Result<Option<BlockStyl
             Ok(line)
         })
         .collect::<Result<Vec<&OcrLine>, String>>()?;
+    // 裁示 59：指到的 OCR 字跟原文一個字都不同（B0HFJBNHFL 圖 9「万本」指到麥穗、盾牌被讀成的「第〇」）：
+    // 位置不可信，不擦不畫、保留日文（裁切重跑 OCR 找到正確位置後才換字，見 region_ocr）
+    if unrelated(block, lines) {
+        let boxes = block.lines.iter().zip(&found).filter_map(|(s, l)| l.span_rect(s.from, s.to)).collect();
+        return Ok(Some(BlockStyle { misplaced: true, unchanged: true, vertical: Some(false), ..style(block, boxes, false) }));
+    }
     let spans = widen_to_ja(&block.lines, &found, &block.ja);
     let boxes = spans
         .iter()
@@ -109,7 +115,9 @@ pub fn resolve(block: &ImageBlock, lines: &[OcrLine]) -> Result<Option<BlockStyl
     let mut keep = bullets_before(&spans, &found);
     keep.extend(untranslated_neighbours(&spans, &found, &block.ja));
     let unit = unit_after_number(&spans, &found, &block.ja).filter(|_| !compact(&block.zh).ends_with(|c: char| c.is_ascii_alphabetic()));
-    keep.extend(unit);
+    // 裁示 59：只有一行時單位跟著擦、搬到畫好的數字後面（整列靠左連著排）；多行照舊保留原位
+    let carry = unit.filter(|_| found.len() == 1);
+    keep.extend(unit.filter(|_| carry.is_none()));
     // 裁示 51：斜字改用每個字的框（逐字擦、沿角度畫），不用整行外框
     if let Some((deg, letters)) = slanted(&spans, &found) {
         return Ok(Some(BlockStyle { keep, slant: Some(deg), vertical: Some(false), ..style(block, letters, false) }));
@@ -117,9 +125,20 @@ pub fn resolve(block: &ImageBlock, lines: &[OcrLine]) -> Result<Option<BlockStyl
     let glyphs = glyph_boxes(&spans, &found);
     let vertical = Some(band::tall_boxes(&boxes));
     let base = style(block, boxes, false);
-    // 保留原圖單位時數字貼到單位左邊：譯文比原文短，數字才不會跟單位隔一大段（裁示 56）
-    let align = if unit.is_some() && found.len() == 1 { Align::ValueEnd } else { base.align };
-    Ok(Some(BlockStyle { keep, glyphs, vertical, align, ..base }))
+    Ok(Some(BlockStyle { keep, glyphs, vertical, carry, ..base }))
+}
+
+/// 指到的 OCR 字（英數、漢字、假名）跟原文沒有任何一個相同
+pub(crate) fn unrelated(block: &ImageBlock, lines: &[OcrLine]) -> bool {
+    let ja: Vec<char> = block.ja.chars().filter(|c| c.is_alphanumeric()).collect();
+    let got: Vec<char> = block
+        .lines
+        .iter()
+        .filter_map(|s| lines.iter().find(|l| l.id == s.line).and_then(|l| l.words.get(s.from..=s.to)))
+        .flat_map(|ws| ws.iter().flat_map(|w| w.t.chars()))
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    !ja.is_empty() && !got.is_empty() && !got.iter().any(|c| ja.contains(c))
 }
 
 fn compact(text: &str) -> String {
@@ -175,6 +194,8 @@ fn style(block: &ImageBlock, boxes: Vec<Rect>, region: bool) -> BlockStyle {
         run: None,
         ink_height: None,
         ink_center: None,
+        carry: None,
+        misplaced: false,
     }
 }
 
@@ -307,12 +328,12 @@ pub async fn run_ocr(image: &StoredImage) -> (Vec<OcrLine>, Option<String>) {
     }
 }
 
-/// 要換字的區塊；譯文跟原文一樣的標成 unchanged（不擦不畫）
+/// 要換字的區塊；譯文跟原文一樣、位置不可信（裁示 59）的標成 unchanged（不擦不畫）
 fn items(blocks: &[StoredBlock]) -> Vec<(i64, String, BlockStyle)> {
     blocks
         .iter()
         .filter(|b| !b.keep_original)
-        .filter_map(|b| b.retext.clone().map(|s| (b.id, b.zh.clone(), BlockStyle { unchanged: compact(&b.ja) == compact(&b.zh), heading: b.role == "標題", ..s })))
+        .filter_map(|b| b.retext.clone().map(|s| (b.id, b.zh.clone(), BlockStyle { unchanged: s.misplaced || compact(&b.ja) == compact(&b.zh), heading: b.role == "標題", ..s })))
         .collect()
 }
 
