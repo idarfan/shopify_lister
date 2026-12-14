@@ -402,3 +402,68 @@ fn grain_is_not_borrowed_from_next_to_a_line() {
         }
     }
 }
+
+fn lines_of(lay: &typeset::Layout) -> Vec<String> {
+    let mut rows: Vec<(f32, String)> = Vec::new();
+    for g in &lay.glyphs {
+        match rows.iter_mut().find(|(b, _)| (*b - g.baseline).abs() < 1.0) {
+            Some((_, s)) => s.push(g.ch),
+            None => rows.push((g.baseline, g.ch.to_string())),
+        }
+    }
+    rows.into_iter().map(|(_, s)| s).collect()
+}
+
+#[test]
+fn two_line_step_keeps_its_size_instead_of_cramming_one_line() {
+    // 裁示 58 實例：B0HFJBNHFL 圖 4 步驟 1，原文兩行；舊版縮到 0.77 塞成一行小字
+    let f = fonts();
+    let font = f.get(Face::Sans, true).unwrap();
+    let boxes = [Rect { x0: 568, y0: 627, x1: 895, y1: 678 }, Rect { x0: 567, y0: 703, x1: 778, y1: 755 }];
+    let lay = typeset::layout(&font, "將安全扣環拔除。", &boxes, Align::Left).unwrap();
+    assert_eq!(lines_of(&lay), vec!["將安全扣環", "拔除。"], "照原字級換行，末行不只剩一個字");
+}
+
+#[test]
+fn last_line_never_holds_a_single_character() {
+    // 裁示 58 實例：B0HFJBNHFL 圖 12 步驟 2「按下按鈕噴／射。」
+    let f = fonts();
+    let font = f.get(Face::Sans, true).unwrap();
+    let boxes = [
+        Rect { x0: 505, y0: 630, x1: 709, y1: 665 },
+        Rect { x0: 505, y0: 684, x1: 749, y1: 720 },
+        Rect { x0: 505, y0: 736, x1: 697, y1: 772 },
+    ];
+    let lay = typeset::layout(&font, "瞄準目標，按下按鈕噴射。", &boxes, Align::Left).unwrap();
+    assert_eq!(lines_of(&lay), vec!["瞄準目標，", "按下按鈕", "噴射。"]);
+}
+
+#[test]
+fn widow_moves_down_even_when_the_original_last_line_is_short() {
+    // 裁示 58 實例：B0HFJBNHFL 圖 9「做好準備，就是守護家人的力／量。」原文末行只有「なる。」
+    let f = fonts();
+    let font = f.get(Face::Sans, true).unwrap();
+    let boxes = [Rect { x0: 0, y0: 0, x1: 320, y1: 24 }, Rect { x0: 0, y0: 34, x1: 60, y1: 58 }];
+    let lay = typeset::layout(&font, "做好準備，就是守護家人的力量。", &boxes, Align::Left).unwrap();
+    let lines = lines_of(&lay);
+    assert!(lines.last().is_some_and(|l| l.chars().count() >= 3), "{lines:?}");
+}
+
+#[test]
+fn numbers_clearly_thicker_than_labels_are_bold() {
+    // 裁示 58 實例：B0HFJBNHFL 圖 3「有效成分：カプサイシン 2%」標籤 0.071、數字 0.125（差粗體門檻一點）
+    assert!(super::numbers_bold(Some(0.071), Some(0.125)));
+    assert!(!super::numbers_bold(Some(0.08), Some(0.12)), "1.5 倍不算（圖 9「219」原圖不粗）");
+    assert!(super::numbers_bold(None, Some(0.17)));
+    assert!(!super::numbers_bold(Some(0.07), None));
+}
+
+#[test]
+fn tiny_fragment_box_is_not_a_second_line() {
+    // 裁示 58 實例：B0G2HHNF2D 圖 5「象牙白」第二框只是「ー」尾巴的碎塊
+    let f = fonts();
+    let font = f.get(Face::Sans, true).unwrap();
+    let boxes = [Rect { x0: 827, y0: 436, x1: 990, y1: 496 }, Rect { x0: 884, y0: 502, x1: 923, y1: 515 }];
+    let lay = typeset::layout(&font, "象牙白", &boxes, Align::Left).unwrap();
+    assert_eq!(lines_of(&lay), vec!["象牙白"]);
+}

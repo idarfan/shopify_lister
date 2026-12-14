@@ -56,6 +56,7 @@ fn vertical_block() -> ImageBlock {
         bold: Some(false),
         region: vec![],
         cells: vec![],
+        region_ocr: false,
     }
 }
 

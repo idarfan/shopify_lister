@@ -117,3 +117,25 @@ fn value_end_pushes_the_big_number_against_the_kept_unit() {
     assert!((end - 469.0).abs() < 1.5, "「300」貼到框右緣：{end}");
     assert!((lay.glyphs[0].x - 260.0).abs() < 1.0, "標籤從框左緣起");
 }
+
+#[test]
+fn digits_only_a_bit_taller_than_kanji_are_bigger_type() {
+    // 裁示 58 實例：B0HFJBNHFL 圖 3「使用期限：製造日から3年」數字框 48、漢字 42（同字級時數字只有漢字的 0.82 高）
+    let row = [g("期", 0, 0, 40, 42), g("限", 40, 0, 80, 42), g("製", 80, 0, 120, 42), g("造", 120, 0, 160, 42), g("日", 160, 0, 200, 40), g("3", 200, -3, 230, 45), g("年", 230, 0, 270, 44)];
+    assert!(is_mixed(&row));
+    // 同字級的數字（框只有漢字的 0.82）不算混排；小寫單位不拉低中位數
+    let same = [g("直", 0, 0, 40, 42), g("径", 40, 0, 80, 42), g("約", 80, 0, 120, 42), g("5", 120, 4, 140, 38), g("cm", 140, 18, 180, 40)];
+    assert!(!is_mixed(&same));
+}
+
+#[test]
+fn split_digits_and_unit_letters_are_joined_before_matching() {
+    // 裁示 58 實例：B0HFJBNHFL 圖 3 OCR「2」「2」「c」「m」各一框
+    let row = [g("約", 0, 0, 42, 42), g("2", 44, -3, 70, 44), g("2", 72, -3, 98, 44), g("c", 100, 18, 118, 44), g("m", 120, 18, 146, 44)];
+    let joined = join_ascii(&row);
+    assert_eq!(joined.iter().map(|g| g.t.as_str()).collect::<Vec<_>>(), vec!["約", "22", "cm"]);
+    assert_eq!(joined[1].rect, Rect { x0: 44, y0: -3, x1: 98, y1: 44 });
+    let refs = assign(&units("約22cm"), &joined).unwrap();
+    assert_eq!(refs[1].height(), 47, "「22」對到整組數字框");
+    assert_eq!(refs[2].height(), 42, "小寫單位用一般字高");
+}

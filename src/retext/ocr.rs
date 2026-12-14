@@ -176,12 +176,22 @@ pub fn prompt_listing(lines: &[OcrLine]) -> String {
 
 const SCRIPT: &str = include_str!("ocr.ps1");
 
+/// 每次 OCR 各用一個暫存資料夾（行程編號＋流水號）：審閱頁重畫與背景翻譯可能同時跑 OCR，
+/// 共用同一個資料夾會互相覆寫或刪掉對方的圖檔（審查 P21 r1 質詢）
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("{prefix}_{}_{n}", std::process::id()))
+}
+
 /// 對一張圖跑 OCR。先轉成 PNG 暫存（WebP 等格式 Windows 解碼器不一定支援），結束後刪掉暫存
 #[cfg(windows)]
 pub fn run(image_path: &Path) -> Result<Vec<OcrLine>> {
     use anyhow::{anyhow, bail};
     use std::os::windows::process::CommandExt;
-    let dir = std::env::temp_dir().join(format!("shopify_lister_ocr_{}", std::process::id()));
+    let dir = unique_temp_dir("shopify_lister_ocr");
     std::fs::create_dir_all(&dir).context("建立 OCR 暫存資料夾失敗")?;
     let script = dir.join("ocr.ps1");
     // PowerShell 5 讀 UTF-8 腳本要有 BOM，否則註解中文會亂碼
@@ -225,8 +235,54 @@ pub fn run(image_path: &Path) -> Result<Vec<OcrLine>> {
     Ok(merge_passes(full, small, SMALL_SCALE))
 }
 
+/// 裁示 58：只裁切一塊（區塊只有大約範圍時的那一列）重跑 OCR，字框換回原圖座標。
+/// 整張圖辨識時規格表常被讀成直的一欄一欄（B0HFJBNHFL 圖 3），單獨一列就讀得出橫的整行
+#[cfg(windows)]
+pub fn run_region(image_path: &Path, rect: &Rect) -> Result<Vec<OcrLine>> {
+    let img = image::open(image_path).with_context(|| format!("讀不到圖片 {}", image_path.display()))?;
+    let pad = rect.height() * REGION_PAD_PERCENT / 100;
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let (x0, y0) = ((rect.x0 - pad).max(0), (rect.y0 - pad).max(0));
+    let (x1, y1) = ((rect.x1 + pad).min(w), (rect.y1 + pad).min(h));
+    if x1 <= x0 || y1 <= y0 {
+        return Ok(Vec::new());
+    }
+    let dir = unique_temp_dir("shopify_lister_region");
+    std::fs::create_dir_all(&dir).context("建立 OCR 暫存資料夾失敗")?;
+    let crop = dir.join("region.png");
+    img.crop_imm(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).save(&crop).context("轉存裁切圖失敗")?;
+    let lines = run(&crop);
+    let _ = std::fs::remove_file(&crop);
+    let _ = std::fs::remove_dir(&dir);
+    Ok(lines?
+        .into_iter()
+        .map(|l| OcrLine {
+            words: l.words.into_iter().map(|wd| OcrWord { x0: wd.x0 + x0, x1: wd.x1 + x0, y0: wd.y0 + y0, y1: wd.y1 + y0, ..wd }).collect(),
+            ..l
+        })
+        .collect())
+}
+
+/// 裁切範圍上下左右多留框高的幾 %（大約範圍常切到字）
+#[cfg(windows)]
+const REGION_PAD_PERCENT: i32 = 30;
+
+#[cfg(not(windows))]
+pub fn run_region(_image_path: &Path, _rect: &Rect) -> Result<Vec<OcrLine>> {
+    Ok(Vec::new())
+}
+
 #[cfg(not(windows))]
 pub fn run(_image_path: &Path) -> Result<Vec<OcrLine>> {
     let _ = SCRIPT;
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod temp_dir_tests {
+    #[test]
+    fn every_ocr_run_gets_its_own_temp_folder() {
+        let (a, b) = (super::unique_temp_dir("shopify_lister_ocr"), super::unique_temp_dir("shopify_lister_ocr"));
+        assert_ne!(a, b, "同時跑的兩次 OCR 不可共用暫存資料夾");
+    }
 }

@@ -16,6 +16,8 @@ pub struct GlyphBox {
 
 /// 最高字到一般字（只看漢字、英數）的這個倍數才算大小字混排（否則照一般排字）。B0DGLNL2H1 圖 7「日本語の場合:HGP教科書体」是 30／25＝1.2，剛好在邊上
 pub const MIXED_RATIO: f32 = 1.15;
+/// 同字級時數字字框高÷漢字字框高（思源黑體：數字約 0.73 em、漢字約 0.89 em）
+const DIGIT_TO_KANJI: f32 = 0.82;
 /// 單位之間的字距（字級的倍數）
 const UNIT_GAP: f32 = 0.04;
 
@@ -100,6 +102,44 @@ fn other_refs(units: &[String], glyphs: &[GlyphBox]) -> Vec<Option<Rect>> {
         .collect()
 }
 
+/// 裁示 58：OCR 把「22」「cm」拆成一個字一個框時，相鄰（間距不到半個字高）的同類半形字（都是數字、或都是字母）併成一個框，
+/// 譯文的「22」「cm」才對得到整組（B0HFJBNHFL 圖 3「高さ約22cm」的「22」對到「m」變小字）
+pub fn join_ascii(glyphs: &[GlyphBox]) -> Vec<GlyphBox> {
+    let kind = |t: &str| {
+        if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) {
+            1
+        } else if !t.is_empty() && t.chars().all(|c| c.is_ascii_alphabetic()) {
+            2
+        } else {
+            0
+        }
+    };
+    let mut out: Vec<GlyphBox> = Vec::with_capacity(glyphs.len());
+    for g in glyphs {
+        let joined = out.last().and_then(|last| {
+            let gap = g.rect.x0 - last.rect.x1;
+            let k = kind(&g.t);
+            (k != 0 && kind(&last.t) == k && gap * 2 < last.rect.height().max(g.rect.height())).then(|| GlyphBox {
+                t: format!("{}{}", last.t, g.t),
+                rect: Rect {
+                    x0: last.rect.x0.min(g.rect.x0),
+                    y0: last.rect.y0.min(g.rect.y0),
+                    x1: last.rect.x1.max(g.rect.x1),
+                    y1: last.rect.y1.max(g.rect.y1),
+                },
+            })
+        });
+        match joined {
+            Some(j) => {
+                out.pop();
+                out.push(j);
+            }
+            None => out.push(g.clone()),
+        }
+    }
+    out
+}
+
 /// 原字高度的中位數；沒有字回 None
 pub fn median_height(glyphs: &[GlyphBox]) -> Option<i32> {
     let mut hs: Vec<i32> = glyphs.iter().map(|g| g.rect.height()).collect();
@@ -116,15 +156,25 @@ fn is_kana(c: char) -> bool {
 pub fn is_mixed(glyphs: &[GlyphBox]) -> bool {
     // 只看漢字與英數：括號本來就比字高、假名的字高隨字形差很多（「ラ」高「シ」矮、小「ッ」）。
     // 實例：B0DGLNL2H1 圖 12「ブラック×シルバー」字一樣大，被當成混排後「黑」「銀」落到小框上
-    let mut hs: Vec<i32> = glyphs
+    // 裁示 58：數字同字級時只有漢字的約 0.82 高，換算成漢字高再比（B0HFJBNHFL 圖 3「-30℃」48／漢字 42，實際大一號半）；
+    // 小寫字母（「cm」只有一半高）不算進中位數
+    let mut hs: Vec<f32> = glyphs
         .iter()
         .filter(|g| g.t.chars().any(|c| c.is_alphanumeric() && !is_kana(c)))
-        .map(|g| g.rect.height())
-        .filter(|h| *h > 0)
+        .filter(|g| !g.t.chars().all(|c| c.is_ascii_lowercase()))
+        .map(|g| {
+            let h = g.rect.height() as f32;
+            if g.t.chars().any(|c| c.is_ascii_digit()) && g.t.chars().all(|c| c.is_ascii_digit() || "+-.,%".contains(c)) {
+                h / DIGIT_TO_KANJI
+            } else {
+                h
+            }
+        })
+        .filter(|h| *h > 0.0)
         .collect();
-    hs.sort_unstable();
+    hs.sort_by(f32::total_cmp);
     match (hs.last(), hs.get(hs.len() / 2)) {
-        (Some(max), Some(med)) => *max as f32 >= *med as f32 * MIXED_RATIO,
+        (Some(max), Some(med)) => *max >= *med * MIXED_RATIO,
         _ => false,
     }
 }
@@ -141,6 +191,7 @@ fn assign(units: &[String], glyphs: &[GlyphBox]) -> Option<Vec<Rect>> {
         .filter(|g| !is_alnum_word(&g.t))
         .map(|g| g.rect)
         .collect();
+    let punct: Vec<Rect> = glyphs.iter().filter(|g| !g.t.chars().any(char::is_alphanumeric)).map(|g| g.rect).collect();
     let refs = other_refs(units, glyphs);
     let (mut a, mut o) = (0, 0);
     let picked: Option<Vec<Rect>> = units
@@ -149,33 +200,39 @@ fn assign(units: &[String], glyphs: &[GlyphBox]) -> Option<Vec<Rect>> {
             if is_alnum_word(u) {
                 a += 1;
                 match words.get(a - 1) {
+                    // 裁示 58：小寫單位（「cm」）的框只有 x 高度，照框高會變小字；用一般字高
+                    Some(r) if u.chars().all(|c| c.is_ascii_lowercase()) => Some(at_height(*r, median_height(glyphs))),
                     Some(r) => Some(*r),
                     // OCR 把「50mm」認成一個字框、譯文拆成「50」「mm」：
                     // 單位字母用一般字高，不跟數字同高
                     None if u.chars().all(|c| c.is_ascii_alphabetic()) => {
                         let base = words.last().or(others.last()).copied()?;
-                        let h = median_height(glyphs).unwrap_or(base.height());
-                        let c = (base.y0 + base.y1) / 2;
-                        Some(Rect { y0: c - h / 2, y1: c - h / 2 + h, ..base })
+                        Some(at_height(base, median_height(glyphs)))
                     }
                     None => words.last().or(others.last()).copied(),
                 }
             } else {
                 o += 1;
-                refs.get(o - 1)
-                    .copied()
-                    .flatten()
-                    .or(others.last().copied())
-                    .or(words.last().copied())
+                let r = refs.get(o - 1).copied().flatten().or(others.last().copied()).or(words.last().copied())?;
+                // 裁示 58：譯文的字依比例對到原圖的標點框（「有效成分」的「分」對到「:」）時改用一般字高
+                Some(if u.chars().any(char::is_alphanumeric) && punct.contains(&r) { at_height(r, median_height(glyphs)) } else { r })
             }
         })
         .collect();
     Some(without_dots(picked?, median_height(glyphs).unwrap_or(0)))
 }
 
+/// 框改成一般字高（垂直中心不變）；沒有中位數就不動
+fn at_height(base: Rect, median: Option<i32>) -> Rect {
+    let h = median.unwrap_or(base.height());
+    let c = (base.y0 + base.y1) / 2;
+    Rect { y0: c - h / 2, y1: c - h / 2 + h, ..base }
+}
+
 /// 對到標點小框（不到一般字高的 1/3，例：OCR 的「.」只有 3 像素）的單位改用前一個單位的框，不然「：」會小到看不見
 fn without_dots(refs: Vec<Rect>, median: i32) -> Vec<Rect> {
-    let tiny = |r: &Rect| r.height() * 3 < median;
+    // 裁示 58：不到一般字高一半的框（「～」OCR 只框到波浪本身 16／42）也改用前一個單位的框
+    let tiny = |r: &Rect| r.height() * 2 < median;
     let mut out: Vec<Rect> = Vec::with_capacity(refs.len());
     for (i, r) in refs.iter().enumerate() {
         let near = out

@@ -9,7 +9,7 @@ use image::RgbaImage;
 
 /// 段間字高差超過這個倍數就各段照自己的字高排（超大「2%」接「添加」），
 /// 用聯集高度排會把小段放大、或各排各的在框重疊處字疊字
-const MIXED_SEGMENT_RATIO: f32 = 1.3;
+pub(super) const MIXED_SEGMENT_RATIO: f32 = 1.3;
 /// 混排段之間的間距（後段字級的倍數）
 const SEGMENT_GAP: f32 = 0.06;
 
@@ -88,9 +88,12 @@ pub fn draw(
         .iter()
         .map(|i| groups[*i].boxes.iter().map(Rect::height).max().unwrap_or(0))
         .collect();
+    // 裁示 58：各段都有實測字高時用實測字高比（微斜的整行，寬段的框被傾斜撐高，不是字比較大）
+    let inks: Vec<i32> = idx.iter().filter_map(|i| groups[*i].ink_height).map(|h| h.round() as i32).collect();
+    let compared = if inks.len() == idx.len() { &inks } else { &heights };
     let (h_min, h_max) = (
-        heights.iter().min().copied().unwrap_or(0),
-        heights.iter().max().copied().unwrap_or(0),
+        compared.iter().min().copied().unwrap_or(0),
+        compared.iter().max().copied().unwrap_or(0),
     );
     if h_min > 0 && h_max as f32 > h_min as f32 * MIXED_SEGMENT_RATIO {
         return draw_mixed_segments(layer, fonts, groups, colors, &idx, &rect, cap);

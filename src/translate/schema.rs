@@ -57,6 +57,13 @@ pub struct ImageBlock {
     /// 表格：由上到下的表頭行與名稱欄（數字不列）；空＝不是表格
     #[serde(default)]
     pub cells: Vec<CellText>,
+    /// 裁示 58：只有大約範圍時，已裁切該列重跑過 OCR（不論有沒有找到），不再重跑
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub region_ocr: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !v
 }
 
 /// 表格的一格（表頭一行或一列的名稱欄）

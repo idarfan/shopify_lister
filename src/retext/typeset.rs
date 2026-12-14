@@ -35,6 +35,10 @@ pub(super) const MIN_SCALE: f32 = 0.6;
 const SINGLE_LINE_MIN_SCALE: f32 = 0.45;
 /// 譯文在原字級下超出第一行框寬這個倍數以內，優先縮字塞一行而不是換行
 const SINGLE_LINE_PREFER: f32 = 1.35;
+/// 原文多行的段落併成一行時，字級最多縮到原字級的這個倍數
+const PARAGRAPH_SINGLE_MIN_SCALE: f32 = 0.95;
+/// 段落的其他行框高至少是第一行的這個倍數（更矮的是 OCR 切出的碎塊）
+const PARAGRAPH_LINE_SHARE: f32 = 0.6;
 /// 兩端對齊時每個字間最多加寬（字級的倍數），超過就改靠左，避免字距散掉
 const MAX_JUSTIFY_GAP: f32 = 0.15;
 /// 不可放在行首的標點：不允許超出行框（裁示：超框壓到其它物品時字級小一級，
@@ -123,6 +127,28 @@ fn fill(font: &FontRef, px: f32, text: &str, boxes: &[Rect]) -> Option<Vec<Vec<(
     Some(lines)
 }
 
+/// 裁示 58：末行只剩一個字（不算標點）時，從上一行拉最後一個字下來（「按下按鈕噴／射。」→「按下按鈕／噴射。」）。
+/// 中文雙字詞最多，通常能把詞湊完整；上一行至少留兩個字、末行放得下才拉
+fn fix_widow(mut lines: Vec<Vec<(char, f32)>>, boxes: &[Rect]) -> Vec<Vec<(char, f32)>> {
+    let n = lines.len();
+    let words = |l: &[(char, f32)]| l.iter().filter(|(c, _)| !NO_LINE_START.contains(*c)).count();
+    if n < 2 || words(&lines[n - 1]) != 1 || words(&lines[n - 2]) < 3 {
+        return lines;
+    }
+    let Some(&(ch, adv)) = lines[n - 2].last() else {
+        return lines;
+    };
+    let last_width: f32 = lines[n - 1].iter().map(|(_, a)| a).sum();
+    // 末行原文常比較短（「なる。」），拉下來的字只要不超過段落最寬的行就放得下
+    let room = boxes.iter().map(|b| b.width()).max().unwrap_or(0) as f32;
+    if NO_LINE_START.contains(ch) || last_width + adv > room {
+        return lines;
+    }
+    lines[n - 2].pop();
+    lines[n - 1].insert(0, (ch, adv));
+    lines
+}
+
 /// 排版：字級從原行高推算，放不下就縮小；回傳每個字的位置
 pub fn layout(font: &FontRef, text: &str, boxes: &[Rect], align: Align) -> Option<Layout> {
     layout_capped(font, text, boxes, align, f32::INFINITY)
@@ -172,8 +198,14 @@ pub fn layout_measured(
     let prefer_single = boxes.len() == 1
         || width_at_base <= boxes[0].width() as f32 * SINGLE_LINE_PREFER
         || (far_next && width_at_base <= boxes[0].width() as f32 * 1.9);
+    // 裁示 58：原文本來就排成好幾行（框上下緊接）時，只在幾乎不用縮字就塞得進一行時才併一行；
+    // 否則照原字級換行（圖 4「將安全扣環拔除。」原本被縮到 0.77 塞成一行小字）
+    // 後面的框要夠高才算真的一行（B0G2HHNF2D 圖 5「アイボリー」的「ー」尾巴被 OCR 切成 39×13 的小框）
+    let lines_tall = boxes.iter().skip(1).all(|b| b.height() as f32 >= boxes[0].height() as f32 * PARAGRAPH_LINE_SHARE);
+    let paragraph = boxes.len() > 1 && !far_next && lines_tall;
+    let single_min = if paragraph { PARAGRAPH_SINGLE_MIN_SCALE } else { SINGLE_LINE_MIN_SCALE };
     let (use_boxes, min_scale) = if prefer_single {
-        (&boxes[..1], SINGLE_LINE_MIN_SCALE)
+        (&boxes[..1], single_min)
     } else {
         (boxes, MIN_SCALE)
     };
@@ -219,6 +251,7 @@ pub fn layout_measured(
             }
         }
     };
+    let lines = fix_widow(lines, boxes);
     let boxes = if lines.len() == 1 { &boxes[..1] } else { boxes };
     // 字面框中心對齊原行框中心
     let center_offset = IDEO_CENTER * px;

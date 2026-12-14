@@ -200,6 +200,7 @@ pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Resul
     let gs = refine(&img, &groups(items));
     let (mask, background, colors) = erase(&img, &gs);
     let gs = with_measured(&with_second_colors(&with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy, &colors.light, &colors.number_bold), &colors.second), &colors.measured);
+    let gs = super::ink::measure_runs(&img, &gs);
     let colors = colors.main;
     let (text, overflow) = render_text(img.dimensions(), &gs, &colors, fonts)?;
     // 裁示 51：放不下的段不擦，擦掉的筆畫貼回原圖（保留日文）

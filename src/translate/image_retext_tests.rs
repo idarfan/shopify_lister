@@ -15,7 +15,7 @@ const KEY: &str = "https://www.amazon.co.jp/dp/B0RETEXT01";
 const OCR_JSON: &str = "\u{feff}[{\"id\":1,\"words\":[{\"t\":\"野\",\"x0\":20,\"y0\":20,\"x1\":50,\"y1\":50},{\"t\":\"菜\",\"x0\":52,\"y0\":20,\"x1\":82,\"y1\":50},{\"t\":\"贅\",\"x0\":90,\"y0\":20,\"x1\":120,\"y1\":50}]},{\"id\":2,\"words\":[{\"t\":\"長\",\"x0\":20,\"y0\":70,\"x1\":50,\"y1\":100},{\"t\":\"期\",\"x0\":52,\"y0\":70,\"x1\":82,\"y1\":100}]},{\"id\":3,\"words\":[]}]";
 
 fn block(ja: &str, zh: &str, lines: Vec<LineSpan>) -> ImageBlock {
-    ImageBlock { role: "特色".into(), ja: ja.into(), zh: zh.into(), lines, align: Some(Align::Justify), face: Some(Face::Sans), bold: Some(true), region: vec![], cells: vec![] }
+    ImageBlock { role: "特色".into(), ja: ja.into(), zh: zh.into(), lines, align: Some(Align::Justify), face: Some(Face::Sans), bold: Some(true), region: vec![], cells: vec![], region_ocr: false }
 }
 
 #[test]
@@ -410,4 +410,35 @@ fn unit_after_a_number_that_ocr_missed_is_kept() {
     // 譯文自己帶單位（重畫一份）就照常擦
     let with_unit = resolve(&block("内容量：300ml", "容量:300ml", span), &lines).unwrap().unwrap();
     assert!(with_unit.keep.is_empty(), "{:?}", with_unit.keep);
+}
+
+/// 審查 P21 r1 問題 1：裁切重跑 OCR 失敗時，重畫照舊用大約範圍完成，不標成已跑過（下次再試）
+#[test]
+fn redraw_completes_when_region_ocr_fails() {
+    let dir = std::env::temp_dir().join(format!("p21_region_fail_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (original, _) = write_original(&dir);
+    let conn = open_db(Path::new(":memory:")).unwrap();
+    upsert_product(&conn, KEY, KEY, &ProductIds::default()).unwrap();
+    let url = "https://m/region.jpg".to_owned();
+    upsert_image(&conn, KEY, 1, &url, &original).unwrap();
+    let image = store::list_images(&conn, KEY, std::slice::from_ref(&url)).unwrap().remove(0);
+    let lines = ocr::parse(OCR_JSON).unwrap();
+    let raw = vec![ImageBlock { region: vec![15, 65, 90, 105], ..block("長期", "長時", vec![]) }];
+    let styles = super::super::image_positions::styles_for(&raw, &lines, |_, _| {});
+    let blocks = [NewBlock { role: "特色".into(), ja: "長期".into(), zh: "長時".into(), duplicate_of_text: false, retext: styles[0].clone() }];
+    replace_blocks(&conn, KEY, &image, &blocks, "圖文說明：測試").unwrap();
+    let (ocr_json, sources) = super::super::image_positions::source_json(&raw, &lines).unwrap();
+    store::save_sources(&conn, image.id, &ocr_json, &sources).unwrap();
+
+    let filled = super::super::region_ocr::fill_with(&conn, image.id, |_| Err(anyhow::anyhow!("PowerShell 逾時"))).unwrap();
+    assert_eq!(filled.found, 0);
+    assert!(filled.failed.len() == 1 && filled.failed[0].contains("PowerShell 逾時"), "{:?}", filled.failed);
+    let (_, rows) = store::load_sources(&conn, image.id).unwrap().unwrap();
+    assert!(!rows[0].1.contains("region_ocr"), "失敗不標成已跑過，下次重畫再試");
+
+    let (out, positions) = redraw_after_fill(&conn, &image, filled).unwrap();
+    assert!(out.is_some_and(|p| Path::new(&p).exists()), "照舊用大約範圍畫完");
+    assert_eq!(positions, super::super::image_positions::Positions::Recomputed { mismatched: 0, ocr_failed: 1 });
+    let _ = std::fs::remove_dir_all(&dir);
 }

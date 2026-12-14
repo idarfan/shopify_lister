@@ -260,6 +260,19 @@ async fn translate_one(
         let conn = open(db_path)?;
         store::replace_blocks(&conn, key, image, &blocks, &judgement).map_err(db_err)?;
         store::save_sources(&conn, image.id, &sources.0, &sources.1).map_err(db_err)?;
+        // 裁示 58：只有大約範圍的區塊裁切那一列重跑 OCR，補到行再重算字框。
+        // 失敗只是警告，照舊用大約範圍換字（審查 P21 r1：補強步驟不可讓本來能完成的換字失敗）
+        match super::region_ocr::fill(&conn, image.id, Path::new(&image.local_path)) {
+            Ok(filled) => {
+                outcome.warnings.extend(filled.failed.iter().map(|w| format!("圖 {}：{}", image.idx, w)));
+                if filled.found > 0 {
+                    if let Err(e) = super::image_positions::recompute(&conn, image.id) {
+                        outcome.warnings.push(format!("圖 {}：裁切重跑 OCR 後重算字框失敗，先用大約範圍（{:#}）", image.idx, e));
+                    }
+                }
+            }
+            Err(e) => outcome.warnings.push(format!("圖 {}：裁切重跑 OCR 失敗，先用大約範圍（{:#}）", image.idx, e)),
+        }
     }
     outcome.translated += 1;
     if blocks.iter().any(|b| b.retext.is_some()) || !old_files.is_empty() {

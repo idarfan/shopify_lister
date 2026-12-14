@@ -16,7 +16,7 @@ const OCR_JSON: &str = "[{\"id\":1,\"words\":[{\"t\":\"野\",\"x0\":20,\"y0\":20
 
 fn block(ja: &str, zh: &str, line: u32) -> ImageBlock {
     let lines = vec![LineSpan { line, from: 0, to: 1 }];
-    ImageBlock { role: "特色".into(), ja: ja.into(), zh: zh.into(), lines, align: Some(Align::Justify), face: Some(Face::Sans), bold: Some(true), region: vec![], cells: vec![] }
+    ImageBlock { role: "特色".into(), ja: ja.into(), zh: zh.into(), lines, align: Some(Align::Justify), face: Some(Face::Sans), bold: Some(true), region: vec![], cells: vec![], region_ocr: false }
 }
 
 /// 一張圖、兩個區塊；回傳（連線, 圖片 id, 區塊來源, OCR）
@@ -60,7 +60,7 @@ fn saved_sources_let_redraw_recompute_the_boxes() {
     // 模擬舊程式算錯的框：重算後要回到現行程式的結果
     conn.execute("UPDATE image_text_blocks SET retext_json = NULL WHERE image_id = ?1", [id]).unwrap();
     assert!(stored_boxes(&conn, id).iter().all(Option::is_none));
-    assert_eq!(recompute(&conn, id).unwrap(), Positions::Recomputed { mismatched: 0 });
+    assert_eq!(recompute(&conn, id).unwrap(), Positions::Recomputed { mismatched: 0, ocr_failed: 0 });
     assert_eq!(stored_boxes(&conn, id), expected);
 }
 
@@ -83,7 +83,7 @@ fn mismatched_blocks_are_counted_not_silently_dropped() {
     replace_blocks(&conn, KEY, &image, &blocks, "圖文說明：測試").unwrap();
     let (ocr_json, sources) = source_json(&raw, &lines).unwrap();
     save_sources(&conn, image.id, &ocr_json, &sources).unwrap();
-    assert_eq!(recompute(&conn, image.id).unwrap(), Positions::Recomputed { mismatched: 1 });
+    assert_eq!(recompute(&conn, image.id).unwrap(), Positions::Recomputed { mismatched: 1, ocr_failed: 0 });
     let boxes = stored_boxes(&conn, image.id);
     assert!(boxes[0].is_some() && boxes[1].is_none(), "對得上的留著、對不上的列為未換字：{boxes:?}");
 }

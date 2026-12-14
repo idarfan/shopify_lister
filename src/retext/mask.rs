@@ -606,10 +606,17 @@ pub fn mark_text_sized(
             ys.retain(|y| *y >= top && *y <= bottom);
         }
         match (ys.iter().min(), ys.iter().max()) {
-            (Some(top), Some(bottom)) if bottom > top => (
-                Some((bottom - top + 1) as f32),
-                Some((*top + *bottom + 1) as f32 / 2.0),
-            ),
+            (Some(&top), Some(&bottom)) if bottom > top => {
+                // 裁示 58：微斜的整行，列範圍含傾斜爬升，改用局部字高
+                let band: Vec<(i32, i32)> = strokes
+                    .iter()
+                    .filter(|&&(x, y, _)| rect.contains(x, y) && y >= top && y <= bottom)
+                    .map(|&(x, y, _)| (x, y))
+                    .collect();
+                let height = (bottom - top + 1) as f32;
+                let height = super::ink::tilt_corrected(&band, rect.height()).map_or(height, |h| h.min(height));
+                (Some(height), Some((top + bottom + 1) as f32 / 2.0))
+            }
             _ => (None, None),
         }
     };

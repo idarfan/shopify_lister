@@ -192,9 +192,11 @@ fn glyph_boxes(spans: &[LineSpan], lines: &[&OcrLine]) -> Vec<GlyphBox> {
     let ([s], [line]) = (spans, lines) else {
         return Vec::new();
     };
-    let boxes: Vec<GlyphBox> = (s.from..=s.to)
-        .filter_map(|i| Some(GlyphBox { t: line.words.get(i)?.t.clone(), rect: line.span_rect(i, i)? }))
-        .collect();
+    let boxes: Vec<GlyphBox> = mixed::join_ascii(
+        &(s.from..=s.to)
+            .filter_map(|i| Some(GlyphBox { t: line.words.get(i)?.t.clone(), rect: line.span_rect(i, i)? }))
+            .collect::<Vec<_>>(),
+    );
     if mixed::is_mixed(&boxes) {
         boxes
     } else {
@@ -289,7 +291,7 @@ fn table_style(block: &ImageBlock, lines: &[OcrLine]) -> Option<BlockStyle> {
 }
 
 /// Claude 估的範圍；不是 4 個數、顛倒或太小（< 8 像素）回 None
-fn region_rect(r: &[i32]) -> Option<Rect> {
+pub(crate) fn region_rect(r: &[i32]) -> Option<Rect> {
     let [x0, y0, x1, y1] = <[i32; 4]>::try_from(r).ok()?;
     let rect = Rect { x0: x0.max(0), y0: y0.max(0), x1, y1 };
     (rect.width() >= 8 && rect.height() >= 8).then_some(rect)
@@ -351,7 +353,22 @@ pub fn build_image(conn: &Connection, image: &StoredImage, old_files: &[String])
 /// 「🖼 重畫這張圖」（裁示 55）：一律從原圖整套重做（擦字、畫字），不再沿用背景圖層；
 /// 有位置來源就先用現行程式重算字框，舊翻譯沒存位置來源就沿用舊框
 pub fn redraw(conn: &Connection, image: &StoredImage) -> Result<(Retexted, super::image_positions::Positions)> {
-    let positions = super::image_positions::recompute(conn, image.id)?;
+    // 裁示 58：只有大約範圍的區塊先裁切那一列重跑 OCR（跑過的不再跑）
+    let filled = super::region_ocr::fill(conn, image.id, Path::new(&image.local_path))?;
+    redraw_after_fill(conn, image, filled)
+}
+
+/// 重畫：裁切重跑 OCR 之後的部分（失敗的段只計數，照舊用大約範圍畫；審查 P21 r1）
+pub(crate) fn redraw_after_fill(
+    conn: &Connection,
+    image: &StoredImage,
+    filled: super::region_ocr::Filled,
+) -> Result<(Retexted, super::image_positions::Positions)> {
+    use super::image_positions::Positions;
+    let positions = match super::image_positions::recompute(conn, image.id)? {
+        Positions::Recomputed { mismatched, .. } => Positions::Recomputed { mismatched, ocr_failed: filled.failed.len() },
+        other => other,
+    };
     let fresh = store::get_image(conn, image.id)?;
     let old: Vec<String> = [fresh.retext_path.clone(), fresh.retext_bg_path.clone()].into_iter().flatten().collect();
     Ok((build_image(conn, &fresh, &old)?, positions))

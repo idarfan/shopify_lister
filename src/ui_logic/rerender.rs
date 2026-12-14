@@ -67,13 +67,15 @@ where
 /// 做完後顯示的訊息
 pub fn done_note(res: &Done, secs: f32) -> String {
     match res {
-        Ok((idx, Positions::Recomputed { mismatched })) => {
-            let base = format!("✅ 圖 {idx} 已重畫：字框用現行程式重算，從原圖重新擦字、畫字（{secs:.1} 秒）");
-            if *mismatched == 0 {
-                base
-            } else {
-                format!("{base}。⚠️ 其中 {mismatched} 段位置對不上，列為未換字")
+        Ok((idx, Positions::Recomputed { mismatched, ocr_failed })) => {
+            let mut note = format!("✅ 圖 {idx} 已重畫：字框用現行程式重算，從原圖重新擦字、畫字（{secs:.1} 秒）");
+            if *mismatched > 0 {
+                note.push_str(&format!("。⚠️ 其中 {mismatched} 段位置對不上，列為未換字"));
             }
+            if *ocr_failed > 0 {
+                note.push_str(&format!("。⚠️ {ocr_failed} 段裁切重跑 OCR 失敗，先用大約範圍畫（下次重畫再試）"));
+            }
+            note
         }
         Ok((idx, Positions::NoSource)) => format!(
             "✅ 圖 {idx} 已從原圖重畫（{secs:.1} 秒）。⚠️ 這張是舊翻譯，沒有存位置來源，字框沿用舊的；新的位置修正要按「🔁 重翻這張」才會套用"

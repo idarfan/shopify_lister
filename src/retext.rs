@@ -5,6 +5,7 @@
 pub mod band;
 pub mod files;
 pub mod glyph;
+pub(crate) mod ink;
 pub mod inpaint;
 pub mod mask;
 pub mod mixed;
@@ -451,6 +452,8 @@ const HEAVY_COVERAGE: f32 = 0.25;
 /// 取中點。B0HFJBNHFL 圖 7 原圖：細副標 0.077、粗標題 0.12～0.15）
 const BOLD_STROKE: f32 = 0.1275;
 const LIGHT_STROKE: f32 = 0.0725;
+/// 混色行的數字筆畫寬至少是標籤的這個倍數就用粗體
+const NUMBER_BOLD_RATIO: f32 = 1.6;
 
 /// 原字筆畫粗的組改用粗體（只會細→粗；表格本來就粗體）
 pub fn with_weights(groups: &[Group], heavy: &[bool], light: &[bool], number_bold: &[bool]) -> Vec<Group> {
@@ -497,6 +500,11 @@ pub fn with_second_colors(groups: &[Group], second: &[Option<[u8; 3]>]) -> Vec<G
 }
 
 /// 做出遮罩與背景，記下每組的字色（之後改譯文只重畫文字圖層）；`groups` 要先經過 `refine`
+/// 混色行的數字（第二種字色）要不要用粗體：筆畫寬÷字高達粗體門檻，或是標籤的 `NUMBER_BOLD_RATIO` 倍以上
+fn numbers_bold(label: Option<f32>, numbers: Option<f32>) -> bool {
+    numbers.is_some_and(|s| s >= BOLD_STROKE || label.is_some_and(|l| s >= l * NUMBER_BOLD_RATIO))
+}
+
 pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, Colors) {
     let (w, h) = original.dimensions();
     let mut mask = GrayImage::new(w, h);
@@ -563,7 +571,8 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
             // 混色行的數字（第二種字色）另外量：比標籤粗就用粗體畫（圖 3 規格列：細標籤＋粗橘數字）
             let mut seconds: Vec<f32> = marks.iter().filter_map(|m| m.second_stroke).collect();
             seconds.sort_by(f32::total_cmp);
-            number_bold.push(seconds.get(seconds.len() / 2).is_some_and(|&s| s >= BOLD_STROKE));
+            // 裁示 58：數字筆畫寬是標籤的 1.6 倍以上也算粗（圖 3「2%」0.125 只差門檻一點，但標籤 0.071，明顯比標籤粗）
+            number_bold.push(numbers_bold(strokes.get(strokes.len() / 2).copied(), seconds.get(seconds.len() / 2).copied()));
             second.push(marks.iter().filter_map(|m| m.second_color).next());
             // 量測制：各框實測墨跡高取中位數，中心取墨跡最高那框的
             let mut hs: Vec<f32> = marks.iter().filter_map(|m| m.ink_height).collect();
@@ -904,6 +913,7 @@ pub fn retext(original: &RgbaImage, groups: &[Group], fonts: &Fonts) -> Result<L
         ),
         &colors.measured,
     );
+    let groups = &ink::measure_runs(original, groups);
     let (text, overflow) = render_text(original.dimensions(), groups, &colors.main, fonts)?;
     let overflow = overflow.iter().map(|i| groups[*i].zh.clone()).collect();
     let composite = composite(&background, &text);

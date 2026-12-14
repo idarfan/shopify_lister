@@ -12,6 +12,7 @@ pub mod image_positions;
 mod image_split;
 pub mod image_text;
 mod numbers;
+mod region_ocr;
 pub mod vertical_redraw;
 pub mod prompt;
 pub mod schema;
