@@ -541,3 +541,107 @@ fn box_without_glyphs_is_not_trimmed() {
     let b = Rect { x0: 150, y0: 0, x1: 600, y1: 100 };
     assert_eq!(trim_to_glyphs(b, &[]), (b, Vec::new()));
 }
+
+#[test]
+fn off_plate_line_tells_plate_mixes_from_the_outside_white() {
+    // 橘底牌、米色字：字邊混色在線上；底牌外的白底不在線上
+    let (orange, cream) = ([228, 72, 20], [245, 235, 190]);
+    assert!(off_plate_line([236, 150, 100], orange, cream) < ON_PLATE_NEAR);
+    assert!(off_plate_line([253, 252, 250], orange, cream) > ON_PLATE_NEAR);
+}
+
+#[test]
+fn clamp_to_tone_replaces_ghosts_and_keeps_grain_and_bridges() {
+    // P27：B084DRZ4JQ 圖 5、6 金色帶。字影（暗 6）換成底色；紙紋（亮 4）留著；
+    // 接線補回的筆刷不蓋掉；原圖不在底牌上的（白底）不換
+    let (tone, text) = ([216, 187, 129], [255, 255, 250]);
+    let px = |c: [u8; 3]| image::Rgba([c[0], c[1], c[2], 255]);
+    let mut original = RgbaImage::from_pixel(4, 1, px(tone));
+    original.put_pixel(3, 0, px([60, 120, 200]));
+    let mut background = RgbaImage::from_pixel(4, 1, px([210, 181, 123]));
+    background.put_pixel(1, 0, px([220, 191, 133]));
+    background.put_pixel(2, 0, px([240, 225, 190]));
+    background.put_pixel(3, 0, px([60, 120, 200]));
+    let mask = image::GrayImage::from_pixel(4, 1, image::Luma([255]));
+    let mut bridged = image::GrayImage::new(4, 1);
+    bridged.put_pixel(2, 0, image::Luma([255]));
+    let r = Rect { x0: 0, y0: 0, x1: 4, y1: 1 };
+    clamp_to_tone(&mut background, &original, &mask, &bridged, &[(r, tone, text)]);
+    assert_eq!(background.get_pixel(0, 0).0[..3], tone, "字影換成底色");
+    assert_eq!(background.get_pixel(1, 0).0[..3], [220, 191, 133], "紙紋留著");
+    assert_eq!(background.get_pixel(2, 0).0[..3], [240, 225, 190], "接線補回的筆刷留著");
+    assert_eq!(background.get_pixel(3, 0).0[..3], [60, 120, 200], "不在底牌上的不換");
+}
+
+#[test]
+fn shadow_columns_take_each_column_tone_from_unerased_ground() {
+    // 金色帶左右有深淺：每欄用這欄沒擦到、接近底色的像素；擦掉的與白色筆刷不算
+    let bg = [216, 187, 129];
+    let px = |c: [u8; 3]| image::Rgba([c[0], c[1], c[2], 255]);
+    let original = RgbaImage::from_fn(16, 10, |x, y| {
+        if y == 0 { px([255, 250, 230]) } else if x < 8 { px([212, 183, 125]) } else { px([220, 191, 133]) }
+    });
+    let mut mask = image::GrayImage::new(16, 10);
+    for x in 0..16 {
+        mask.put_pixel(x, 5, image::Luma([255]));
+    }
+    let got = shadow_columns(&original, &mask, &Rect { x0: 0, y0: 0, x1: 16, y1: 10 }, bg);
+    assert_eq!(got.iter().map(|(_, c)| *c).collect::<Vec<_>>(), vec![[212, 183, 125], [220, 191, 133]]);
+}
+
+#[test]
+fn bridged_brush_pixels_are_reported() {
+    // P27：接線補回的位置要回報給之後的塗底色，不然筆刷線又被塗掉
+    let bg = image::Rgba([216, 187, 129, 255]);
+    let brush = image::Rgba([238, 216, 169, 255]);
+    let mut img = RgbaImage::from_pixel(120, 40, bg);
+    let mut mask = image::GrayImage::new(120, 40);
+    for x in 0..120 {
+        for y in 20..24 {
+            img.put_pixel(x, y, brush);
+            let v = if (40..80).contains(&x) { 255 } else { inpaint::PROTECTED };
+            mask.put_pixel(x, y, image::Luma([v]));
+        }
+    }
+    let (out, bridged) = inpaint::inpaint_with_bridges(&img, &mask, &[Rect { x0: 30, y0: 0, x1: 90, y1: 40 }]);
+    assert_eq!(bridged.get_pixel(60, 21).0[0], 255);
+    assert_eq!(*out.get_pixel(60, 21), brush);
+    assert_eq!(bridged.get_pixel(10, 21).0[0], 0, "保護段本身不算接線");
+}
+
+
+#[test]
+fn a_group_with_a_carried_unit_is_not_trimmed() {
+    // P26 質詢 4：數字後面接單位（「300ml」）的組不切，切了單位接不上
+    let b = Rect { x0: 150, y0: 0, x1: 620, y1: 100 };
+    let g = Group { glyphs: glyph_row(100), ..measure_group("300ml", b, false) };
+    let trimmed = trimmed_group(&g, vec![b]);
+    assert_eq!(trimmed.boxes, vec![Rect { x0: 288, y0: 0, x1: 620, y1: 100 }]);
+    assert_eq!(trimmed.keep, vec![Rect { x0: 150, y0: 0, x1: 288, y1: 100 }]);
+    let carried = Group { carry: Some(Rect { x0: 620, y0: 0, x1: 700, y1: 100 }), ..g };
+    let kept = trimmed_group(&carried, vec![b]);
+    assert_eq!(kept.boxes, vec![b]);
+    assert!(kept.keep.is_empty());
+}
+
+/// 整張是照片雜訊，(112,113)-(248,147) 是只比字框大一點的橘色底牌（小字上下的取樣條會跨到照片上）
+fn photo_with_a_plate() -> RgbaImage {
+    RgbaImage::from_fn(400, 260, |x, y| {
+        if (112..248).contains(&x) && (113..147).contains(&y) {
+            image::Rgba([228, 72, 20, 255])
+        } else {
+            let v = ((x * 37 + y * 91) % 13 * 15) as u8;
+            image::Rgba([v, v, v, 255])
+        }
+    })
+}
+
+#[test]
+fn small_text_on_a_plate_is_not_sent_to_photo_repair() {
+    // P26 質詢 4：照片上的小字交給 AI，但底牌上的小字不交（標籤形狀會被補掉）
+    let img = photo_with_a_plate();
+    let on_plate = measure_group("字", Rect { x0: 120, y0: 120, x1: 240, y1: 140 }, false);
+    assert!(photo_boxes(&img, &[on_plate]).is_empty());
+    let on_photo = measure_group("字", Rect { x0: 120, y0: 200, x1: 240, y1: 220 }, false);
+    assert!(!photo_boxes(&img, &[on_photo]).is_empty());
+}

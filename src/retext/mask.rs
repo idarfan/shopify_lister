@@ -153,14 +153,46 @@ const PLATE_COLUMN_SHARE: f32 = 0.3;
 const PLATE_NEAR: f32 = 70.0;
 /// 背景色最大與最小色版差超過這個值就算飽和色底牌
 const PLATE_SATURATION: u8 = 60;
+/// P27：飽和度超過這個的是實心色塊（橘水滴約 210、標章），淺色底的陰影照舊不擦：
+/// 色塊邊緣銳利又貼著字，擦了修補會補出斑塊，改塗底色則在色塊外補出方塊、鋸齒（B084DRZ4JQ 圖 8）。
+/// 柔和的色帶（金色帶約 87）才擦陰影並改塗底色
+const SOLID_SATURATION: u8 = 120;
+
+/// 框內的字色：離底牌色、外面底色都遠的像素的中位數；沒有這種像素時 None
+fn plate_ink(img: &RgbaImage, rect: &Rect, plate: [u8; 3], outer: [u8; 3]) -> Option<[u8; 3]> {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let px: Vec<[u8; 3]> = (rect.y0.max(0)..rect.y1.min(h))
+        .flat_map(|y| (rect.x0.max(0)..rect.x1.min(w)).map(move |x| (x, y)))
+        .map(|(x, y)| img.get_pixel(x as u32, y as u32))
+        .filter(|p| dist(p, plate) >= PLATE_NEAR && dist(p, outer) >= PLATE_NEAR)
+        .map(|p| [p.0[0], p.0[1], p.0[2]])
+        .collect();
+    (px.len() >= PLATE_INK_MIN).then(|| median_color(px))
+}
+
+/// 框內至少要有這麼多字色像素才量字色
+const PLATE_INK_MIN: usize = 20;
 
 /// 底牌從字框往左右延伸到哪裡（最多各 `max_grow`）：逐欄看字框同高的像素，
 /// 底牌色不夠多（底牌結束）或連續 `line_h/3` 欄沒有筆畫（字已結束，後面是別的字，例：「刻名」後的「OK」）就停；
 /// 回傳最後一欄筆畫再外推 `margin`（不超出底牌）
-pub(super) fn plate_span(img: &RgbaImage, rect: &Rect, plate: [u8; 3], line_h: i32, margin: i32) -> (i32, i32) {
+pub(super) fn plate_span(
+    img: &RgbaImage,
+    rect: &Rect,
+    (plate, outer): ([u8; 3], [u8; 3]),
+    line_h: i32,
+    margin: i32,
+) -> (i32, i32) {
     let w = img.width() as i32;
     let (y0, y1) = (rect.y0.max(0), rect.y1.min(img.height() as i32));
     let near = |x: i32| (y0..y1).filter(|&y| dist(img.get_pixel(x as u32, y as u32), plate) < PLATE_NEAR).count();
+    // P27：字只壓在色帶下半（「各種4袋入り」），上半是外面的米白底；不是底牌色的不一定是筆畫。
+    // 筆畫要接近框內的字色，否則米白底整欄都算筆畫，一路放寬到旁邊包裝袋的邊框（B084DRZ4JQ 圖 3）
+    let ink_color = plate_ink(img, rect, plate, outer);
+    let has_ink = |x: i32| match ink_color {
+        Some(c) => (y0..y1).any(|y| dist(img.get_pixel(x as u32, y as u32), c) < PLATE_NEAR),
+        None => near(x) < (y1 - y0) as usize,
+    };
     let gap = (line_h / 3).max(2);
     let is_plate = |x: i32, y: i32| dist(img.get_pixel(x as u32, y as u32), plate) < PLATE_NEAR;
     let capped = |x: i32| y1 - y0 >= 4 && [y0, y0 + 1, y1 - 2, y1 - 1].iter().all(|&y| is_plate(x, y));
@@ -174,7 +206,7 @@ pub(super) fn plate_span(img: &RgbaImage, rect: &Rect, plate: [u8; 3], line_h: i
                 break;
             }
             end = Some(x);
-            if n < (y1 - y0) as usize {
+            if has_ink(x) {
                 ink = Some(x);
                 blank = 0;
             } else {
@@ -318,6 +350,9 @@ pub struct BoxMask {
     pub stroke: Option<f32>,
     /// 混色行第二種字色（數字）的筆畫粗細
     pub second_stroke: Option<f32>,
+    /// P27：淺色平底上的字帶柔和陰影時，修補後這個範圍內擦掉的位置直接塗 `background`
+    /// （修補會把貼著字的白色筆刷線抹成白斑）
+    pub flat_shadow: Option<Rect>,
 }
 
 /// 在 `mask` 上標出這個框的筆畫（255），回傳字色與筆畫像素數
@@ -439,10 +474,14 @@ fn ring_median(img: &RgbaImage, inner: &Rect) -> [u8; 3] {
     median_color(ring)
 }
 
+/// 背景色最大與最小色版差
+fn saturation(c: [u8; 3]) -> u8 {
+    c.iter().max().unwrap_or(&0) - c.iter().min().unwrap_or(&0)
+}
+
 /// 底牌/色帶背景是飽和色（橘標籤帶、紅筆刷帶）
 fn is_plate(background: [u8; 3]) -> bool {
-    let saturation = background.iter().max().unwrap_or(&0) - background.iter().min().unwrap_or(&0);
-    saturation > PLATE_SATURATION
+    saturation(background) > PLATE_SATURATION
 }
 
 /// 字是不是壓在飽和色底牌上（橘標籤）；照片修補只收不在底牌上的小字，
@@ -491,7 +530,7 @@ pub fn mark_text_sized(
     if plate {
         // P25：只放寬到底牌結束的地方；以前固定放寬 2 個字高，底牌外的灰底、刷子也被當筆畫擦掉，
         // 修補再用底牌色補出尖角（B0DGLNL2H1 圖 17 標籤變箭頭、B084DRZ4JQ 圖 8 水滴缺口）
-        let (x0, x1) = plate_span(img, rect, background, line_h, pad);
+        let (x0, x1) = plate_span(img, rect, (background, ring_median(img, &inner)), line_h, pad);
         inner = Rect {
             x0: x0.min(inner.x0),
             x1: x1.max(inner.x1),
@@ -620,17 +659,16 @@ pub fn mark_text_sized(
             },
         );
     }
-    // 裁示 57：平坦底色上的柔和陰影一起擦（大字照片底不套用，雜訊判斷在裡面）
-    super::shadow::mark_shadow(
-        img,
-        &rect.expand(pad + super::shadow::AREA, w, h),
-        &strokes,
-        super::shadow::Shade {
-            bg: background,
-            text: text_color,
-        },
-        mask,
-    );
+    // 裁示 57：平坦底色上的柔和陰影一起擦（大字照片底不套用，雜訊判斷在裡面）。
+    // P27：淺色底只限柔和的色帶；實心色塊（橘水滴）照舊不擦，擦了修補會補出斑塊
+    let soft_light = !super::shadow::is_dark(background) && saturation(background) <= SOLID_SATURATION;
+    let shadow_reach = if super::shadow::is_dark(background) || soft_light {
+        let area = rect.expand(pad + super::shadow::AREA, w, h);
+        let shade = super::shadow::Shade { bg: background, text: text_color };
+        super::shadow::mark_shadow(img, &area, &strokes, shade, mask)
+    } else {
+        0
+    };
     protect(mask, &inner, &deco_lines);
     unmark_rules(mask, &before, rect, &inner, &rules);
     // 第二種字色：離主色遠、離背景也遠的筆畫夠多（橘數字佔一成上下）才算
@@ -733,6 +771,7 @@ pub fn mark_text_sized(
         ink_center,
         stroke,
         second_stroke,
+        flat_shadow: (shadow_reach > 0 && soft_light).then(|| rect.expand(pad + shadow_reach, w, h)),
     }
 }
 

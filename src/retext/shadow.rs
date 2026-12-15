@@ -28,6 +28,11 @@ const MARGIN: i32 = 4;
 const COVERED: i32 = 3;
 /// 底色亮度低於這個才算深色底
 const DARK_BG: f32 = 80.0;
+
+/// 深色底：陰影範圍照舊交給修補；淺色底塗平底色（P27：B084DRZ4JQ 圖 5、6 金色帶）
+pub(super) fn is_dark(bg: [u8; 3]) -> bool {
+    luma(bg) < DARK_BG
+}
 /// 每一圈至少要有這麼多像素才算得出中位數
 const MIN_RING: usize = 20;
 /// 遠處（陰影外）至少要有這麼多像素才量得出底色雜訊
@@ -48,8 +53,9 @@ pub(super) fn mark_shadow(
     shade: Shade,
     mask: &mut GrayImage,
 ) -> i32 {
-    // 只處理深色底上的亮字（實例都是深綠底牌白字）；淺色底的筆刷線、線稿貼著字，擦了會糊成白斑（B084DRZ4JQ 圖 5、6）
-    if luma(shade.bg) >= DARK_BG || luma(shade.text) <= luma(shade.bg) {
+    // 只處理底色上的亮字（深綠底牌白字、金色帶白字）。淺色底的筆刷線貼著字，修補會把白色抹進來，
+    // 所以淺色底量到的範圍改塗平底色（`is_dark`、`BoxMask::flat_shadow`）
+    if luma(shade.text) <= luma(shade.bg) {
         return 0;
     }
     let near = distance_map(area, strokes);

@@ -428,23 +428,27 @@ pub fn refine(original: &RgbaImage, groups: &[Group]) -> Vec<Group> {
                         })
                         .collect()
             };
-            // P26：貼筆畫會把字兩旁同色的裝飾（標題兩側的「＼ ／」）也收進框、跟著擦掉；
-            // 有每個字的 OCR 框時，超出頭尾字太多的部分切掉並設為不可擦。
-            // 只限大字標題：小字行尾常是 OCR 沒認出、歸到下一段的字（B0G2HHNF2D 圖 9「で」），
-            // 數字後面的單位（carry）也不是裝飾
-            let trim = g.carry.is_none();
-            let (boxes, extra_keep): (Vec<Rect>, Vec<Vec<Rect>>) = boxes
-                .into_iter()
-                .map(|b| if trim { trim_to_glyphs(b, &g.glyphs) } else { (b, Vec::new()) })
-                .unzip();
-            Group {
-                boxes,
-                region: false,
-                keep: g.keep.iter().copied().chain(extra_keep.into_iter().flatten()).collect(),
-                ..g.clone()
-            }
+            trimmed_group(g, boxes)
         })
         .collect()
+}
+
+/// P26：貼筆畫會把字兩旁同色的裝飾（標題兩側的「＼ ／」）也收進框、跟著擦掉；
+/// 有每個字的 OCR 框時，超出頭尾字太多的部分切掉並設為不可擦。
+/// 只限大字標題：小字行尾常是 OCR 沒認出、歸到下一段的字（B0G2HHNF2D 圖 9「で」），
+/// 數字後面的單位（carry）也不是裝飾
+fn trimmed_group(g: &Group, boxes: Vec<Rect>) -> Group {
+    let trim = g.carry.is_none();
+    let (boxes, extra_keep): (Vec<Rect>, Vec<Vec<Rect>>) = boxes
+        .into_iter()
+        .map(|b| if trim { trim_to_glyphs(b, &g.glyphs) } else { (b, Vec::new()) })
+        .unzip();
+    Group {
+        boxes,
+        region: false,
+        keep: g.keep.iter().copied().chain(extra_keep.into_iter().flatten()).collect(),
+        ..g.clone()
+    }
 }
 
 /// 框超出頭尾字（OCR 每個字的框）這麼多字高以上，才算收進了旁邊的裝飾
@@ -564,6 +568,7 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
     let mut mask = GrayImage::new(w, h);
     let mut per_box = Vec::new();
     let mut marks_bg = Vec::new();
+    let mut shadow_flat: Vec<(Rect, [u8; 3], [u8; 3])> = Vec::new();
     let mut heavy = Vec::new();
     let mut light = Vec::new();
     let mut number_bold = Vec::new();
@@ -602,6 +607,7 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
             }
             per_box.push(table_text_colors(g, &marks));
             marks_bg.push(marks.iter().map(|m| m.background).collect::<Vec<_>>());
+            shadow_flat.extend(marks.iter().filter_map(|m| m.flat_shadow.map(|r| (r, m.background, m.text_color))));
             // 大小字混排的行框被大字撐高，其他字上方是空的；改用每個字自己的框算面積
             let area: i32 = if g.glyphs.is_empty() {
                 g.boxes.iter().map(|b| b.width() * b.height()).sum()
@@ -698,15 +704,20 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         measured,
         repair_failed: None,
     };
+    let shadow_tones: Vec<(Rect, [u8; 3], [u8; 3])> = shadow_flat
+        .iter()
+        .flat_map(|&(r, bg, text)| shadow_columns(original, &mask, &r, bg).into_iter().map(move |(c, tone)| (c, tone, text)))
+        .collect();
     let flat = flat_fills(original, groups, &marks_bg);
     let boxes: Vec<Rect> = groups
         .iter()
         .flat_map(|g| g.boxes.iter().copied())
         .collect();
-    let mut background = inpaint::inpaint(original, &mask, &boxes);
+    let (mut background, bridged) = inpaint::inpaint_with_bridges(original, &mask, &boxes);
     // P23 審查觀察（圖 2 暗色長方塊）：平底色先塗，照片段再交給 AI 蓋過去；
     // 以前塗在 AI 之後，AI 修好的暗樹林又被整塊蓋成單色
     paint_flat(&mut background, &mask, &flat);
+    clamp_to_tone(&mut background, original, &mask, &bridged, &shadow_tones);
     // 裁示 60：照片上的大字改用 LaMa 修補；失敗就保留上面的舊修補，原因記下來給畫面列警告
     let stretches = photo_boxes(original, groups);
     let photo_boxes: Vec<(Rect, i32)> = stretches.iter().map(|s| (s.b, s.line_h)).collect();
@@ -1023,6 +1034,80 @@ fn flat_segments(original: &RgbaImage, r: &Rect) -> Vec<(Rect, [u8; 3])> {
             inpaint::strip_tone(original, &around).map(|c| (column, c))
         })
         .collect()
+}
+
+/// 塗淺色底陰影時，一欄裡沒擦到的像素離底色這麼近才拿來取色（白色筆刷線、留下的陰影不算）
+const SHADOW_TONE_NEAR: f32 = 20.0;
+/// 一欄至少要有這麼多可取色的像素，不夠就用整框的底色
+const SHADOW_TONE_MIN: usize = 20;
+
+/// P27：淺色平底上帶陰影的字，擦掉的位置一欄欄塗底色；每欄用這欄沒擦到、接近底色的像素的中位數
+/// （金色帶左右有深淺，整框同一色會看出一塊長方形）
+fn shadow_columns(original: &RgbaImage, mask: &GrayImage, r: &Rect, bg: [u8; 3]) -> Vec<(Rect, [u8; 3])> {
+    let bg_px = image::Rgba([bg[0], bg[1], bg[2], 255]);
+    (r.x0..r.x1)
+        .step_by(FLAT_COLUMN as usize)
+        .map(|x0| {
+            let column = Rect { x0, x1: (x0 + FLAT_COLUMN).min(r.x1), ..*r };
+            let tone: Vec<[u8; 3]> = (column.y0..column.y1)
+                .flat_map(|y| (column.x0..column.x1).map(move |x| (x as u32, y as u32)))
+                .filter(|&(x, y)| mask.get_pixel(x, y).0[0] == 0)
+                .map(|(x, y)| *original.get_pixel(x, y))
+                .filter(|p| mask::dist(&bg_px, [p.0[0], p.0[1], p.0[2]]) < SHADOW_TONE_NEAR)
+                .map(|p| [p.0[0], p.0[1], p.0[2]])
+                .collect();
+            let color = if tone.len() >= SHADOW_TONE_MIN { mask::median_color(tone) } else { bg };
+            (column, color)
+        })
+        .collect()
+}
+
+/// 修補結果比這欄底色亮、色差在這個範圍內就留著（紙紋），超過的（抹進來的白色筆刷）換成底色
+const SHADOW_KEEP: f32 = 8.0;
+/// 比這欄底色暗這麼多亮度以上就換成底色：字影只比底色暗 5～7，紙紋的暗點留著會連成字形
+const GHOST_DARKER: u32 = 3;
+
+/// 原圖像素離「底色→字色」那條線這麼近以內，才算底牌上的東西（底色、字、陰影、字邊混色）
+const ON_PLATE_NEAR: f32 = 30.0;
+
+/// 原圖像素離底色→字色線段的距離（RGB）
+fn off_plate_line(p: [u8; 3], bg: [u8; 3], text: [u8; 3]) -> f32 {
+    let v = |c: [u8; 3]| [c[0] as f32, c[1] as f32, c[2] as f32];
+    let (p, a, b) = (v(p), v(bg), v(text));
+    let ab: Vec<f32> = (0..3).map(|i| b[i] - a[i]).collect();
+    let len2: f32 = ab.iter().map(|d| d * d).sum();
+    let t = if len2 > 0.0 { ((0..3).map(|i| (p[i] - a[i]) * ab[i]).sum::<f32>() / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (0..3).map(|i| (p[i] - (a[i] + t * ab[i])).powi(2)).sum::<f32>().sqrt()
+}
+
+/// P27：淺色底陰影範圍內擦掉的位置，修補結果偏離這欄底色太多的換成底色。
+/// 只換原圖在底牌上的像素：橘水滴的遮罩蓋到水滴外的白底（B084DRZ4JQ 圖 8），換成底色會補出方塊；
+/// 陰影比底色暗，不在線上但離底色近，也算在底牌上
+fn clamp_to_tone(
+    background: &mut RgbaImage,
+    original: &RgbaImage,
+    mask: &GrayImage,
+    bridged: &GrayImage,
+    tones: &[(Rect, [u8; 3], [u8; 3])],
+) {
+    for (r, c, text) in tones {
+        let tone = luma(&image::Rgba([c[0], c[1], c[2], 255]));
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                let (x, y) = (x as u32, y as u32);
+                let p = background.get_pixel(x, y);
+                let darker = tone.saturating_sub(luma(p));
+                let o = original.get_pixel(x, y).0;
+                let on_plate = off_plate_line([o[0], o[1], o[2]], *c, *text) < ON_PLATE_NEAR
+                    || mask::dist(original.get_pixel(x, y), *c) < mask::MIN_THRESHOLD;
+                // 接線補回的筆刷線不蓋掉（不然筆刷線又斷成一段段）
+                let bridge = bridged.get_pixel(x, y).0[0] == 255;
+                if mask.get_pixel(x, y).0[0] == 255 && !bridge && on_plate && (darker > GHOST_DARKER || mask::dist(p, *c) > SHADOW_KEEP) {
+                    background.put_pixel(x, y, image::Rgba([c[0], c[1], c[2], 255]));
+                }
+            }
+        }
+    }
 }
 
 fn paint_flat(background: &mut RgbaImage, mask: &GrayImage, fills: &[(Rect, [u8; 3])]) {

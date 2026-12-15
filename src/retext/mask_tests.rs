@@ -357,7 +357,7 @@ fn stroke_ratio_tells_thin_from_bold() {
 #[test]
 fn plate_widening_stops_where_the_plate_ends() {
     let img = plate_image();
-    let (x0, x1) = plate_span(&img, &rect(113, 52, 261, 85), PINK, 33, PAD);
+    let (x0, x1) = plate_span(&img, &rect(113, 52, 261, 85), (PINK, GREY), 33, PAD);
     assert!(x0 >= 109 && x1 <= 274, "擦字範圍超出底牌：{x0}..{x1}");
 }
 
@@ -366,7 +366,7 @@ fn plate_widening_stops_where_the_plate_ends() {
 fn plate_widening_still_reaches_glyphs_just_outside_the_box() {
     // 框外的字（214..236）有一道佔整欄七成的直筆，底牌色不到三成，但上下兩端還是底牌
     let img = plate_image();
-    let (_, x1) = plate_span(&img, &rect(113, 52, 200, 85), PINK, 33, PAD);
+    let (_, x1) = plate_span(&img, &rect(113, 52, 200, 85), (PINK, GREY), 33, PAD);
     assert!(x1 >= 236, "框外的字尾（214..236）沒擦到：{x1}");
 }
 
@@ -377,7 +377,7 @@ fn plate_widening_stops_at_a_blank_gap_before_the_next_word() {
     fill(&mut img, rect(109, 47, 400 - 101, 94), PINK);
     fill(&mut img, rect(262, 56, 290, 84), [255, 255, 255]);
     fill(&mut img, rect(268, 62, 284, 78), PINK);
-    let (_, x1) = plate_span(&img, &rect(113, 52, 240, 85), PINK, 33, PAD);
+    let (_, x1) = plate_span(&img, &rect(113, 52, 240, 85), (PINK, GREY), 33, PAD);
     assert!(x1 < 262, "擦到後面的「O」：{x1}");
 }
 
@@ -412,3 +412,71 @@ fn second_color_must_stand_out_from_the_background() {
     assert!(!far_enough_second([90, 50, 20], bg, white));
 }
 
+
+/// P27：字只壓在色帶下半（「各種4袋入り」），框左邊是包裝袋（印刷＋深咖啡色斜邊框）
+fn half_band_image() -> RgbaImage {
+    let cream = [241, 231, 210];
+    let mut img = RgbaImage::from_pixel(300, 140, Rgba([cream[0], cream[1], cream[2], 255]));
+    fill(&mut img, rect(30, 70, 280, 96), [226, 202, 161]);
+    // 框左邊上半是包裝袋的印刷（不是色帶色、也不是字色）
+    fill(&mut img, rect(36, 48, 90, 60), [150, 130, 110]);
+    // 包裝袋邊框是斜的細線，每欄只佔幾列
+    for y in 20..130 {
+        let x = 40 + (y - 20) / 6;
+        fill(&mut img, rect(x, y, x + 3, y + 1), [120, 60, 40]);
+    }
+    for x0 in [100, 130, 160] {
+        fill(&mut img, rect(x0, 50, x0 + 6, 92), [38, 34, 31]);
+        fill(&mut img, rect(x0, 70, x0 + 22, 75), [38, 34, 31]);
+    }
+    img
+}
+
+#[test]
+fn plate_widening_ignores_the_outside_ground_above_a_half_band() {
+    // 包裝袋印刷不是筆畫：以前每欄都有「非色帶色」像素，一路放寬到色帶盡頭、擦掉包裝袋邊框（B084DRZ4JQ 圖 3）
+    let img = half_band_image();
+    let (x0, _) = plate_span(&img, &rect(98, 48, 184, 94), ([226, 202, 161], [241, 231, 210]), 46, PAD);
+    assert!(x0 > 60, "放寬到邊框：{x0}");
+}
+
+#[test]
+fn plate_ink_is_the_text_colour_not_the_ground() {
+    let img = half_band_image();
+    let ink = plate_ink(&img, &rect(98, 48, 184, 94), [226, 202, 161], [241, 231, 210]);
+    assert_eq!(ink, Some([38, 34, 31]));
+}
+
+#[test]
+fn white_text_close_to_the_ground_falls_back_to_the_old_rule() {
+    // 粉紅底牌白字、外面灰底：白字跟灰底太近量不出字色，照舊（P25 的三個測試靠這條）
+    assert_eq!(plate_ink(&plate_image(), &rect(113, 52, 261, 85), PINK, GREY), None);
+}
+
+/// 大字白字（x 60..200、y 40..130）＋一圈柔和陰影（筆畫外 10px 內漸淡）在 `bg` 上；
+/// 大字的擦字外擴比陰影寬，量底色的外圈在陰影外（跟金色帶標題一樣）
+fn shadowed_text(bg: [u8; 3]) -> RgbaImage {
+    RgbaImage::from_fn(260, 200, |x, y| {
+        let (x, y) = (x as i32, y as i32);
+        if (60..200).contains(&x) && (40..130).contains(&y) && (x % 30 < 10 || (80..90).contains(&y)) {
+            return Rgba([255, 255, 250, 255]);
+        }
+        let r = (60 - x).max(x - 199).max(40 - y).max(y - 129).max(0);
+        let dark = if r <= 10 { 14 - 14 * r / 11 } else { 0 };
+        let c = |v: u8| (v as i32 - dark).clamp(0, 255) as u8;
+        Rgba([c(bg[0]), c(bg[1]), c(bg[2]), 255])
+    })
+}
+
+#[test]
+fn soft_band_shadow_is_painted_flat_but_a_solid_plate_is_left_alone() {
+    // P27：金色帶（飽和度約 87）擦陰影、修補後塗底色；橘水滴（約 210）照舊不擦陰影
+    let text = rect(60, 40, 200, 130);
+    let mut mask = GrayImage::new(260, 200);
+    let gold = mark_text_sized(&shadowed_text([216, 187, 129]), &text, PAD, text.height(), &mut mask);
+    assert!(gold.flat_shadow.is_some(), "金色帶要塗底色：{gold:?}");
+    let mut mask = GrayImage::new(260, 200);
+    let orange = mark_text_sized(&shadowed_text([228, 72, 20]), &text, PAD, text.height(), &mut mask);
+    assert!(orange.flat_shadow.is_none(), "實心色塊不塗");
+    assert_eq!(mask.get_pixel(130, 138).0[0], 0, "實心色塊的陰影不擦");
+}

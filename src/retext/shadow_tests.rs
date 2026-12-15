@@ -66,8 +66,9 @@ fn neighbour_text_inside_the_shadow_reach_is_not_erased() {
 }
 
 #[test]
-fn light_background_is_left_alone() {
-    // 淺色底（米色、金色帶）上的字：筆刷線、線稿貼著字，擦了糊成白斑（B084DRZ4JQ 圖 5、6）
+fn light_background_shadow_is_measured_too() {
+    // P27：淺色底（金色帶）白字的柔和陰影也要量（B084DRZ4JQ 圖 5、6 字影）；
+    // 以前一律不處理（擦了筆刷線糊成白斑），現在改由 mask.rs 決定塗平底色、實心色塊不擦
     let img = RgbaImage::from_fn(200, 130, |x, y| {
         let (x, y) = (x as i32, y as i32);
         if (60..140).contains(&x) && (60..70).contains(&y) {
@@ -81,5 +82,15 @@ fn light_background_is_left_alone() {
     let mut mask = GrayImage::new(200, 130);
     let area = Rect { x0: 0, y0: 0, x1: 200, y1: 130 };
     let shade = Shade { bg: [190, 170, 130], text: [255, 255, 255] };
+    assert!(mark_shadow(&img, &area, &strokes(), shade, &mut mask) > 0);
+}
+
+#[test]
+fn dark_text_on_a_light_background_has_no_shadow_to_erase() {
+    // 淺底黑字：比底色暗的是字不是陰影，照舊不處理
+    let img = RgbaImage::from_pixel(200, 130, Rgba([230, 220, 200, 255]));
+    let mut mask = GrayImage::new(200, 130);
+    let area = Rect { x0: 0, y0: 0, x1: 200, y1: 130 };
+    let shade = Shade { bg: [230, 220, 200], text: [30, 30, 30] };
     assert_eq!(mark_shadow(&img, &area, &strokes(), shade, &mut mask), 0);
 }

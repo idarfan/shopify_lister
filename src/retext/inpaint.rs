@@ -102,6 +102,7 @@ fn restore_decoration(
     out: &mut RgbaImage,
     max_thick: i32,
     boxes: &[Rect],
+    bridged: &mut GrayImage,
 ) {
     let m = |x: i32, y: i32| mask.get_pixel(x as u32, y as u32).0[0];
     for y in 0..g.h {
@@ -128,7 +129,7 @@ fn restore_decoration(
             })
         {
             if let Some((xb, b)) = continuation(&runs, g, xa, a, max_thick) {
-                fill_band(img, mask, out, (xa, a), (xb, b));
+                fill_band(img, mask, out, (xa, a), (xb, b), bridged);
             }
         }
     }
@@ -190,6 +191,7 @@ fn fill_band(
     out: &mut RgbaImage,
     (xa, a): (i32, (i32, i32)),
     (xb, b): (i32, (i32, i32)),
+    bridged: &mut GrayImage,
 ) {
     let lerp = |p: f32, q: f32, t: f32| p + (q - p) * t;
     let sample = |x: i32, r: (i32, i32), u: f32| {
@@ -214,6 +216,7 @@ fn fill_band(
             let (pa, pb) = (sample(xa, a, u), sample(xb, b, u));
             let v = [0, 1, 2, 3].map(|c| lerp(pa[c] as f32, pb[c] as f32, t).round() as u8);
             out.put_pixel(x as u32, y as u32, Rgba(v));
+            bridged.put_pixel(x as u32, y as u32, image::Luma([255]));
         }
     }
 }
@@ -272,6 +275,11 @@ fn detail(
 
 /// 修補遮罩內的像素；`boxes` 是字框，用來找借紋理的乾淨區（框的正上方或正下方）
 pub fn inpaint(img: &RgbaImage, mask: &GrayImage, boxes: &[Rect]) -> RgbaImage {
+    inpaint_with_bridges(img, mask, boxes).0
+}
+
+/// 同 `inpaint`，另外回傳接線補回筆刷線的位置（255）：之後的修正（P27 淺色底陰影塗底色）不可蓋掉
+pub fn inpaint_with_bridges(img: &RgbaImage, mask: &GrayImage, boxes: &[Rect]) -> (RgbaImage, GrayImage) {
     let (w, h) = img.dimensions();
     let g = Grid {
         w: w as i32,
@@ -303,8 +311,9 @@ pub fn inpaint(img: &RgbaImage, mask: &GrayImage, boxes: &[Rect]) -> RgbaImage {
     let mut hs: Vec<i32> = boxes.iter().map(Rect::height).filter(|h| *h > 0).collect();
     hs.sort_unstable();
     let max_thick = hs.get(hs.len() / 2).map_or(12, |h| (h / 6).clamp(6, 24));
-    restore_decoration(img, mask, &g, &mut out, max_thick, boxes);
-    out
+    let mut bridged = GrayImage::new(w, h);
+    restore_decoration(img, mask, &g, &mut out, max_thick, boxes, &mut bridged);
+    (out, bridged)
 }
 
 /// 判斷框周圍是不是照片用的外圈寬度
