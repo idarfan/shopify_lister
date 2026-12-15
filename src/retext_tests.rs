@@ -512,3 +512,32 @@ fn dark_decorations_far_from_the_text_box_survive_the_ai_repair() {
     assert_eq!(out.get_pixel(50, 54).0, [120, 120, 120, 255], "框外 5px（過渡 8px 內）：當陰影，用 AI 修補");
     assert_eq!(out.get_pixel(50, 80).0, [5, 5, 5, 255], "框外 31px：深色裝飾，放回原圖");
 }
+
+fn glyph_row(h: i32) -> Vec<mixed::GlyphBox> {
+    [300, 400, 500]
+        .iter()
+        .map(|&x0| mixed::GlyphBox { t: "字".into(), rect: Rect { x0, y0: 0, x1: x0 + h, y1: h } })
+        .collect()
+}
+
+#[test]
+fn big_title_box_is_trimmed_back_to_its_glyphs() {
+    // P26：標題框收進了左邊的「＼」（超出頭字 150 > 半個字高）→ 切掉、設為不可擦；右邊只超出 20 不動
+    let glyphs = glyph_row(100);
+    let got = trim_to_glyphs(Rect { x0: 150, y0: 0, x1: 620, y1: 100 }, &glyphs);
+    assert_eq!(got, (Rect { x0: 288, y0: 0, x1: 620, y1: 100 }, vec![Rect { x0: 150, y0: 0, x1: 288, y1: 100 }]));
+}
+
+#[test]
+fn small_text_box_is_not_trimmed() {
+    // 小字行尾可能是 OCR 漏認的字，不切
+    let glyphs = glyph_row(40);
+    let b = Rect { x0: 150, y0: 0, x1: 600, y1: 40 };
+    assert_eq!(trim_to_glyphs(b, &glyphs), (b, Vec::new()));
+}
+
+#[test]
+fn box_without_glyphs_is_not_trimmed() {
+    let b = Rect { x0: 150, y0: 0, x1: 600, y1: 100 };
+    assert_eq!(trim_to_glyphs(b, &[]), (b, Vec::new()));
+}

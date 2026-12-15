@@ -151,6 +151,8 @@ const PLATE_RING: i32 = 2;
 /// 一欄裡離底牌色 < `PLATE_NEAR` 的像素至少佔這個比例，才算底牌還沒結束（字的筆畫會佔掉一部分）
 const PLATE_COLUMN_SHARE: f32 = 0.3;
 const PLATE_NEAR: f32 = 70.0;
+/// 背景色最大與最小色版差超過這個值就算飽和色底牌
+const PLATE_SATURATION: u8 = 60;
 
 /// 底牌從字框往左右延伸到哪裡（最多各 `max_grow`）：逐欄看字框同高的像素，
 /// 底牌色不夠多（底牌結束）或連續 `line_h/3` 欄沒有筆畫（字已結束，後面是別的字，例：「刻名」後的「OK」）就停；
@@ -289,6 +291,9 @@ struct Tone {
 
 /// 大字的筆畫要離字色比離背景色近這麼多（倍數），淡色裝飾線不算筆畫
 const BIG_INK_RATIO: f32 = 0.6;
+/// P26：整框的第二種字色離背景至少是主字色離背景的這個倍數
+/// （黑底橘「2%」約 0.50 要留；營火前白字抓到的火光約 0.26 要去掉）
+const SECOND_COLOR_MIN_RATIO: f32 = 0.4;
 /// 第二種字色離背景至少是主字色離背景的這個倍數（同 glyph 的混色判定）
 const SECOND_INK_RATIO: f32 = 0.55;
 /// 裝飾（筆刷線）離背景最多是主字色離背景的這個倍數；更遠的是第二種字色，要擦掉不是保護
@@ -413,6 +418,49 @@ fn unmark_rules(
 /// 線的反鋸齒邊（像素）
 const RULE_EDGE: i32 = 1;
 
+/// 字框背後的背景色：外圈中位數，或框內延伸到框外的底牌色
+fn box_background(img: &RgbaImage, rect: &Rect, inner: &Rect) -> [u8; 3] {
+    plate_background(img, rect, ring_median(img, inner))
+}
+
+/// `inner` 外面一圈（寬 `RING`）的中位色
+fn ring_median(img: &RgbaImage, inner: &Rect) -> [u8; 3] {
+    let (w, h) = img.dimensions();
+    let outer = inner.expand(RING, w, h);
+    let mut ring = Vec::new();
+    for y in outer.y0..outer.y1 {
+        for x in outer.x0..outer.x1 {
+            if !inner.contains(x, y) {
+                let p = img.get_pixel(x as u32, y as u32).0;
+                ring.push([p[0], p[1], p[2]]);
+            }
+        }
+    }
+    median_color(ring)
+}
+
+/// 底牌/色帶背景是飽和色（橘標籤帶、紅筆刷帶）
+fn is_plate(background: [u8; 3]) -> bool {
+    let saturation = background.iter().max().unwrap_or(&0) - background.iter().min().unwrap_or(&0);
+    saturation > PLATE_SATURATION
+}
+
+/// 字是不是壓在飽和色底牌上（橘標籤）；照片修補只收不在底牌上的小字，
+/// 否則標籤的形狀會被 AI 修補改掉
+/// 不飽和的淡色底牌（淡綠標籤）也算：框內延伸到框外的底色跟外圈不同
+pub(crate) fn on_plate(img: &RgbaImage, rect: &Rect) -> bool {
+    let (w, h) = img.dimensions();
+    let inner = rect.expand(PAD, w, h);
+    let background = box_background(img, rect, &inner);
+    is_plate(background) || background != ring_median(img, &inner)
+}
+
+/// 第二種字色離背景夠遠（至少主字色離背景的 `SECOND_COLOR_MIN_RATIO` 倍），不是字背後的火光、照片
+fn far_enough_second(second: [u8; 3], background: [u8; 3], text_color: [u8; 3]) -> bool {
+    let rgba = |c: [u8; 3]| Rgba([c[0], c[1], c[2], 255]);
+    dist(&rgba(second), background) >= SECOND_COLOR_MIN_RATIO * dist(&rgba(background), text_color)
+}
+
 /// 同 `mark_text`，框往外多取 `pad` 像素（表格格子用較小的值）；字高另外給（大小字混排的行框被大字撐高，要用一般字的高度判斷是不是大字標題）
 pub fn mark_text_sized(
     img: &RgbaImage,
@@ -433,25 +481,13 @@ pub fn mark_text_sized(
         .flat_map(|y| (inner.x0..inner.x1).map(move |x| (x, y)))
         .map(|(x, y)| mask.get_pixel(x as u32, y as u32).0[0])
         .collect();
-    let outer = inner.expand(RING, w, h);
-    let mut ring = Vec::new();
-    for y in outer.y0..outer.y1 {
-        for x in outer.x0..outer.x1 {
-            if !inner.contains(x, y) {
-                let p = img.get_pixel(x as u32, y as u32).0;
-                ring.push([p[0], p[1], p[2]]);
-            }
-        }
-    }
-    let ring_median = median_color(ring);
-    let background = plate_background(img, rect, ring_median);
+    let background = box_background(img, rect, &inner);
     // 底牌/色帶上的字（橘標籤帶白字）：OCR 框常比文字窄，兩端字在框外留殘影。
     // 背景認定為底牌時水平擴大擦字範圍到框外字尾；色帶本身是背景色不會被擦，
     // 照片區像素離底牌色遠可能被標，但只在色帶同高範圍內、且鄰段會重畫/保護
     // 底牌/色帶背景是飽和色（橘標籤帶、紅筆刷帶）；外圈取樣也可能是色帶本身，
     // 不能只看 background 與外圈是否不同
-    let saturation = background.iter().max().unwrap_or(&0) - background.iter().min().unwrap_or(&0);
-    let plate = saturation > 60 && pad >= PAD;
+    let plate = is_plate(background) && pad >= PAD;
     if plate {
         // P25：只放寬到底牌結束的地方；以前固定放寬 2 個字高，底牌外的灰底、刷子也被當筆畫擦掉，
         // 修補再用底牌色補出尖角（B0DGLNL2H1 圖 17 標籤變箭頭、B084DRZ4JQ 圖 8 水滴缺口）
@@ -618,7 +654,10 @@ pub fn mark_text_sized(
         Some(median_color(vivid))
     } else {
         (second.len() >= 20 && second.len() * 20 >= strokes.len()).then(|| median_color(second))
-    };
+    }
+    // P26：照片上的字（營火前的白字）會把背後的火光當成第二種字色，數字被畫成暗咖啡色；
+    // 真正的第二種字色（深底上的橘數字）離背景跟主色一樣遠，火光離背景近
+    .filter(|c| far_enough_second(*c, background, text_color));
     // 量測原字高：只算字框內的筆畫列（光暈/擴張不算），每列至少幾個像素
     // 才算（避開雜點）；跨度就是原字墨跡高，中心是基線對齊位置
     let (ink_height, ink_center) = {

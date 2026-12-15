@@ -428,13 +428,57 @@ pub fn refine(original: &RgbaImage, groups: &[Group]) -> Vec<Group> {
                         })
                         .collect()
             };
+            // P26：貼筆畫會把字兩旁同色的裝飾（標題兩側的「＼ ／」）也收進框、跟著擦掉；
+            // 有每個字的 OCR 框時，超出頭尾字太多的部分切掉並設為不可擦。
+            // 只限大字標題：小字行尾常是 OCR 沒認出、歸到下一段的字（B0G2HHNF2D 圖 9「で」），
+            // 數字後面的單位（carry）也不是裝飾
+            let trim = g.carry.is_none();
+            let (boxes, extra_keep): (Vec<Rect>, Vec<Vec<Rect>>) = boxes
+                .into_iter()
+                .map(|b| if trim { trim_to_glyphs(b, &g.glyphs) } else { (b, Vec::new()) })
+                .unzip();
             Group {
                 boxes,
                 region: false,
+                keep: g.keep.iter().copied().chain(extra_keep.into_iter().flatten()).collect(),
                 ..g.clone()
             }
         })
         .collect()
+}
+
+/// 框超出頭尾字（OCR 每個字的框）這麼多字高以上，才算收進了旁邊的裝飾
+const GLYPH_OVERRUN: f32 = 0.5;
+/// 切回頭尾字時留的邊（字高的比例；OCR 字框可能略窄）
+const GLYPH_MARGIN: f32 = 0.125;
+
+/// 框切回頭尾字的範圍；切掉的部分回傳為不可擦的位置。沒有同列的字框、不是大字、或沒超出太多就照舊
+fn trim_to_glyphs(b: Rect, glyphs: &[mixed::GlyphBox]) -> (Rect, Vec<Rect>) {
+    let row: Vec<&Rect> = glyphs
+        .iter()
+        .map(|g| &g.rect)
+        .filter(|r| r.y0 < b.y1 && b.y0 < r.y1)
+        .collect();
+    let (Some(gx0), Some(gx1), Some(h)) = (
+        row.iter().map(|r| r.x0).min(),
+        row.iter().map(|r| r.x1).max(),
+        mixed::median_height(glyphs),
+    ) else {
+        return (b, Vec::new());
+    };
+    if h < mask::BIG_TEXT {
+        return (b, Vec::new());
+    }
+    let over = (h as f32 * GLYPH_OVERRUN) as i32;
+    let margin = (h as f32 * GLYPH_MARGIN) as i32;
+    let left = (gx0 - b.x0 > over).then(|| Rect { x1: gx0 - margin, ..b });
+    let right = (b.x1 - gx1 > over).then(|| Rect { x0: gx1 + margin, ..b });
+    let trimmed = Rect {
+        x0: left.map_or(b.x0, |r| r.x1),
+        x1: right.map_or(b.x1, |r| r.x0),
+        ..b
+    };
+    (trimmed, left.into_iter().chain(right).collect())
 }
 
 /// 每組的字色與每個框的字色
@@ -699,6 +743,8 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
 /// 裁示 60：照片上的大字與字高：框高（混排用一般字高）達大字門檻的框裡，上下背景是照片的小段（`photo::photo_stretches`）。
 /// 修補範圍是框往外放寬擦字外擴（PAD＋字高 1/5）再加陰影（字高 1/5），重疊的併成一個
 fn photo_boxes(original: &RgbaImage, groups: &[Group]) -> Vec<photo::PhotoStretch> {
+    let all_boxes: Vec<Rect> = groups.iter().flat_map(|g| g.boxes.iter().copied()).collect();
+    let all_boxes = &all_boxes;
     let measured = groups
         .iter()
         .filter(|g| !g.unchanged && g.pieces.is_empty())
@@ -706,8 +752,16 @@ fn photo_boxes(original: &RgbaImage, groups: &[Group]) -> Vec<photo::PhotoStretc
             let line_h = |b: &Rect| mixed::median_height(&g.glyphs).unwrap_or(b.height());
             g.boxes
                 .iter()
-                .filter(move |b| line_h(b) >= mask::BIG_TEXT)
-                .map(move |b| photo::measure(original, b, line_h(b)))
+                // P26：小字也交給照片修補（營火照片上的第二行小字留下糊塊），
+                // 但橘標籤等底牌上的小字照舊，否則標籤形狀被 AI 修補改掉
+                .filter(move |b| line_h(b) >= mask::BIG_TEXT || !mask::on_plate(original, b))
+                .map(move |b| {
+                    if line_h(b) >= mask::BIG_TEXT {
+                        photo::measure(original, b, line_h(b))
+                    } else {
+                        photo::measure_small(original, b, line_h(b), all_boxes)
+                    }
+                })
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();

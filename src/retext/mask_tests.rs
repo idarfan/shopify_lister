@@ -380,3 +380,35 @@ fn plate_widening_stops_at_a_blank_gap_before_the_next_word() {
     let (_, x1) = plate_span(&img, &rect(113, 52, 240, 85), PINK, 33, PAD);
     assert!(x1 < 262, "擦到後面的「O」：{x1}");
 }
+
+#[test]
+fn text_on_a_saturated_plate_is_on_a_plate() {
+    // P26：橘／粉紅標籤上的小字不交給照片修補
+    assert!(on_plate(&plate_image(), &rect(113, 52, 261, 85)));
+}
+
+#[test]
+fn text_on_a_pale_plate_is_on_a_plate() {
+    // 淡綠標籤（不飽和）：框內延伸到框外的底色跟外圈不同
+    let mut img = RgbaImage::from_pixel(300, 300, Rgba([GREY[0], GREY[1], GREY[2], 255]));
+    fill(&mut img, rect(109, 47, 274, 94), [190, 220, 190]);
+    fill(&mut img, rect(118, 58, 122, 82), [30, 30, 30]);
+    assert!(on_plate(&img, &rect(113, 52, 261, 85)));
+}
+
+#[test]
+fn text_on_a_plain_background_is_not_on_a_plate() {
+    let mut img = RgbaImage::from_pixel(300, 300, Rgba([GREY[0], GREY[1], GREY[2], 255]));
+    fill(&mut img, rect(118, 58, 122, 82), [30, 30, 30]);
+    fill(&mut img, rect(118, 68, 140, 72), [30, 30, 30]);
+    assert!(!on_plate(&img, &rect(113, 52, 261, 85)));
+}
+
+#[test]
+fn second_color_must_stand_out_from_the_background() {
+    // P26：黑底白字的橘數字（真的第二種字色）留下；白字背後的火光（離背景近）不算
+    let (bg, white) = ([10, 10, 10], [250, 250, 250]);
+    assert!(far_enough_second([230, 120, 20], bg, white));
+    assert!(!far_enough_second([90, 50, 20], bg, white));
+}
+
