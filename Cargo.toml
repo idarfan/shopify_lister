@@ -1,6 +1,6 @@
 [package]
 name = "shopify_lister"
-version = "0.15.5"
+version = "0.15.6"
 edition = "2021"
 description = "Shopify 單品上架助手核心（抓取、翻譯、換字、Shopify／X／Threads 填寫）；介面在 src-tauri（Tauri 2）"
 
@@ -31,3 +31,5 @@ ab_glyph = "0.2.32"
 # 照片大字修補（x-post 裁示 60）：LaMa 模型用 ONNX Runtime 在本機推論；執行時載入安裝目錄的 onnxruntime.dll（load-dynamic，GNU 交叉編譯不用連結 MSVC 函式庫）
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-31"] }
 ndarray = "0.17"
+# 換行不拆詞（x-post 裁示 66）：Unicode 聯盟 ICU4X 的斷詞（內建中日文詞典），「東西」「健康」不拆到兩行
+icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }

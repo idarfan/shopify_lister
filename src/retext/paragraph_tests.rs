@@ -450,3 +450,34 @@ fn punctuation_only_segment_does_not_join_a_run() {
     ]);
     assert_eq!(gs[2].run, None);
 }
+
+/// 裁示 66：框兩側各放寬 0.6 字高，相鄰兩段的框重疊超過 0.35 字高仍是同一行（B0DGLNL2H1 圖 6「刻名位置：」接「腮紅刷金屬部分」）
+#[test]
+fn padded_segments_that_overlap_still_join_one_line() {
+    let mut a = group("刻名位置：", r(234, 618, 375, 639), false);
+    a.align = Align::Justify;
+    let mut b = group("腮紅刷金屬部分", r(366, 617, 616, 639), true);
+    b.align = Align::Justify;
+    let mut c = group("（與KOYUDO標誌同一面）", r(631, 617, 895, 640), false);
+    c.align = Align::Justify;
+    let gs = auto_runs(&[a, b, c]);
+    assert!(gs[0].run.is_some() && gs[0].run == gs[1].run, "{:?}", gs.iter().map(|g| g.run).collect::<Vec<_>>());
+    // 間距超過 0.6 字高的段（括號說明，原圖本來就隔開）不併
+    assert_eq!(gs[2].run, None);
+    // 包在別段裡的框不算接在右邊
+    assert!(!joins(&r(100, 0, 400, 20), &r(150, 0, 350, 20)));
+}
+
+/// 裁示 66：標題跟下面框高相近的說明列不是同一份清單，標題不被縮成說明字大小（B0DGLNL2H1 圖 6）
+#[test]
+fn centred_title_is_not_capped_by_the_line_below() {
+    let fonts = Fonts::load(Path::new(FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
+    let title = group("僅限腮紅刷（最大的刷子）提供刻名", r(198, 563, 934, 591), true);
+    let mut a = group("刻名位置：腮紅刷金屬部分", r(234, 617, 616, 640), false);
+    a.run = Some(0);
+    let mut b = group("（與KOYUDO標誌同一面）", r(631, 617, 895, 640), false);
+    b.run = Some(0);
+    let gs = vec![title, a, b];
+    let caps = caps(&gs, &fonts);
+    assert!(caps[0] > 26.0, "標題字級上限 {:?}", caps);
+}

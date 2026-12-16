@@ -9,6 +9,7 @@ pub mod glyph;
 pub(crate) mod ink;
 pub mod inpaint;
 pub mod lama;
+mod lift;
 pub mod mask;
 pub mod mixed;
 pub mod ocr;
@@ -19,10 +20,11 @@ mod shadow;
 pub mod slant;
 pub mod table;
 pub mod typeset;
+mod wrap;
 
 use ab_glyph::FontRef;
 use anyhow::{anyhow, Context, Result};
-use image::{GrayImage, RgbaImage};
+use image::{GrayImage, Luma, RgbaImage};
 pub use mask::Rect;
 use std::path::Path;
 use typeset::Align;
@@ -501,6 +503,8 @@ pub struct Colors {
     pub measured: Vec<(Option<f32>, Option<f32>)>,
     /// 裁示 60：照片大字的 LaMa 修補失敗（改用舊修補）的原因；None＝沒失敗或沒用到
     pub repair_failed: Option<String>,
+    /// 裁示 66：受保護或接回的裝飾線（標題下的筆刷線）＝255；收尾括號不壓在上面
+    pub decorations: GrayImage,
 }
 
 /// 原字筆畫佔字框的比例到這裡就算粗體（實測：粗體 0.21～0.38、明體細字 0.14～0.15；「各種4袋入り」0.38，Claude 判成細體）
@@ -703,6 +707,7 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         second,
         measured,
         repair_failed: None,
+        decorations: GrayImage::new(0, 0),
     };
     let shadow_tones: Vec<(Rect, [u8; 3], [u8; 3])> = shadow_flat
         .iter()
@@ -731,6 +736,10 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
     };
     let (dim, bright) = (regions(true), regions(false));
     let mut colors = colors;
+    colors.decorations = GrayImage::from_fn(w, h, |x, y| {
+        let deco = mask.get_pixel(x, y).0[0] == inpaint::PROTECTED || bridged.get_pixel(x, y).0[0] == 255;
+        Luma([if deco { 255 } else { 0 }])
+    });
     if !stretches.is_empty() {
         // 暗照片先補、遮罩放寬（否則模型在暗底上照字形畫出淡黃細線）；亮照片後補、遮罩不放寬（熊毛邊才接得上），重疊處以亮的為準
         let both = lama::inpaint(&background, &mask, &dim, lama::DIM_GROW).and_then(|d| lama::inpaint(&d, &mask, &bright, 0));
@@ -839,6 +848,17 @@ pub fn render_text(
     colors: &[[u8; 3]],
     fonts: &Fonts,
 ) -> Result<(RgbaImage, Vec<usize>)> {
+    render_text_over(size, groups, colors, fonts, None)
+}
+
+/// 同 `render_text`；`mask` 是裝飾線（255，`Colors::decorations`）：收尾括號不壓在上面（裁示 66）
+pub fn render_text_over(
+    size: (u32, u32),
+    groups: &[Group],
+    colors: &[[u8; 3]],
+    fonts: &Fonts,
+    mask: Option<&GrayImage>,
+) -> Result<(RgbaImage, Vec<usize>)> {
     let mut layer = RgbaImage::new(size.0, size.1);
     let mut overflow = Vec::new();
     let mut runs_done = Vec::new();
@@ -904,6 +924,7 @@ pub fn render_text(
             )
         }) {
             Some(layout) => {
+                let layout = mask.map_or_else(|| layout.clone(), |m| lift::above_decorations(&font, &layout, m));
                 typeset::draw_colored(&mut layer, (&font, &fonts.for_numbers(g)?), &layout, *color, g.second_color)
             }
             None => overflow.push(i),
@@ -1162,7 +1183,7 @@ pub fn retext(original: &RgbaImage, groups: &[Group], fonts: &Fonts) -> Result<L
         &colors.measured,
     );
     let groups = &ink::measure_runs(original, groups);
-    let (mut text, overflow) = render_text(original.dimensions(), groups, &colors.main, fonts)?;
+    let (mut text, overflow) = render_text_over(original.dimensions(), groups, &colors.main, fonts, Some(&colors.decorations))?;
     carry::carry_units(&mut text, original, &mask, groups, &overflow);
     let overflow = overflow.iter().map(|i| groups[*i].zh.clone()).collect();
     let composite = composite(&background, &text);

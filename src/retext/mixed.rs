@@ -252,8 +252,21 @@ pub fn base_px(glyphs: &[GlyphBox]) -> Option<f32> {
 
 /// 一般排字的字級上限：原字框中位高（框被鄰行/筆刷帶撐高時，
 /// 字級仍照原字大小，不可變大壓到上方色帶。裁示：原圖字級多大譯文就多大）
+/// 裁示 66：整行只有假名（「ブラック×シルバー」）時取假名字高的上五分位：
+/// 同字級的假名比漢字矮，小「ッ」與「ー」更矮，中位數會把譯文的漢字縮小（B0DGLNL2H1 圖 12「黑×銀」）
 pub fn glyph_cap(glyphs: &[GlyphBox]) -> f32 {
-    base_px(glyphs).map_or(f32::INFINITY, |px| px * 1.05)
+    let kana_only = !glyphs.iter().any(|g| g.t.chars().any(|c| c.is_alphanumeric() && !is_kana(c)));
+    let mut kana: Vec<i32> = glyphs
+        .iter()
+        .filter(|g| g.t.chars().any(is_kana))
+        .map(|g| g.rect.height())
+        .collect();
+    kana.sort_unstable();
+    let h = match kana.get(kana.len() * 4 / 5) {
+        Some(h) if kana_only => Some(*h as f32 / INK_RATIO),
+        _ => base_px(glyphs),
+    };
+    h.map_or(f32::INFINITY, |px| px * 1.05)
 }
 
 /// 混排；放不下（縮到下限仍超出行框）回 None

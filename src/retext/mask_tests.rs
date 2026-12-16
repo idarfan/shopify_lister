@@ -480,3 +480,18 @@ fn soft_band_shadow_is_painted_flat_but_a_solid_plate_is_left_alone() {
     assert!(orange.flat_shadow.is_none(), "實心色塊不塗");
     assert_eq!(mask.get_pixel(130, 138).0[0], 0, "實心色塊的陰影不擦");
 }
+
+/// 裁示 66：字框左緣外的字筆畫（OCR 少框到「日」的左直筆）只在字高範圍內，不是直線；
+/// 框線比字長，字框上下的外擴區也有（B0G2HHNF2D 圖 4 黑標籤前的白直槓）
+#[test]
+fn a_stroke_just_outside_the_box_is_not_a_rule() {
+    let rect = rect(336, 114, 728, 152);
+    let inner = rect.expand_by(PAD);
+    let mut glyph: Vec<(i32, i32, f32)> = (114..152).map(|y| (334, y, 1.0)).collect();
+    let (_, cols) = drop_rules(&mut glyph, &rect, &inner);
+    assert!(cols.is_empty(), "字筆畫被當成直線：{cols:?}");
+    assert_eq!(glyph.len(), 38, "筆畫要留著擦");
+    let mut rule: Vec<(i32, i32, f32)> = (inner.y0..inner.y1).map(|y| (334, y, 1.0)).collect();
+    let (_, cols) = drop_rules(&mut rule, &rect, &inner);
+    assert_eq!(cols, vec![334]);
+}

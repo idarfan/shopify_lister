@@ -44,7 +44,12 @@ const MAX_JUSTIFY_GAP: f32 = 0.15;
 /// 不可放在行首的標點：不允許超出行框（裁示：超框壓到其它物品時字級小一級，
 /// 絕不溢出）；標點放不下就連前一字換行或縮字塞一行
 const HANG: f32 = 0.0;
-pub(super) const NO_LINE_START: &str = "，。、）」』：；！？％";
+pub(super) use super::wrap::NO_LINE_START;
+use super::wrap;
+/// 照詞換行最多縮到原字級的這個倍數；再小就寧可拆詞（字太小比拆詞更難讀）。
+/// 0.9 時 B084DRZ4JQ 圖 8 水滴三行窄框退回逐字換行成「蔬菜・／豆・穀／類大量使用」；
+/// 0.81 就排得出跟原文同樣斷法的「蔬菜・豆・／穀類／大量使用」
+const WHOLE_WORD_MIN_SCALE: f32 = 0.8;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,12 +95,18 @@ fn median_height(boxes: &[Rect]) -> f32 {
     hs[hs.len() / 2] as f32
 }
 
-/// 依序把字放進各行框；放不下回 None
-fn fill(font: &FontRef, px: f32, text: &str, boxes: &[Rect]) -> Option<Vec<Vec<(char, f32)>>> {
+/// 依序把字放進各行框；放不下回 None。
+/// `whole_words`：只在詞與詞之間換行（裁示 66），一行連一個詞都放不下就算放不下；
+/// false 是舊排法（任兩字之間都可換行，只避開標點放行首）
+fn fill(font: &FontRef, px: f32, text: &str, boxes: &[Rect], whole_words: bool) -> Option<Vec<Vec<(char, f32)>>> {
     let scaled = font.as_scaled(scale_for_em(font, px));
+    let chars: Vec<char> = text.chars().filter(|c| *c != '\n').collect();
+    let can_break = wrap::breaks(&chars);
     let mut lines: Vec<Vec<(char, f32)>> = vec![Vec::new()];
+    // 每行第一個字在 chars 的位置
+    let mut starts = vec![0usize];
     let mut width = 0.0;
-    for ch in text.chars().filter(|c| *c != '\n') {
+    for (k, ch) in chars.iter().copied().enumerate() {
         let adv = scaled.h_advance(font.glyph_id(ch));
         let limit = boxes[lines.len() - 1].width() as f32;
         let hang = if NO_LINE_START.contains(ch) {
@@ -107,19 +118,20 @@ fn fill(font: &FontRef, px: f32, text: &str, boxes: &[Rect]) -> Option<Vec<Vec<(
             if lines.len() == boxes.len() {
                 return None;
             }
-            // 避頭點：標點不放行首，連前一個字一起移到下一行
-            let carried = if NO_LINE_START.contains(ch) && lines.last().is_some_and(|l| l.len() > 1)
-            {
-                lines.last_mut()?.pop()
+            let start = *starts.last()?;
+            // 這一行裡最後一個可換行的位置：之後的字一起移到下一行
+            let cut = if whole_words {
+                (start + 1..=k).rev().find(|i| can_break[*i])?
+            } else if NO_LINE_START.contains(ch) && k - start > 1 {
+                // 避頭點：標點不放行首，連前一個字一起移到下一行
+                k - 1
             } else {
-                None
+                k
             };
-            lines.push(Vec::new());
-            width = 0.0;
-            if let Some((c, a)) = carried {
-                lines.last_mut()?.push((c, a));
-                width = a;
-            }
+            let moved = lines.last_mut()?.split_off(cut - start);
+            width = moved.iter().map(|(_, a)| a).sum();
+            lines.push(moved);
+            starts.push(cut);
         }
         lines.last_mut()?.push((ch, adv));
         width += adv;
@@ -127,25 +139,37 @@ fn fill(font: &FontRef, px: f32, text: &str, boxes: &[Rect]) -> Option<Vec<Vec<(
     Some(lines)
 }
 
-/// 裁示 58：末行只剩一個字（不算標點）時，從上一行拉最後一個字下來（「按下按鈕噴／射。」→「按下按鈕／噴射。」）。
-/// 中文雙字詞最多，通常能把詞湊完整；上一行至少留兩個字、末行放得下才拉
+/// 先照詞換行，字縮到 WHOLE_WORD_MIN_SCALE 以下還放不下才退回任兩字間可換行
+fn fill_any(font: &FontRef, px: f32, base: f32, text: &str, boxes: &[Rect]) -> Option<Vec<Vec<(char, f32)>>> {
+    fill(font, px, text, boxes, true).or_else(|| {
+        (px < base * WHOLE_WORD_MIN_SCALE).then(|| fill(font, px, text, boxes, false)).flatten()
+    })
+}
+
+/// 裁示 58：末行只剩一個字（不算標點）時，從上一行拉最後一個詞下來（「按下按鈕噴／射。」→「按下按鈕／噴射。」）。
+/// 裁示 66：拉整個詞，不拆詞；上一行至少留兩個字、末行放得下才拉
 fn fix_widow(mut lines: Vec<Vec<(char, f32)>>, boxes: &[Rect]) -> Vec<Vec<(char, f32)>> {
     let n = lines.len();
     let words = |l: &[(char, f32)]| l.iter().filter(|(c, _)| !NO_LINE_START.contains(*c)).count();
     if n < 2 || words(&lines[n - 1]) != 1 || words(&lines[n - 2]) < 3 {
         return lines;
     }
-    let Some(&(ch, adv)) = lines[n - 2].last() else {
+    let prev: Vec<char> = lines[n - 2].iter().chain(&lines[n - 1]).map(|(c, _)| *c).collect();
+    let can_break = wrap::breaks(&prev);
+    let len = lines[n - 2].len();
+    // 上一行最後一個詞的開頭（上一行至少留兩個字）
+    let Some(cut) = (2..len).rev().find(|i| can_break[*i]) else {
         return lines;
     };
+    let moved: f32 = lines[n - 2][cut..].iter().map(|(_, a)| a).sum();
     let last_width: f32 = lines[n - 1].iter().map(|(_, a)| a).sum();
     // 末行原文常比較短（「なる。」），拉下來的字只要不超過段落最寬的行就放得下
     let room = boxes.iter().map(|b| b.width()).max().unwrap_or(0) as f32;
-    if NO_LINE_START.contains(ch) || last_width + adv > room {
+    if last_width + moved > room {
         return lines;
     }
-    lines[n - 2].pop();
-    lines[n - 1].insert(0, (ch, adv));
+    let tail = lines[n - 2].split_off(cut);
+    lines[n - 1].splice(0..0, tail);
     lines
 }
 
@@ -211,7 +235,7 @@ pub fn layout_measured(
     };
     let mut px = base;
     let lines = loop {
-        if let Some(lines) = fill(font, px, text, use_boxes) {
+        if let Some(lines) = fill_any(font, px, base, text, use_boxes) {
             break lines;
         }
         px *= SHRINK_STEP;
@@ -220,7 +244,7 @@ pub fn layout_measured(
             if use_boxes.len() < boxes.len() {
                 let mut px2 = base;
                 let lines = loop {
-                    if let Some(lines) = fill(font, px2, text, boxes) {
+                    if let Some(lines) = fill_any(font, px2, base, text, boxes) {
                         break lines;
                     }
                     px2 *= SHRINK_STEP;
@@ -236,7 +260,7 @@ pub fn layout_measured(
             if boxes.len() > 1 {
                 let mut px2 = base * MIN_SCALE;
                 let lines = loop {
-                    if let Some(lines) = fill(font, px2, text, &boxes[..1]) {
+                    if let Some(lines) = fill_any(font, px2, base, text, &boxes[..1]) {
                         break lines;
                     }
                     px2 *= SHRINK_STEP;

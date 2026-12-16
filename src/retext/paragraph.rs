@@ -40,17 +40,24 @@ fn similar(a: &Rect, b: &Rect) -> bool {
 /// 同列分段的字高差上限（超大「2%」接「添加」約 2～2.4 倍；各排各的會重疊，
 /// 或後段被當一般段被鄰近小字字級上限縮成小字。裁示：右側字級多少左側就多少）
 const JOIN_HEIGHT_RATIO: f32 = 2.8;
+/// 同列兩段的框最多重疊較矮者字高的這個倍數（框兩側各放寬 0.6 字高）
+const JOIN_OVERLAP: f32 = 1.3;
 
 /// b 緊接在 a 右邊、同一列。混色分段的框常互相重疊（橘段末字與白段首字框疊在一起），
-/// 重疊在較矮者字高 0.35 倍內仍算緊接，合成一行排才不會字疊字
+/// 重疊在 JOIN_OVERLAP 內仍算緊接，合成一行排才不會字疊字
 fn joins(a: &Rect, b: &Rect) -> bool {
     let overlap = a.y1.min(b.y1) - a.y0.max(b.y0);
     let h = a.height().min(b.height());
     let gap = b.x0 - a.x1;
     let ratio = a.height().max(b.height()) as f32 / h.max(1) as f32;
+    // 裁示 66：框左右各放寬 0.6 字高（clip_to_glyph_span），相鄰兩段的框本來就會重疊到 1.2 字高；
+    // 重疊上限 0.35 會讓「刻名位置：」「腮紅刷金屬部分」各排各的，中間空一大段（B0DGLNL2H1 圖 6）。
+    // b 要整個在 a 右邊（左右緣都比 a 右），不是包在 a 裡的框
     ratio <= JOIN_HEIGHT_RATIO
         && overlap as f32 >= SAME_ROW * h as f32
-        && gap as f32 >= -0.35 * h as f32
+        && gap as f32 >= -JOIN_OVERLAP * h as f32
+        && b.x0 > a.x0
+        && b.x1 > a.x1
         && gap as f32 <= JOIN_GAP * h as f32
 }
 
@@ -355,6 +362,24 @@ pub fn normalize_lists(groups: &[Group]) -> Vec<Group> {
         .collect()
 }
 
+/// 清單列自己排得下的字級差在這個倍數內才算同一份清單（字級一致是修框高差一兩像素的忽大忽小）
+const LIST_PX_RATIO: f32 = 1.15;
+
+/// 裁示 66：標題跟下面的說明列框高相近時（B0DGLNL2H1 圖 6 紅字標題 28／說明列 23，字級 28.4／23.2），
+/// 不可被當成同一份清單，把標題縮成說明字大小。字級差得多但左緣對齊的
+/// 仍是同一份清單（長的一列照寬度縮小，整份一起縮；左緣已由 normalize_lists 拉齊）
+fn close_px(a: Option<f32>, b: Option<f32>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.max(b) <= a.min(b) * LIST_PX_RATIO,
+        _ => false,
+    }
+}
+
+/// 左緣對齊（差不到較矮者字高的 1/4）
+fn same_left(a: &Rect, b: &Rect) -> bool {
+    ((a.x0 - b.x0).abs() as f32) <= 0.25 * a.height().min(b.height()) as f32
+}
+
 /// 每段的字級上限：上下相鄰的段落行/清單列取最小；不參與的是無限大
 pub fn caps(groups: &[Group], fonts: &Fonts) -> Vec<f32> {
     let px: Vec<Option<f32>> = (0..groups.len())
@@ -386,7 +411,7 @@ pub fn caps(groups: &[Group], fonts: &Fonts) -> Vec<f32> {
             cluster[i] == cluster[j]
                 && (groups[i].run.is_some_and(|r| groups[j].run == Some(r))
                     || stacked(a, b)
-                    || list_row(a, b))
+                    || (list_row(a, b) && (close_px(px[i], px[j]) || same_left(a, b))))
         }
         _ => false,
     });

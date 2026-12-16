@@ -3,7 +3,7 @@
 
 use super::band::{self, Entry};
 use super::typeset::Align;
-use super::{composite, erase, refine, render_text, with_box_colors, with_measured, with_second_colors, with_weights, Piece, Face, Fonts, Group, Rect, FONT_DIR};
+use super::{composite, erase, refine, render_text_over, with_box_colors, with_measured, with_second_colors, with_weights, Piece, Face, Fonts, Group, Rect, FONT_DIR};
 use anyhow::{anyhow, Context, Result};
 use image::{ImageFormat, RgbaImage};
 use sha2::{Digest, Sha256};
@@ -215,8 +215,9 @@ pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Resul
     let gs = with_measured(&with_second_colors(&with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy, &colors.light, &colors.number_bold), &colors.second), &colors.measured);
     let gs = super::ink::measure_runs(&img, &gs);
     let warnings: Vec<String> = colors.repair_failed.into_iter().collect();
+    let decorations = colors.decorations;
     let colors = colors.main;
-    let (mut text, overflow) = render_text(img.dimensions(), &gs, &colors, fonts)?;
+    let (mut text, overflow) = render_text_over(img.dimensions(), &gs, &colors, fonts, Some(&decorations))?;
     super::carry::carry_units(&mut text, &img, &mask, &gs, &overflow);
     // 裁示 51：放不下的段不擦，擦掉的筆畫貼回原圖（保留日文）
     let background = restore(&background, &img, &mask, &overflow_boxes(&gs, &overflow));

@@ -82,3 +82,33 @@ fn split_keeps_char_counts_and_size() {
     assert_eq!(parts[1].glyphs.iter().map(|g| g.ch).collect::<String>(), "禮品");
     assert!(parts.iter().all(|p| p.px == 40.0));
 }
+
+/// 裁示 66：同一行兩色兩段（justify）的行首跟上下列對齊成一欄時靠左排，不置中（B084DRZ4JQ 圖 4 勾選清單）
+#[test]
+fn run_in_a_left_aligned_list_starts_at_the_column() {
+    let fonts = Fonts::load(Path::new(FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
+    let mut gs = vec![
+        group("使用大量蔬菜的", r(285, 900, 1010, 961), Some(1)),
+        group("奢華食譜", r(1010, 900, 1329, 961), Some(1)),
+        group("1袋", r(283, 1036, 387, 1100), None),
+        group("90kcal以下", r(397, 1038, 764, 1098), None),
+    ];
+    gs[2].unchanged = true;
+    gs[3].unchanged = true;
+    let (layer, overflow) = render_text((1500, 1500), &gs, &[PINK, TEAL, PINK, PINK], &fonts).unwrap();
+    assert!(overflow.is_empty());
+    let start = *xs_of(&layer, PINK).iter().min().unwrap() as i32;
+    assert!((start - 285).abs() < 15, "行首 {start}");
+}
+
+/// 置中的段落各行行首碰巧對齊時行尾也對齊：照樣置中（B0DGLNL2H1 圖 7「約1~2行內…」）
+#[test]
+fn run_between_centred_lines_stays_centred() {
+    let mut gs = vec![
+        group("約1~2行內(最多全形40字左右)", r(127, 739, 629, 763), Some(5)),
+        group("的字數為佳。", r(622, 739, 838, 763), Some(5)),
+        group("例：「Happy Birthday」「祝福新的啟程」", r(122, 763, 843, 787), None),
+    ];
+    gs[2].align = Align::Center;
+    assert_eq!(align(&gs, &[0, 1]), Align::Center);
+}

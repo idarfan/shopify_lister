@@ -139,3 +139,27 @@ fn split_digits_and_unit_letters_are_joined_before_matching() {
     assert_eq!(refs[1].height(), 47, "「22」對到整組數字框");
     assert_eq!(refs[2].height(), 42, "小寫單位用一般字高");
 }
+
+/// 裁示 66：整行只有假名（「ブラック×シルバー」）時字級上限取假名字高的上五分位，
+/// 小「ッ」與「ー」不把譯文的漢字縮小（B0DGLNL2H1 圖 12「黑×銀」）
+#[test]
+fn kana_only_line_caps_by_the_tall_kana() {
+    let glyphs = vec![
+        g("「", 477, 355, 492, 402),
+        g("ブ", 497, 358, 539, 398),
+        g("ラ", 547, 359, 579, 398),
+        g("ッ", 593, 370, 618, 395),
+        g("ク", 629, 360, 666, 397),
+        g("シ", 723, 362, 764, 393),
+        g("ル", 766, 361, 786, 389),
+        g("バ", 787, 358, 835, 384),
+        g("ー", 867, 375, 906, 380),
+        g("」", 909, 355, 924, 402),
+    ];
+    // 假名字高排序後的上五分位是「ラ」39（中位數只有 31）
+    assert!((glyph_cap(&glyphs) - 39.0 / INK_RATIO * 1.05).abs() < 0.01, "上限 {}", glyph_cap(&glyphs));
+    // 有漢字時照舊用中位數
+    let mut with_kanji = glyphs.clone();
+    with_kanji.push(g("黒", 940, 358, 980, 398));
+    assert!(glyph_cap(&with_kanji) < glyph_cap(&glyphs));
+}

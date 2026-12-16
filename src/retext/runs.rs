@@ -54,13 +54,50 @@ pub fn split(layout: &Layout, counts: &[usize]) -> Vec<Layout> {
         .collect()
 }
 
-/// 整行對齊：各段都靠左就靠左（段落裡合併的行），否則置中（標題）
+/// 整行對齊：各段都靠左就靠左（段落裡合併的行）；行首跟上下列的行首對齊成一欄
+/// （靠左的清單，裁示 66：B084DRZ4JQ 圖 4 勾選清單）也靠左；否則置中（標題）
 pub fn align(groups: &[Group], idx: &[usize]) -> Align {
     if !idx.is_empty() && idx.iter().all(|i| groups[*i].align == Align::Left) {
-        Align::Left
-    } else {
-        Align::Center
+        return Align::Left;
     }
+    match union(groups, idx) {
+        Some(rect) if in_left_column(groups, idx, &rect) => Align::Left,
+        _ => Align::Center,
+    }
+}
+
+/// 上下列的距離上限（列高的倍數）與行首對齊的容差
+const COLUMN_PITCH: f32 = 2.5;
+const COLUMN_EDGE: f32 = 0.25;
+
+/// 別的列（不在這個 run 裡，原字保留的也算）行首跟這一行對齊、行尾不對齊：
+/// 原圖是靠左排的清單。置中的段落各行中心對齊，行首碰巧對齊時行尾也會對齊
+/// （B0DGLNL2H1 圖 7「約1~2行內…」上下兩行）。列的左右緣用同一列所有段的聯集算
+fn in_left_column(groups: &[Group], idx: &[usize], rect: &Rect) -> bool {
+    let h = rect.height() as f32;
+    let all: Vec<&Rect> = groups.iter().flat_map(|g| g.boxes.iter()).collect();
+    let row_of = |b: &Rect| {
+        let same: Vec<&&Rect> = all
+            .iter()
+            .filter(|o| {
+                let overlap = o.y1.min(b.y1) - o.y0.max(b.y0);
+                overlap as f32 >= 0.7 * o.height().min(b.height()) as f32
+            })
+            .collect();
+        let x0 = same.iter().map(|o| o.x0).min().unwrap_or(b.x0);
+        let x1 = same.iter().map(|o| o.x1).max().unwrap_or(b.x1);
+        (x0, x1)
+    };
+    groups.iter().enumerate().filter(|(j, _)| !idx.contains(j)).any(|(_, g)| {
+        g.boxes.iter().any(|b| {
+            let gap = (b.y0 - rect.y1).max(rect.y0 - b.y1) as f32;
+            let (x0, x1) = row_of(b);
+            gap >= 0.0
+                && gap <= COLUMN_PITCH * h
+                && ((x0 - rect.x0).abs() as f32) <= COLUMN_EDGE * h
+                && ((x1 - rect.x1).abs() as f32) > h
+        })
+    })
 }
 
 /// 畫 `first` 所屬的整個 run（字級不超過 cap）；放不下回各段序號（列為排不下，整組都不畫）

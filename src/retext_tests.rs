@@ -645,3 +645,28 @@ fn small_text_on_a_plate_is_not_sent_to_photo_repair() {
     let on_photo = measure_group("字", Rect { x0: 120, y0: 200, x1: 240, y1: 220 }, false);
     assert!(!photo_boxes(&img, &[on_photo]).is_empty());
 }
+
+/// 裁示 66：換行只在詞與詞之間（B084DRZ4JQ 圖 5「想輕鬆吃點東／西的時候」→「想輕鬆吃點／東西的時候」）
+#[test]
+fn line_breaks_keep_words_whole() {
+    let f = fonts();
+    let font = f.get(Face::Sans, true).unwrap();
+    let boxes = [Rect { x0: 833, y0: 549, x1: 1221, y1: 605 }, Rect { x0: 944, y0: 629, x1: 1356, y1: 686 }];
+    let lay = typeset::layout_measured(&font, "想輕鬆吃點東西的時候", &boxes, Align::Left, f32::INFINITY, Some(56.0), None).unwrap();
+    let first: String = lay.glyphs.iter().filter(|g| g.baseline < 620.0).map(|g| g.ch).collect();
+    assert_eq!(first, "想輕鬆吃點");
+}
+
+/// 裁示 66：收尾括號不放行首、短括號內容不拆（B0DGLNL2H1 圖 8「【雕刻內容／】後確定訂單」）
+#[test]
+fn bracketed_words_and_closing_brackets_stay_together() {
+    let f = fonts();
+    let font = f.get(Face::Sans, true).unwrap();
+    let boxes = [Rect { x0: 50, y0: 640, x1: 410, y1: 680 }, Rect { x0: 50, y0: 680, x1: 410, y1: 720 }];
+    let lay = typeset::layout_measured(&font, "在禮品訊息欄中輸入【雕刻內容】後確定訂單。", &boxes, Align::Left, f32::INFINITY, Some(30.0), None).unwrap();
+    let second: String = lay.glyphs.iter().filter(|g| g.baseline > 690.0).map(|g| g.ch).collect();
+    assert!(!second.starts_with('】') && !second.starts_with('。'), "第二行：{second}");
+    let all: String = lay.glyphs.iter().map(|g| g.ch).collect();
+    let first: String = lay.glyphs.iter().filter(|g| g.baseline <= 690.0).map(|g| g.ch).collect();
+    assert!(first.contains("【雕刻內容】") || second.contains("【雕刻內容】"), "{all}：第一行 {first}");
+}

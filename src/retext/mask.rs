@@ -363,6 +363,8 @@ pub fn mark_text(img: &RgbaImage, rect: &Rect, mask: &mut GrayImage) -> BoxMask 
 
 /// 外擴區裡一整排筆畫佔框寬（或框高）這個比例以上＝框線／分隔線，不是字
 const RULE_RATIO: f32 = 0.6;
+/// 直線要超出字框上下緣這麼多像素（字筆畫的反鋸齒邊可能多出 1px）
+const RULE_PAST: i32 = 1;
 
 /// 字框外（外擴區）的橫線、直線不算筆畫（實例：營養表下方「●数値は…」外擴 5px 碰到表格下框線，框線被擦掉變糊）
 /// 回傳判定為線的列與欄（擦字遮罩外擴後也要把它們清掉）
@@ -373,12 +375,18 @@ fn drop_rules(
 ) -> (Vec<i32>, Vec<i32>) {
     let mut rows = std::collections::HashMap::new();
     let mut cols = std::collections::HashMap::new();
+    // 直線的欄在字框上方、下方的外擴區也要有筆畫：框線比字長；
+    // 字框左右緣外的字筆畫（OCR 框少框到「日」的左直筆）只在字高範圍內（裁示 66，B0G2HHNF2D 圖 4）
+    let mut col_ends = std::collections::HashMap::new();
     for &(x, y, _) in strokes.iter() {
         if y < rect.y0 || y >= rect.y1 {
             *rows.entry(y).or_insert(0usize) += 1;
         }
         if x < rect.x0 || x >= rect.x1 {
             *cols.entry(x).or_insert(0usize) += 1;
+            let ends: &mut (bool, bool) = col_ends.entry(x).or_default();
+            ends.0 |= y < rect.y0 - RULE_PAST;
+            ends.1 |= y >= rect.y1 + RULE_PAST;
         }
     }
     let row_min = (inner.width() as f32 * RULE_RATIO) as usize;
@@ -390,7 +398,7 @@ fn drop_rules(
         .collect();
     let rule_cols: Vec<i32> = cols
         .iter()
-        .filter(|(_, n)| **n >= col_min)
+        .filter(|(x, n)| **n >= col_min && col_ends.get(*x).is_some_and(|(up, down)| *up && *down))
         .map(|(x, _)| *x)
         .collect();
     strokes.retain(|(x, y, _)| !rule_rows.contains(y) && !rule_cols.contains(x));
