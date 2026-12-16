@@ -94,3 +94,27 @@ fn dark_text_on_a_light_background_has_no_shadow_to_erase() {
     let shade = Shade { bg: [230, 220, 200], text: [30, 30, 30] };
     assert_eq!(mark_shadow(&img, &area, &strokes(), shade, &mut mask), 0);
 }
+
+#[test]
+fn brush_lighter_than_a_light_background_is_not_shadow() {
+    // P28：金色帶上比底色亮的是筆刷線，不是字影（B084DRZ4JQ 圖 5 左端筆刷尾巴被當字影擦掉）
+    let img = RgbaImage::from_fn(200, 130, |x, y| {
+        let (x, y) = (x as i32, y as i32);
+        if (60..140).contains(&x) && (60..70).contains(&y) {
+            Rgba([255, 255, 255, 255])
+        } else if y == 74 && (80..120).contains(&x) {
+            // 貼著字（離筆畫 5 像素，還在字邊亮暈的範圍）的淡筆刷：跟底色只差 43，沒這條規則會被擦
+            Rgba([215, 195, 155, 255])
+        } else {
+            let r = (60 - x).max(x - 139).max(60 - y).max(y - 69).max(0);
+            let v = if r <= 10 { 190 - 2 * (10 - r) } else { 190 } as u8;
+            Rgba([v, v - 20, v - 60, 255])
+        }
+    });
+    let mut mask = GrayImage::new(200, 130);
+    let area = Rect { x0: 0, y0: 0, x1: 200, y1: 130 };
+    let shade = Shade { bg: [190, 170, 130], text: [255, 255, 255] };
+    assert!(mark_shadow(&img, &area, &strokes(), shade, &mut mask) >= 8);
+    assert_eq!(mask.get_pixel(100, 74).0[0], 0, "筆刷不擦");
+    assert_eq!(mask.get_pixel(100, 72).0[0], 255, "旁邊的字影照擦");
+}

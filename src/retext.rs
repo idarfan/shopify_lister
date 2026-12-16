@@ -713,7 +713,8 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         .iter()
         .flat_map(|g| g.boxes.iter().copied())
         .collect();
-    let (mut background, bridged) = inpaint::inpaint_with_bridges(original, &mask, &boxes);
+    let soft: Vec<Rect> = shadow_flat.iter().map(|(r, _, _)| *r).collect();
+    let (mut background, bridged) = inpaint::inpaint_with_bridges(original, &mask, &boxes, &soft);
     // P23 審查觀察（圖 2 暗色長方塊）：平底色先塗，照片段再交給 AI 蓋過去；
     // 以前塗在 AI 之後，AI 修好的暗樹林又被整塊蓋成單色
     paint_flat(&mut background, &mask, &flat);

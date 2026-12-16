@@ -603,7 +603,7 @@ fn bridged_brush_pixels_are_reported() {
             mask.put_pixel(x, y, image::Luma([v]));
         }
     }
-    let (out, bridged) = inpaint::inpaint_with_bridges(&img, &mask, &[Rect { x0: 30, y0: 0, x1: 90, y1: 40 }]);
+    let (out, bridged) = inpaint::inpaint_with_bridges(&img, &mask, &[Rect { x0: 30, y0: 0, x1: 90, y1: 40 }], &[]);
     assert_eq!(bridged.get_pixel(60, 21).0[0], 255);
     assert_eq!(*out.get_pixel(60, 21), brush);
     assert_eq!(bridged.get_pixel(10, 21).0[0], 0, "保護段本身不算接線");

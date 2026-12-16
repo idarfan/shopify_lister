@@ -28,6 +28,8 @@ const MARGIN: i32 = 4;
 const COVERED: i32 = 3;
 /// 底色亮度低於這個才算深色底
 const DARK_BG: f32 = 80.0;
+/// 淺色底：比底色亮這麼多以上的不是陰影
+const LIGHT_GLOW: f32 = 10.0;
 
 /// 深色底：陰影範圍照舊交給修補；淺色底塗平底色（P27：B084DRZ4JQ 圖 5、6 金色帶）
 pub(super) fn is_dark(bg: [u8; 3]) -> bool {
@@ -106,6 +108,12 @@ pub(super) fn mark_shadow(
             // 離筆畫遠又比底色亮很多的是照片（熊毛）或鄰行的字，不擦
             let d = dist(p, shade.bg);
             let glow = if r <= GLOW_REACH { MIN_THRESHOLD } else { GLOW_RATIO * threshold };
+            // P28：淺色底的陰影只會比底色暗；比底色亮的是筆刷線（B084DRZ4JQ 圖 5 左端筆刷尾巴被擦掉），
+            // 字邊亮暈已由 `mark_halo` 擦
+            let lighter = !is_dark(shade.bg) && luma([p.0[0], p.0[1], p.0[2]]) > luma(shade.bg) + LIGHT_GLOW;
+            if lighter {
+                continue;
+            }
             if d <= glow || dist(p, shade.text) > bg_to_text {
                 mask.put_pixel(px, py, Luma([255]));
             }
