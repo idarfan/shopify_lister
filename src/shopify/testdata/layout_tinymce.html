@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- 2026-12-17 實測的新增商品頁版面（測試用假頁）：標題是一般 input，描述是 TinyMCE（iframe＋textarea）。
+     window.tinymce 是假的，只實作填寫用到的方法；save() 會把內容寫回 textarea（跟真的 TinyMCE 一樣）。 -->
+<html><head><meta charset="utf-8"><title>layout tinymce</title></head>
+<body>
+<input type="text" name="title" id=":ri:">
+<textarea name="descriptionHtml" id="product-description-rk" style="display:none"></textarea>
+<iframe id="product-description-rk_ifr" title="Rich Text Area" srcdoc="<body id='tinymce'></body>"></iframe>
+<script>
+  const ta = document.querySelector('textarea[name="descriptionHtml"]');
+  const frame = document.getElementById("product-description-rk_ifr");
+  let content = "";
+  const ed = {
+    initialized: false,
+    setContent(html) { content = html; frame.contentDocument.body.innerHTML = html; },
+    getContent() { return content; },
+    undoManager: { add() {} },
+    setDirty() {},
+    fire() {},
+    save() { ta.value = content; },
+  };
+  window.tinymce = { majorVersion: "6", minorVersion: "8.6", get: (id) => (id === ta.id ? ed : null) };
+  frame.addEventListener("load", () => { ed.initialized = true; });
+</script>
+</body></html>

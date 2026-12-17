@@ -199,6 +199,74 @@ impl AdminApi {
         let body = self.graphql(q, json!({ "ids": gids })).await?;
         parse_file_delete(&body)
     }
+
+    /// 這個 App 目前的權限（只讀，查 write_products 用；只給實機測試）
+    #[cfg(test)]
+    pub async fn access_scopes(&self) -> Result<Vec<String>> {
+        let q = "query { currentAppInstallation { accessScopes { handle } } }";
+        let body = self.graphql(q, json!({})).await?;
+        body.pointer("/data/currentAppInstallation/accessScopes")
+            .and_then(Value::as_array)
+            .map(|s| s.iter().filter_map(|v| v["handle"].as_str().map(str::to_owned)).collect())
+            .ok_or_else(|| anyhow!("accessScopes 回應格式不符：{}", body))
+    }
+
+    /// 已儲存商品加標籤（tagsAdd，write_products；使用者裁示 12-17：補上新版頁面加不進去的既有標籤）
+    pub async fn add_product_tags(&self, product_gid: &str, tags: &[String]) -> Result<()> {
+        let q = "mutation($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: $tags) { node { id } userErrors { field message } } }";
+        let body = self.graphql(q, json!({ "id": product_gid, "tags": tags })).await?;
+        parse_tags_add(&body)
+    }
+
+    /// 刪除商品（只給實機測試刪自己建的測試商品；正式流程不刪商品）
+    #[cfg(test)]
+    pub async fn delete_product(&self, product_gid: &str) -> Result<()> {
+        let q = "mutation($id: ID!) { productDelete(input: { id: $id }) { deletedProductId userErrors { field message } } }";
+        let body = self.graphql(q, json!({ "id": product_gid })).await?;
+        match body.pointer("/data/productDelete/deletedProductId").and_then(Value::as_str) {
+            Some(id) if id == product_gid => Ok(()),
+            _ => Err(anyhow!("productDelete 失敗：{}", body)),
+        }
+    }
+
+    /// 商品的 handle 與建立時間（tagsAdd 前確認是這次填的商品；L1 r1 問題 1）
+    pub async fn product_identity(&self, product_gid: &str) -> Result<(String, String)> {
+        let q = "query($id: ID!) { product(id: $id) { handle createdAt } }";
+        let body = self.graphql(q, json!({ "id": product_gid })).await?;
+        parse_product_identity(&body)
+    }
+
+    /// 讀回商品標籤（驗證 tagsAdd 真的加上）
+    pub async fn product_tags(&self, product_gid: &str) -> Result<Vec<String>> {
+        let q = "query($id: ID!) { product(id: $id) { tags } }";
+        let body = self.graphql(q, json!({ "id": product_gid })).await?;
+        parse_product_tags(&body)
+    }
+}
+
+pub(crate) fn parse_tags_add(body: &Value) -> Result<()> {
+    let payload = body
+        .pointer("/data/tagsAdd")
+        .ok_or_else(|| anyhow!("tagsAdd 回應格式不符：{}", body))?;
+    if let Some(errs) = payload["userErrors"].as_array().filter(|e| !e.is_empty()) {
+        return Err(anyhow!("tagsAdd 失敗：{}", Value::Array(errs.clone())));
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_product_identity(body: &Value) -> Result<(String, String)> {
+    let p = body.pointer("/data/product").filter(|p| !p.is_null());
+    match p.and_then(|p| Some((p["handle"].as_str()?.to_owned(), p["createdAt"].as_str()?.to_owned()))) {
+        Some(v) => Ok(v),
+        None => Err(anyhow!("讀不到商品 handle／建立時間（商品不存在或回應格式不符）：{}", body)),
+    }
+}
+
+pub(crate) fn parse_product_tags(body: &Value) -> Result<Vec<String>> {
+    body.pointer("/data/product/tags")
+        .and_then(Value::as_array)
+        .map(|t| t.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .ok_or_else(|| anyhow!("讀不到商品標籤（商品不存在或回應格式不符）：{}", body))
 }
 
 /// GraphQL 回應：HTTP 失敗或有頂層 errors 都算失敗

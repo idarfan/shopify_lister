@@ -66,3 +66,33 @@ fn file_update_parses_per_file_errors() {
     let r = parse_file_update(&bad, &items);
     assert!(r[0].1.is_ok() && r[1].1.is_err());
 }
+
+#[test]
+fn tags_add_user_errors_are_failures() {
+    assert!(parse_tags_add(&json!({"data": {"tagsAdd": {"node": {"id": "gid://shopify/Product/1"}, "userErrors": []}}})).is_ok());
+    assert!(parse_tags_add(&json!({"data": {"tagsAdd": {"node": null, "userErrors": [{"field": ["id"], "message": "not found"}]}}})).is_err());
+    assert!(parse_tags_add(&json!({"data": {}})).is_err(), "格式不符不可當成功");
+}
+
+#[test]
+fn product_tags_are_read_back() {
+    let body = json!({"data": {"product": {"tags": ["精選團購", "測試標籤乙"]}}});
+    assert_eq!(parse_product_tags(&body).unwrap(), vec!["精選團購".to_owned(), "測試標籤乙".to_owned()]);
+    assert!(parse_product_tags(&json!({"data": {"product": null}})).is_err(), "商品不存在要報錯");
+}
+
+/// 實機：讀這個 App 目前有哪些權限（只讀）。`cargo test e2e_print_access_scopes -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn e2e_print_access_scopes() {
+    let api = AdminApi::from_env().await.unwrap();
+    println!("scopes: {:?}", api.access_scopes().await.unwrap());
+}
+
+#[test]
+fn product_identity_is_read_or_error() {
+    let body = json!({"data": {"product": {"handle": "jp-b0hfjbnhfl", "createdAt": "2026-12-17T02:05:00Z"}}});
+    assert_eq!(parse_product_identity(&body).unwrap(), ("jp-b0hfjbnhfl".to_owned(), "2026-12-17T02:05:00Z".to_owned()));
+    assert!(parse_product_identity(&json!({"data": {"product": null}})).is_err(), "商品不存在不可當成通過");
+    assert!(parse_product_identity(&json!({"data": {"product": {"handle": "x"}}})).is_err());
+}

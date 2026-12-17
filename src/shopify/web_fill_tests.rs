@@ -307,8 +307,8 @@ async fn e2e_fill_upload_then_cleanup_after_tab_closed() {
     println!("after delete: {:?}", ids.iter().zip(&states).collect::<Vec<_>>());
     std::fs::remove_dir_all(&config.cache_dir).ok();
 
-    // 標題、描述、售價、重量、庫存（S3 裁示 12）、圖片、圖片清理
-    assert_eq!(report.filled_count(), 7, "{:#?}", report);
+    // 標題、描述、售價、重量、庫存（S3 裁示 12）、SEO 標題、SEO 描述、Handle（SEO-1）、圖片、圖片 alt、圖片清理
+    assert_eq!(report.filled_count(), 11, "{:#?}", report);
     assert!(report.failed().is_empty(), "{:#?}", report);
     assert!(pending.contains(page.target_id().inner()), "上傳後應記進待清理清單：{}", pending);
     let uploaded: Vec<&str> = media["uploaded"]
@@ -318,12 +318,9 @@ async fn e2e_fill_upload_then_cleanup_after_tab_closed() {
         .filter_map(|v| v.as_str())
         .collect();
     assert_eq!(uploaded.len(), 3, "{}", media);
-    let names: Vec<String> = images
-        .as_ref()
-        .expect("快取")
-        .iter()
-        .map(|i| i.result.as_ref().expect("下載").file_stem().unwrap().to_string_lossy().into_owned())
-        .collect();
+    // SEO-1：上傳前改名 <handle>-01…（sample_product 的 handle 是 jp-test，見報告的 Handle 欄）
+    let count = images.as_ref().expect("快取").len();
+    let names: Vec<String> = (1..=count).map(|i| format!("jp-test-{:02}", i)).collect();
     for (src, stem) in uploaded.iter().zip(&names) {
         assert!(src.contains(&format!("/files/{}", stem)), "順序不符：{} vs {}", src, stem);
     }
@@ -410,14 +407,16 @@ const AFTER_FILL_JS: &str = r#"(() => {
     for (const el of root.querySelectorAll('*')) if (el.shadowRoot) out = out.concat(deep(el.shadowRoot, sel));
     return out; };
   const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  // 兩種版面：標題在 shadow root（12-11）或一般 input（12-17）；描述 contenteditable（12-11）或 TinyMCE textarea（12-17）
   const host = document.querySelector('s-internal-text-field[name="title"]');
-  // 2026-12-11：描述編輯器已是 contenteditable DIV，不再是 textarea／TinyMCE
+  const title = (host && host.shadowRoot && host.shadowRoot.querySelector('input[name="title"]')) || document.querySelector('input[name="title"]');
   const ed = document.querySelector('div[id^="product-description-"][contenteditable="true"]');
+  const ta = document.querySelector('textarea[name="descriptionHtml"]');
   return JSON.stringify({
-    title: host.shadowRoot.querySelector('input[name="title"]').value,
+    title: title ? title.value : null,
     price: document.querySelector('input[name="price"]').value,
     weight: document.querySelector('input[name="weight"]').value,
-    descriptionHtml: ed ? ed.innerHTML : null,
+    descriptionHtml: ed ? ed.innerHTML : (ta ? ta.value : null),
     saveVisible: deep(document, 'button').some(b => b.innerText.trim() === '儲存' && visible(b)),
   });
 })()"#;
@@ -515,14 +514,14 @@ async fn e2e_manual_save_keeps_product_images() {
 
 #[test]
 fn description_editor_id_is_not_hardcoded() {
-    // 編輯器 ID 由 React 動態產生（2026-12-11 實測 -rn），JS 只能用前綴 product-description- 找，
-    // 不得寫死完整 ID、不得用雜湊 class 定位，也不得再依賴已移除的 TinyMCE／textarea。
+    // 編輯器 ID 由 React 動態產生（實測 -rn、-ro、-rk），JS 只能用前綴 product-description- 找
+    // 或從 textarea 讀，不得寫死完整 ID、不得用雜湊 class 定位。
+    // 2026-12-17 Shopify 改回 TinyMCE 版面，兩種版面都要認得（見 web_fill_layout_tests.rs）。
     for (name, src) in [("probe", PROBE_JS), ("fill", FILL_JS)] {
-        assert!(!src.contains("product-description-rn"), "{} 寫死了編輯器 ID", name);
-        assert!(!src.contains("product-description-ro"), "{} 寫死了編輯器 ID", name);
+        for id in ["product-description-rn", "product-description-ro", "product-description-rk"] {
+            assert!(!src.contains(&format!("{}\"", id)) && !src.contains(&format!("{}_ifr", id)), "{} 寫死了編輯器 ID {}", name, id);
+        }
         assert!(!src.contains("_Content_d6iqt_19"), "{} 寫死了雜湊 class", name);
-        assert!(!src.contains("tinymce"), "{} 還在用已移除的 TinyMCE", name);
-        assert!(!src.contains(r#"textarea[name="descriptionHtml"]"#), "{} 還在用已消失的 textarea", name);
         assert!(
             src.contains(r#"div[id^="product-description-"]"#),
             "{} 沒有用 id 前綴找描述編輯器",
@@ -634,4 +633,54 @@ fn stage_renamed_copies_with_handle_names() {
     assert_eq!(out[1].file_name().unwrap(), "jp-b0abc12345-02.png");
     assert!(a.exists() && b.exists(), "原圖不動");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn file_ids_follow_upload_order_by_display_name() {
+    // 2026-12-17 實測：fileCreate 回應照上傳完成先後（1、3、2），不是選檔順序；要照檔名排回來
+    let body = r#"{"data":{"fileCreate":{"files":[{"id":"gid://shopify/MediaImage/3","displayName":"h-03.png"}],"userErrors":[]}}}"#;
+    assert_eq!(file_ids::parse_file_create(body), vec![("gid://shopify/MediaImage/3".to_owned(), Some("h-03.png".to_owned()))]);
+    let found = vec![
+        ("id1".to_owned(), Some("h-01.png".to_owned())),
+        ("id3".to_owned(), Some("h-03.png".to_owned())),
+        ("id2".to_owned(), Some("h-02.png".to_owned())),
+        ("id2".to_owned(), Some("h-02.png".to_owned())),
+        ("idx".to_owned(), None),
+    ];
+    let names = ["h-01.png", "h-02.png", "h-03.png"].map(str::to_owned);
+    assert_eq!(file_ids::order_by_names(&found, &names), vec!["id1", "id2", "id3", "idx"], "對不上檔名的排最後、重複的去掉");
+}
+
+#[test]
+fn modal_media_order_checks_only_visible_thumbnails() {
+    use images::{check_visible_order, MediaCheck, MediaState};
+    let stems: Vec<String> = (1..=9).map(|i| format!("h-{:02}", i)).collect();
+    let src = |i: usize| format!("https://cdn.shopify.com/s/files/1/x/files/h-{:02}.png?v=1", i);
+    let seven = MediaState { uploaded: (1..=7).map(src).collect(), previews: 0 };
+    assert_eq!(check_visible_order(&stems, &seven), MediaCheck::Done, "9 張只畫得出 7 張，前 7 張對就算好");
+    let swapped = MediaState { uploaded: [2, 1, 3, 4, 5, 6, 7].into_iter().map(src).collect(), previews: 0 };
+    assert!(matches!(check_visible_order(&stems, &swapped), MediaCheck::Mismatch(_)));
+    let few = MediaState { uploaded: (1..=3).map(src).collect(), previews: 0 };
+    assert_eq!(check_visible_order(&stems, &few), MediaCheck::Pending);
+    let loading = MediaState { uploaded: (1..=7).map(src).collect(), previews: 1 };
+    assert_eq!(check_visible_order(&stems, &loading), MediaCheck::Pending);
+}
+
+#[test]
+fn modal_js_only_clicks_upload_button_checkboxes_and_done() {
+    let js = include_str!("js/new_product_media_modal.js");
+    // L1 r1 問題 2：去掉 // 註解後檢查程式本體（註解裡寫著「不是商品的儲存」，不能拿來當證明）
+    let code: String = js
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(code.contains(r#"button[aria-label="上傳圖片、影片或 3D 模型"]"#));
+    assert!(!code.contains("儲存"), "程式本體不得出現「儲存」");
+    assert!(!code.contains("submit"));
+    // 比對按鈕文字的地方只有「完成」一處
+    let text_matches: Vec<&str> = code.match_indices(".trim() === \"").map(|(i, _)| &code[i..]).collect();
+    assert_eq!(text_matches.len(), 1, "只比對一種按鈕文字");
+    assert!(text_matches[0].starts_with(".trim() === \"完成\""), "唯一比對的按鈕文字是「完成」");
+    assert_eq!(js.matches(".click(").count(), 4, "上傳按鈕、取消勾選、勾選、完成");
 }

@@ -13,7 +13,10 @@ async (payload) => {
   const record = async (field, fn) => {
     try {
       const r = await fn();
-      results.push({ field, ok: r.ok, detail: r.detail });
+      const row = { field, ok: r.ok, detail: r.detail };
+      // 標籤：頁面加不進去的既有標籤，交給 Rust 等使用者存好後用 Admin API 補（使用者裁示 12-17）
+      if (Array.isArray(r.manual_tags) && r.manual_tags.length > 0) row.manual_tags = r.manual_tags;
+      results.push(row);
     } catch (e) {
       results.push({ field, ok: false, detail: "例外：" + e.message });
     }
@@ -46,19 +49,54 @@ async (payload) => {
 
   if (payload.title !== null) {
     await record("標題", () => {
-      const el = shadowQuery(
-        's-internal-text-field[name="title"]',
-        'input[name="title"]',
-      );
+      // 兩種版面（同 probe）：shadow root 裡的，或一般 input
+      const el =
+        shadowQuery('s-internal-text-field[name="title"]', 'input[name="title"]') ||
+        document.querySelector('input[name="title"]');
       if (!el) return { ok: false, detail: "找不到標題欄位" };
       return setInputValue(el, payload.title);
     });
   }
 
+  // 描述的兩種版面（同 probe）：TinyMCE（2026-12-17 實測）或 contenteditable DIV（2026-12-11 實測）。
+  // TinyMCE：編輯器 ID 由 React 動態產生，從固定 name 的 textarea 讀當下 ID；沒有或未初始化回 null
+  const tinyEditor = () => {
+    const ta = document.querySelector('textarea[name="descriptionHtml"]');
+    const tm = window.tinymce;
+    const ed = ta && ta.id && tm && typeof tm.get === "function" ? tm.get(ta.id) : null;
+    return ed && ed.initialized ? { ed, ta } : null;
+  };
+  // 成功判定（S1 質詢 1）：編輯器讀回的純文字與要填的一致（忽略空白），且表單用的 textarea 值等於編輯器內容
+  const fillTiny = ({ ed, ta }, html, want, plain) => {
+    ed.setContent(html);
+    ed.undoManager.add();
+    ed.setDirty(true);
+    ed.fire("input");
+    ed.fire("change");
+    ed.save();
+    const got = ed.getContent();
+    if (got.trim() === "") return { ok: false, detail: "讀回內容為空（TinyMCE）" };
+    if (plain(got) !== want) {
+      return { ok: false, detail: "讀回純文字不符（TinyMCE；預期 " + want.length + " 字，讀回 " + plain(got).length + " 字）" };
+    }
+    if (ta.value !== got) {
+      return { ok: false, detail: "textarea 與編輯器內容不同（TinyMCE；textarea " + ta.value.length + " 字元，編輯器 " + got.length + " 字元）" };
+    }
+    return { ok: true, detail: "純文字 " + want.length + " 字一致（TinyMCE）；textarea 與編輯器皆 " + got.length + " 字元" };
+  };
+
   if (payload.html !== null) {
     await record("描述", () => {
-      // 2026-12-11：Shopify 已移除 TinyMCE，描述編輯器是 contenteditable DIV。
-      // ID 後綴由 React 動態產生（實測 -rn），只用前綴找；雜湊 class 不得用來定位。
+      const plain = (html) => {
+        const tpl = document.createElement("template");
+        tpl.innerHTML = html;
+        return (tpl.content.textContent || "").replace(/\s+/g, "");
+      };
+      const want = plain(payload.html);
+      if (want === "") return { ok: false, detail: "要填的描述為空" };
+      const tiny = tinyEditor();
+      if (tiny) return fillTiny(tiny, payload.html, want, plain);
+      // contenteditable 版面：ID 後綴由 React 動態產生（實測 -rn），只用前綴找；雜湊 class 不得用來定位。
       const ed =
         document.querySelector(
           'div[id^="product-description-"][contenteditable="true"]',
@@ -68,14 +106,7 @@ async (payload) => {
         return { ok: false, detail: "描述編輯器（contenteditable）未就緒" };
       }
       // 成功判定（沿用 S1 質詢 1 的精神）：編輯器讀回的純文字與要填的 HTML 純文字一致（忽略空白）。
-      // TinyMCE 時代還要比對 textarea 值，現在沒有 textarea，改為比對編輯器 innerHTML。
-      const plain = (html) => {
-        const tpl = document.createElement("template");
-        tpl.innerHTML = html;
-        return (tpl.content.textContent || "").replace(/\s+/g, "");
-      };
-      const want = plain(payload.html);
-      if (want === "") return { ok: false, detail: "要填的描述為空" };
+      // 這個版面沒有 textarea，改為比對編輯器 innerHTML。
       // 方法 A：全選後用 insertHTML 取代（會觸發 React 監聽的 input 事件）。
       // 方法 B：直接設 innerHTML 再派送 input 事件（insertHTML 失敗或讀回不符時的備援）。
       // 兩種方法都要經過讀回比對，不符就回失敗，不假裝成功。
@@ -140,10 +171,12 @@ async (payload) => {
 
   if (payload.weight !== null) {
     await record("重量", () => {
-      const unit = shadowQuery(
-        's-internal-select#ShippingCardWeightUnit[name="weightUnit"]',
-        "select",
-      );
+      // 兩種版面：shadow root 裡的 select，或 2026-12-17 實測的隱藏 input[name="weightUnit"]（值 KILOGRAMS）
+      const unit =
+        shadowQuery(
+          's-internal-select#ShippingCardWeightUnit[name="weightUnit"]',
+          "select",
+        ) || document.querySelector('input[name="weightUnit"]');
       if (!unit) return { ok: false, detail: "找不到重量單位欄位" };
       if (unit.value !== "KILOGRAMS") {
         return {
@@ -160,17 +193,20 @@ async (payload) => {
   // S3（2026-12-03 使用者裁示）：庫存數量直接帶進去（61 欄 #31，預設 5）
   if (payload.inventory !== null) {
     await record("庫存", () => {
-      const track = shadowQuery(
-        's-internal-switch[label="已追蹤庫存"]',
-        "input",
-      );
+      // 兩種版面：開關標籤「已追蹤庫存」或「追蹤數量」（2026-12-17）；數量欄 name 是
+      // inventoryLevels[0]（shadow root 裡）或 inventoryLevels[gid://shopify/Location/<id>]（一般 input）
+      const track =
+        shadowQuery('s-internal-switch[label="已追蹤庫存"]', "input") ||
+        shadowQuery('s-internal-switch[label="追蹤數量"]', "input");
       if (track && !track.checked) {
-        return { ok: false, detail: "「已追蹤庫存」未開啟，未填寫數量" };
+        return { ok: false, detail: "「追蹤庫存數量」未開啟，未填寫數量" };
       }
-      const el = shadowQuery(
-        's-internal-number-field[name="inventoryLevels[0]"]',
-        'input[type="number"]',
-      );
+      const el =
+        shadowQuery(
+          's-internal-number-field[name="inventoryLevels[0]"]',
+          'input[type="number"]',
+        ) ||
+        document.querySelector('input[type="number"][name^="inventoryLevels["]');
       if (!el) return { ok: false, detail: "找不到庫存數量欄位" };
       return setInputValue(el, payload.inventory);
     });
@@ -187,8 +223,20 @@ async (payload) => {
   };
   const labelOf = (el) =>
     (el.getAttribute && (el.getAttribute("aria-label") || "")) || "";
+  // 2026-12-17 版面：三欄在 s-internal-text-field／text-area 的 shadow root 裡，label 的 for 都是 P0-0
+  // （每個 shadow root 各自編號），照 for 找會拿錯欄；欄位 name 固定，先照 name 找
+  const SEO_NAMES = { 頁面標題: "seoTitle", "Meta 描述": "seoDescription", 網址控制代碼: "handle" };
   const findByLabel = (label) => {
     const els = deepAll(document, []);
+    const name = SEO_NAMES[label];
+    const byName =
+      name &&
+      els.find(
+        (el) =>
+          (el.tagName === "INPUT" || el.tagName === "TEXTAREA") &&
+          el.getAttribute("name") === name,
+      );
+    if (byName) return byName;
     const direct = els.find(
       (el) =>
         (el.tagName === "INPUT" || el.tagName === "TEXTAREA") &&
@@ -223,15 +271,18 @@ async (payload) => {
     try {
       if (!findByLabel("頁面標題")) {
         const els = deepAll(document, []);
+        // 標題是 H1～H6，或 2026-12-17 版面的 s-internal-heading
         const heading = els.find(
           (el) => (el.textContent || "").trim() === "搜尋引擎產品資訊" &&
-            /^H[1-6]$/.test(el.tagName),
+            (/^H[1-6]$/.test(el.tagName) || el.tagName === "S-INTERNAL-HEADING"),
         );
         if (!heading) throw new Error("找不到「搜尋引擎產品資訊」區塊");
         let region = heading;
         for (let depth = 0; region && depth < 8; depth++, region = region.parentElement) {
-          const btn = [...region.querySelectorAll("button")].find(
-            (b) => labelOf(b) === "編輯" || (b.textContent || "").trim() === "編輯",
+          // 2026-12-17 版面：「編輯」按鈕在 s-internal-button 的 shadow root 裡，要往 shadow 裡找
+          const btn = deepAll(region, []).find(
+            (b) => b.tagName === "BUTTON" &&
+              (labelOf(b) === "編輯" || (b.textContent || "").trim() === "編輯"),
           );
           if (btn) {
             btn.click();
@@ -321,9 +372,20 @@ async (payload) => {
           (el.getAttribute("placeholder") || "").includes(w),
         ),
     ) || null;
-  const findOption = (value) => {
-    const els = deepAll(document, []).filter((el) =>
-      ["BUTTON", "LI"].includes(el.tagName) ||
+  // 2026-12-17 版面：每欄的搜尋框各在自己的 s-internal-single-picker／multi-picker 裡；
+  // 選項只在這個範圍找（「精選團購」同時是類型的選項，不限範圍會點到類型那邊）
+  const pickerOf = (host) => {
+    let node = host;
+    for (let i = 0; node && i < 6; i++) {
+      if (/^S-INTERNAL-(SINGLE|MULTI)-PICKER$/.test(node.tagName)) return node;
+      node = node.parentElement || (node.getRootNode && node.getRootNode().host);
+    }
+    return null;
+  };
+  const findOption = (value, scope) => {
+    // 2026-12-17 版面：既有值是 s-internal-picker-option，「新增「值」」是 s-internal-picker-action
+    const els = deepAll(scope || document, []).filter((el) =>
+      ["BUTTON", "LI", "S-INTERNAL-PICKER-OPTION", "S-INTERNAL-PICKER-ACTION"].includes(el.tagName) ||
       ["option", "menuitem", "button"].includes(el.getAttribute("role") || ""),
     );
     const text = (el) => (el.textContent || "").trim();
@@ -338,6 +400,30 @@ async (payload) => {
       null
     );
   };
+  // 欄位目前顯示的值是否含 value（2026-12-17 版面）：廠商／類型是 s-internal-single-picker（.value），
+  // 標籤是 s-internal-multi-picker-field（已選的標籤是文字）。picker 裡的「新增「值」」選項也含 value，
+  // 讀文字時要排除選項，不然沒選上也會判成功
+  const pickerShows = (label, value) => {
+    const els = deepAll(document, []);
+    const single = els.find(
+      (el) => el.tagName === "S-INTERNAL-SINGLE-PICKER" && el.getAttribute("accessibilitylabel") === label,
+    );
+    if (single && single.value === value) return true;
+    const textOutsideOptions = (root) => {
+      let text = "";
+      for (const node of root.childNodes) {
+        if (node.nodeType === 3) text += node.textContent;
+        else if (node.nodeType === 1 && !/^S-INTERNAL-PICKER-(OPTION|ACTION)$/.test(node.tagName)) {
+          text += textOutsideOptions(node);
+        }
+      }
+      return text;
+    };
+    return els.some(
+      (el) => el.tagName === "S-INTERNAL-MULTI-PICKER-FIELD" && el.getAttribute("label") === label &&
+        textOutsideOptions(el).includes(value),
+    );
+  };
   // 在一個搜尋下拉欄位選（或新增）一個值；label 是欄位標籤，placeholderWords
   // 是 popover 搜尋框 placeholder 會含的字（類型欄 placeholder 是「產品類型」）
   const pickSearchField = async (label, placeholderWords, value) => {
@@ -345,7 +431,8 @@ async (payload) => {
       document.querySelector('s-internal-search-field[label="' + label + '"]') ||
       deepAll(document, []).find((el) => labelOf(el) === label);
     if (!host) return { ok: false, detail: "找不到「" + label + "」欄位" };
-    if (deepText(host).includes(value)) {
+    const shows = () => pickerShows(label, value) || deepText(host).includes(value);
+    if (shows()) {
       return { ok: true, detail: "已有「" + value + "」" };
     }
     let box = findSearchBox(placeholderWords);
@@ -362,7 +449,7 @@ async (payload) => {
       }
     }
     setSearchValue(box, value);
-    const option = await waitFor(() => findOption(value), 2500);
+    const option = await waitFor(() => findOption(value, pickerOf(box)), 2500);
     if (!option) {
       pressEscape(box);
       return {
@@ -370,14 +457,18 @@ async (payload) => {
         detail: "輸入「" + value + "」後找不到既有選項也沒有「新增」按鈕",
       };
     }
+    // 2026-12-17 版面的既有標籤（s-internal-picker-option）：程式點選或按 Enter 只會打勾、不會加進欄位
+    // （實測，Sidekick 也確認沒有官方支援的寫法）。使用者裁示（12-17）：存不進去就不存，留給人工加
+    if (label === "標籤" && option.tagName === "S-INTERNAL-PICKER-OPTION") {
+      setSearchValue(box, "");
+      pressEscape(box);
+      return { ok: false, manual: true, detail: "店裡已有此標籤，新版頁面無法自動加入，請手動加" };
+    }
     option.click();
     // 標籤 popover 選完可能還開著；Escape 關閉後讀回欄位文字驗證
     await new Promise((r) => setTimeout(r, 200));
     pressEscape(box);
-    const shown = await waitFor(
-      () => deepText(host).includes(value) || null,
-      1500,
-    );
+    const shown = await waitFor(() => shows() || null, 1500);
     if (!shown) {
       return {
         ok: false,
@@ -404,19 +495,28 @@ async (payload) => {
     await record("標籤", async () => {
       const done = [];
       const failed = [];
+      const manual = [];
       for (const tag of payload.tags) {
         const r = await pickSearchField("標籤", ["搜尋或新增標籤"], tag);
         if (r.ok) done.push(tag);
+        else if (r.manual) manual.push(tag);
         else failed.push(tag + "（" + r.detail + "）");
       }
-      if (failed.length === 0) {
+      if (failed.length === 0 && manual.length === 0) {
         return { ok: true, detail: "已選 " + done.length + " 個：" + done.join("、") };
       }
-      return {
-        ok: false,
-        detail:
-          "成功 " + done.length + " 個；失敗：" + failed.join("、"),
-      };
+      if (failed.length === 0) {
+        // 只差既有標籤：不算失敗，存好後由程式用 Admin API 補上
+        return {
+          ok: true,
+          detail: "已選 " + done.length + " 個；店裡已有的標籤（" + manual.join("、") + "）頁面加不進去，按儲存後程式會自動補上",
+          manual_tags: manual,
+        };
+      }
+      const parts = ["成功 " + done.length + " 個"];
+      if (manual.length > 0) parts.push("店裡已有的標籤（" + manual.join("、") + "）按儲存後程式會自動補上");
+      parts.push("失敗：" + failed.join("、"));
+      return { ok: false, detail: parts.join("；"), manual_tags: manual };
     });
   }
 

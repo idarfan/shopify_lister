@@ -10,7 +10,7 @@ use anyhow::{anyhow, Context, Result};
 use chromiumoxide::cdp::browser_protocol::dom::SetFileInputFilesParams;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::page::Page;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::{sleep, Instant};
@@ -21,6 +21,15 @@ pub(super) const MEDIA_JS: &str = include_str!("../js/new_product_media.js");
 /// 媒體區的檔案 input（在 s-internal-drop-zone 的 shadow root 裡；見 docs/shopify-new-product-dom.md）
 const FILE_INPUT_JS: &str = "(() => { const h = document.querySelector('s-internal-drop-zone'); \
      return h && h.shadowRoot ? h.shadowRoot.querySelector('input[type=\"file\"]') : null; })()";
+/// 2026-12-17 版面：媒體區沒有 file input，要開「選取檔案」視窗上傳、照順序勾選後按「完成」
+const MODAL_JS: &str = include_str!("../js/new_product_media_modal.js");
+/// 「選取檔案」視窗裡的檔案 input（避開側邊面板 _MockDropZoneWrapper 裡的另一個）
+const MODAL_INPUT_JS: &str = "(() => { const d = document.querySelector('[aria-label=\"檔案選擇器互動視窗\"]'); \
+     return d ? d.querySelector('.Polaris-Modal-Section input[type=\"file\"]') : null; })()";
+/// 按「完成」後等媒體區顯示正確順序的上限
+const MODAL_MEDIA_WAIT: Duration = Duration::from_secs(30);
+/// 媒體區最多畫出幾張縮圖（S3 實測只畫前 7 張），順序只能比對看得到的這幾張
+const MEDIA_VISIBLE_MAX: usize = 7;
 /// 多久沒有新完成的圖就判定逾時（S3 實測：15 張大圖超過 90 秒仍在正常上傳，改看進度而非總時間）
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// 總時間上限（防止無限等待）
@@ -191,7 +200,7 @@ pub(super) async fn upload_images(
     }
     let (file_ids, id_problem) = match capture {
         Ok(c) => {
-            let ids = c.finish(files.len(), FILE_ID_WAIT).await;
+            let ids = c.finish(files.len(), FILE_ID_WAIT, &file_names(&upload_files)).await;
             let problem = (ids.len() != files.len())
                 .then(|| format!("只取得 {}／{} 個上傳檔案 ID", ids.len(), files.len()));
             (ids, problem)
@@ -225,16 +234,11 @@ async fn set_files_and_wait(
         .map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
         .collect();
 
-    let input = page
-        .execute(EvaluateParams::builder().expression(FILE_INPUT_JS).return_by_value(false).build().map_err(|e| anyhow!(e))?)
-        .await
-        .context("取得媒體檔案欄位失敗")?;
-    let object_id = input
-        .result
-        .result
-        .object_id
-        .clone()
-        .ok_or_else(|| anyhow!("找不到媒體檔案欄位（s-internal-drop-zone 的 input[type=file]）"))?;
+    // 舊版面：媒體區 drop zone 裡就有 file input；2026-12-17 版面要先開「選取檔案」視窗
+    let (object_id, modal) = match element_id(page, FILE_INPUT_JS).await? {
+        Some(id) => (id, false),
+        None => (open_modal_input(page).await?, true),
+    };
     let set_files = SetFileInputFilesParams::builder()
         .files(paths)
         .object_id(object_id)
@@ -245,13 +249,99 @@ async fn set_files_and_wait(
         .context("設定上傳檔案失敗（DOM.setFileInputFiles）")?;
 
     progress(upload_step(0, stems.len()));
-    match capture {
-        Some(c) => {
+    match (capture, modal) {
+        (Some(c), false) => {
             let created = wait_file_created(c, stems.len(), progress).await?;
             Ok(format!("{}{}", created, wait_previews_settled(page).await))
         }
-        None => wait_uploaded(page, &stems).await,
+        (None, false) => wait_uploaded(page, &stems).await,
+        (Some(c), true) => {
+            let created = wait_file_created(c, stems.len(), progress).await?;
+            let ids = c.ordered(&file_names(files));
+            if ids.len() != stems.len() {
+                return Err(anyhow!("只取得 {}／{} 個上傳檔案 ID，無法照順序放進商品", ids.len(), stems.len()));
+            }
+            let picked = run_modal(page, &ModalArgs { action: "pick", ids }).await?;
+            Ok(format!("{}；{}；{}", created, picked, wait_modal_media(page, &stems).await?))
+        }
+        (None, true) => Err(anyhow!(
+            "新版「選取檔案」視窗要靠上傳回應排圖片順序，但無法監看上傳回應；圖已上傳到檔案庫，請在視窗裡依序勾選後按完成"
+        )),
     }
+}
+
+/// 上傳檔名（含副檔名），與 fileCreate 回應的 displayName 比對
+fn file_names(files: &[&Path]) -> Vec<String> {
+    files
+        .iter()
+        .map(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+        .collect()
+}
+
+/// 執行回傳 DOM 元素的 JS；元素不存在（null）回 None
+async fn element_id(page: &Page, js: &str) -> Result<Option<chromiumoxide::cdp::js_protocol::runtime::RemoteObjectId>> {
+    let res = page
+        .execute(EvaluateParams::builder().expression(js).return_by_value(false).build().map_err(|e| anyhow!(e))?)
+        .await
+        .context("取得媒體檔案欄位失敗")?;
+    Ok(res.result.result.object_id.clone())
+}
+
+#[derive(Debug, Serialize)]
+struct ModalArgs {
+    action: &'static str,
+    ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModalResult {
+    ok: bool,
+    detail: String,
+}
+
+async fn run_modal(page: &Page, args: &ModalArgs) -> Result<String> {
+    let r: ModalResult = eval_json(page, &call_js(MODAL_JS, args)?).await?;
+    if r.ok {
+        Ok(r.detail)
+    } else {
+        Err(anyhow!("「選取檔案」視窗：{}", r.detail))
+    }
+}
+
+async fn open_modal_input(page: &Page) -> Result<chromiumoxide::cdp::js_protocol::runtime::RemoteObjectId> {
+    run_modal(page, &ModalArgs { action: "open", ids: vec![] }).await?;
+    element_id(page, MODAL_INPUT_JS)
+        .await?
+        .ok_or_else(|| anyhow!("找不到媒體檔案欄位（舊版 drop zone 與新版「選取檔案」視窗都沒有 input[type=file]）"))
+}
+
+/// 媒體區看得到的縮圖（最多 MEDIA_VISIBLE_MAX 張）是否照順序；張數不足或還有預覽圖就是還沒好
+pub(super) fn check_visible_order(expected_stems: &[String], state: &MediaState) -> MediaCheck {
+    let need = expected_stems.len().min(MEDIA_VISIBLE_MAX);
+    if state.uploaded.len() < need || state.previews > 0 {
+        return MediaCheck::Pending;
+    }
+    check_media(&expected_stems[..state.uploaded.len().min(expected_stems.len())], &MediaState {
+        uploaded: state.uploaded.iter().take(expected_stems.len()).cloned().collect(),
+        previews: 0,
+    })
+}
+
+/// 按「完成」後，確認媒體區的圖照商品順序（看得到的前幾張）
+async fn wait_modal_media(page: &Page, stems: &[String]) -> Result<String> {
+    let media_js = call_js(MEDIA_JS, &())?;
+    let started = Instant::now();
+    let mut last = MediaCheck::Pending;
+    while started.elapsed() < MODAL_MEDIA_WAIT {
+        if let Ok(state) = eval_json::<MediaState>(page, &media_js).await {
+            last = check_visible_order(stems, &state);
+            if last == MediaCheck::Done {
+                return Ok(format!("媒體區順序與商品一致（核對前 {} 張）", state.uploaded.len().min(stems.len())));
+            }
+        }
+        sleep(MEDIA_POLL_INTERVAL).await;
+    }
+    Err(anyhow!("按完成後媒體區順序不符或沒有出現圖片（{:?}），儲存前請確認", last))
 }
 
 fn upload_step(done: usize, total: usize) -> FillProgress {

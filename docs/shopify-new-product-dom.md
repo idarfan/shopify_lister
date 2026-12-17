@@ -1,5 +1,22 @@
 # Shopify 後台「新增商品」頁 DOM 偵察（web-fill S0）
 
+## 2026-12-17 改版（裁示 13，程式兩種都認得，新版優先）
+
+| 欄位 | 2026-12-17 新版 | 舊版（12-11，留著備援） |
+|---|---|---|
+| 標題 | 一般 `input[name="title"]` | `s-internal-text-field[name="title"]` shadow 裡的 input |
+| 描述 | TinyMCE 6.8.6：`textarea[name="descriptionHtml"]` 的 id（動態，如 `product-description-rk`）＝ `tinymce.get(id)`，iframe `<id>_ifr` 的 `body#tinymce` | contenteditable `div[id^="product-description-"]` |
+| 重量單位 | 隱藏 `input[name="weightUnit"]`（值 `KILOGRAMS`）＋`button#ShippingCardWeightUnit` | `s-internal-select#ShippingCardWeightUnit` shadow select |
+| 庫存 | `input[type=number][name^="inventoryLevels["]`（name 帶地點 gid），開關 `s-internal-switch[label="追蹤數量"]` | `s-internal-number-field[name="inventoryLevels[0]"]`，開關「已追蹤庫存」 |
+| SEO | 標題 `S-INTERNAL-HEADING`「搜尋引擎產品資訊」，「編輯」按鈕在 `s-internal-button` shadow 裡；三欄 shadow input name `seoTitle`／`seoDescription`／`handle`（label 的 for 都是 `P0-0`，要照 name 找） | H1～H6 標題、一般 button |
+| 廠商／類型 | `s-internal-search-field[label=…]` 在 `S-INTERNAL-SINGLE-PICKER` 裡；既有值 `S-INTERNAL-PICKER-OPTION`、新值 `S-INTERNAL-PICKER-ACTION`「新增「x」」；讀回 `single-picker.value` | 搜尋 popover 的 button／li |
+| 標籤 | `S-INTERNAL-MULTI-PICKER` 裡；新標籤點 action 可加；**既有標籤 option 程式點選只打勾不加入**（改存好後 `tagsAdd`） | 同上 |
+| 狀態 | `S-INTERNAL-QUICK-ACTIVATOR accessibilitylabel="狀態：啟用"`，選項 value `ACTIVE`／`DRAFT`（只有實機測試改草稿用） | — |
+| 媒體 | 沒有 file input；點 `button[aria-label="上傳圖片、影片或 3D 模型"]` 開「選取檔案」視窗 `[aria-label="檔案選擇器互動視窗"]`，檔案 input 在 `.Polaris-Modal-Section`；格子 `ul[aria-label="可選取檔案的網格"]`，勾選框 `s-internal-checkbox` 的 id＝檔案 gid；「完成」按鈕在視窗外框頁尾 | `s-internal-drop-zone` shadow 裡的 input |
+
+- 上傳仍走 `StagedUploadsCreate`→`FileCreateMutation`→`FileStatusPoll`；`fileCreate` 回應照上傳完成先後，帶 `displayName`。
+- 側邊面板 `_MockDropZoneWrapper` 裡還有一個 file input，不能用。
+
 ## 2026-12-11 重偵察摘要（結論 C：編輯器換了）
 
 - 2026-12-11 使用者按「建立」報 30 秒逾時，但分頁已載好。Console 實測：標題 `title: true`；`textarea[name="descriptionHtml"]` 已消失、`window.tinymce` 是 `undefined`、頁面完全沒有 iframe；新編輯器是 `<div id="product-description-rn" contenteditable role="textbox" class="_Content_d6iqt_19">`（只有一個 contenteditable）。

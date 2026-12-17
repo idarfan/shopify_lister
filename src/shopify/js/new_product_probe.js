@@ -4,11 +4,14 @@
 //   "login"      被導到登入頁（accounts.shopify.com 或 admin.shopify.com/login）
 //   "unexpected" 被導到登入頁以外的其他頁面
 //   "loading" 還在載入（about:blank、欄位或描述編輯器尚未就緒）
-//   "ready"   標題 input 存在、描述編輯器（contenteditable DIV）存在
+//   "ready"   標題 input 存在、描述編輯器就緒（兩種版面任一）
 // 就緒條件依 docs/shopify-new-product-dom.md「填值前的就緒判斷」。
-// 2026-12-11 變更：Shopify 已移除舊的富文字編輯器（頁面無 iframe、舊的描述 textarea 已消失）。新描述編輯器是
-// <div id="product-description-<動態後綴>" contenteditable role="textbox">，ID 後綴仍由 React 動態產生
-//（實測 -rn；不得寫死完整 ID，只能用 id 前綴 product-description- 找，也不得寫死雜湊 class）。
+// Shopify 會來回換版面，兩種都要認得（detail 的 layout 記錄這次是哪一種）：
+// - contenteditable（2026-12-11 實測）：標題在 s-internal-text-field 的 shadow root 裡；描述是
+//   <div id="product-description-<動態後綴>" contenteditable role="textbox">。
+// - tinymce（2026-12-17 實測，TinyMCE 6.8.6）：標題是一般 input[name="title"]；描述是 TinyMCE，
+//   編輯器 ID 從 textarea[name="descriptionHtml"] 讀（實測 -rk），iframe「<ID>_ifr」裡有 body#tinymce。
+// ID 後綴由 React 動態產生，不得寫死完整 ID，也不得寫死雜湊 class。
 (expectedUrl) => {
   const href = location.href;
   if (location.protocol === "about:" || location.href === "") {
@@ -36,24 +39,44 @@
       detail: "unexpected location",
     });
   }
+  // 標題：shadow root 裡的（contenteditable 版面）或一般 input（tinymce 版面）
   const host = document.querySelector('s-internal-text-field[name="title"]');
   const title =
-    host && host.shadowRoot
+    (host && host.shadowRoot
       ? host.shadowRoot.querySelector('input[name="title"]')
-      : null;
-  // 描述編輯器：2026-12-11 起是 contenteditable DIV，不再是舊的 iframe 編輯器。
-  // ID 後綴動態產生，只用前綴找；class 是雜湊值，不得用來定位。
+      : null) || document.querySelector('input[name="title"]');
+  // 描述（contenteditable 版面）：ID 後綴動態產生，只用前綴找
   const editor =
     document.querySelector(
       'div[id^="product-description-"][contenteditable="true"]',
     ) ||
     document.querySelector('div[role="textbox"][contenteditable="true"]');
+  // 描述（tinymce 版面）：編輯器已初始化，且 iframe 裡的 body#tinymce 已出現
+  const ta = document.querySelector('textarea[name="descriptionHtml"]');
+  const tm = window.tinymce;
+  const ed = ta && ta.id && tm && typeof tm.get === "function" ? tm.get(ta.id) : null;
+  const frame = ta && ta.id ? document.getElementById(ta.id + "_ifr") : null;
+  let body = null;
+  try {
+    body =
+      frame && frame.contentDocument
+        ? frame.contentDocument.querySelector("body#tinymce")
+        : null;
+  } catch (e) {
+    body = null;
+  }
+  const tinyReady = !!(ed && ed.initialized && body);
+  const editableReady = !!(editor && editor.isContentEditable);
   const parts = {
+    layout: tinyReady ? "tinymce" : editableReady ? "contenteditable" : "unknown",
     title: !!title,
     editor: !!editor,
-    contenteditable: !!(editor && editor.isContentEditable),
+    contenteditable: editableReady,
+    tinymce: !!ed,
+    initialized: !!(ed && ed.initialized),
+    body: !!body,
   };
-  const ready = parts.title && parts.editor && parts.contenteditable;
+  const ready = parts.title && (tinyReady || editableReady);
   return JSON.stringify({
     state: ready ? "ready" : "loading",
     href,

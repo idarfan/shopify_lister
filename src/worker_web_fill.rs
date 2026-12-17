@@ -24,16 +24,24 @@ pub async fn create_by_web_fill(
     cdp::precheck(cdp::CDP_VERSION_URL).await?;
     let browser = browser.ok_or_else(|| MSG_NO_BROWSER.to_owned())?;
     // std mpsc Sender 是 Send 但不是 Sync；包 Mutex 才能放進 Send + Sync 的進度回呼
+    let later_tx = tx.clone();
     let tx = std::sync::Mutex::new(tx.clone());
     let progress = move |p: FillProgress| {
         if let Ok(tx) = tx.lock() {
             let _ = tx.send(WorkerMsg::FillProgress(p));
         }
     };
-    let report = fill_new_product_page(browser, &product, &progress)
+    let done = fill_new_product_page(browser, &product, &progress)
         .await
         .map_err(|e| format!("{:#}", e))?;
-    Ok((product, report.status_message()))
+    if let Some(later) = done.later {
+        // 既有標籤：使用者存好後由 Admin API 補上，結果另外送到狀態列（使用者裁示 12-17）
+        tokio::spawn(async move {
+            let text = later.await.unwrap_or_else(|e| format!("⚠️ 補既有標籤的背景工作中斷：{}", e));
+            let _ = later_tx.send(WorkerMsg::Status(text));
+        });
+    }
+    Ok((product, done.report.status_message()))
 }
 
 /// 啟動補清：處理上次留下、分頁已關閉的上傳圖片；結果顯示在狀態列（詳細寫在 image_cache/upload_cleanup.log）

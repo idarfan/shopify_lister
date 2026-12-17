@@ -3,11 +3,14 @@
 //! 只填不存：不點儲存／發佈，分頁留給使用者檢查後自己按「儲存」（使用者裁示 1）。
 //! 例外（SEO-1／SEO-3，2026-12-13 裁示）：可點開「搜尋引擎產品資訊」編輯區填 SEO 三欄，
 //! 以及廠商／類型／標籤的 popover 選取（搜尋、選既有值或點「新增」建立新值）；仍不點儲存。
+//! 2026-12-17 版面（裁示 13）：圖片要開「選取檔案」視窗上傳、照順序勾選後按視窗的「完成」（不是商品儲存）；
+//! 既有標籤頁面加不進去，使用者自己按儲存後由 `tag_patch` 用 Admin API 補上。
 
 mod admin_api;
 mod cleanup;
 mod file_ids;
 mod images;
+mod tag_patch;
 
 use super::store_products_url;
 use crate::amazon::{download_images_cached, CachedImage, IMAGE_CACHE_DIR};
@@ -372,6 +375,24 @@ struct CleanupConfig {
 struct FillOutcome {
     report: FillReport,
     cleanup: Option<JoinHandle<Result<CleanupReport>>>,
+    /// 既有標籤：存好後用 Admin API 補（完成時回傳狀態列文字）
+    tag_patch: Option<JoinHandle<String>>,
+}
+
+/// FILL_JS 回傳的一欄；標籤欄可能帶頁面加不進去的既有標籤
+#[derive(Debug, Deserialize)]
+struct RawFieldResult {
+    field: String,
+    ok: bool,
+    detail: String,
+    #[serde(default)]
+    manual_tags: Vec<String>,
+}
+
+/// 網頁填完後的結果：逐欄報告，加上背景補標籤工作（完成時回傳要顯示在狀態列的文字）
+pub struct FillDone {
+    pub report: FillReport,
+    pub later: Option<JoinHandle<String>>,
 }
 
 /// web-fill：先把商品圖片存進 `image_cache/`，再開新分頁到 Shopify「新增商品」頁，
@@ -382,7 +403,7 @@ pub async fn fill_new_product_page(
     browser: &Browser,
     product: &ListedProduct,
     progress: Progress<'_>,
-) -> Result<FillReport> {
+) -> Result<FillDone> {
     progress(step("準備圖片（有快取就不重新下載）"));
     // P6：使用者上傳的翻譯圖取代原圖，順序不變
     let replacements = crate::image_replace::replacements_for(&product.amazon_url).context("讀取上傳的翻譯圖失敗")?;
@@ -402,7 +423,7 @@ pub async fn fill_new_product_page(
     // 不等背景清理：放掉 JoinHandle 不會中止它，清理在分頁儲存／離開後自行完成，
     // 結果寫進 image_cache/upload_cleanup.log，筆數由 pending_cleanup_count 顯示
     drop(outcome.cleanup);
-    Ok(outcome.report)
+    Ok(FillDone { report: outcome.report, later: outcome.tag_patch })
 }
 
 async fn open_tab(browser: &Browser, params: CreateTargetParams) -> Result<Page> {
@@ -420,6 +441,8 @@ async fn fill_page(
     config: &CleanupConfig,
     progress: Progress<'_>,
 ) -> Result<FillOutcome> {
+    // 補既有標籤前要確認儲存的商品是這次建的（建立時間晚於這裡；L1 r1 問題 1）
+    let started = chrono::Local::now().fixed_offset();
     wait_new_product_page_ready(page, &config.new_product_url).await?;
     progress(step("填寫標題、描述、售價、重量、庫存"));
 
@@ -470,12 +493,23 @@ async fn fill_page(
         product_type: payload.product_type.clone(),
         tags: payload.tags.clone(),
     };
-    match eval_json::<Vec<FieldFillResult>>(page, &call_js(FILL_JS, &seo_only)?).await {
-        Ok(seo_fields) => fields.extend(seo_fields),
+    let mut manual_tags = Vec::new();
+    match eval_json::<Vec<RawFieldResult>>(page, &call_js(FILL_JS, &seo_only)?).await {
+        Ok(seo_fields) => {
+            for f in seo_fields {
+                manual_tags.extend(f.manual_tags);
+                fields.push(FieldFillResult { field: f.field, ok: f.ok, detail: f.detail });
+            }
+        }
         Err(e) => fields.push(failed_field("SEO", &format!("SEO 區塊填寫失敗：{:#}", e))),
     }
+    let tag_patch = (!manual_tags.is_empty())
+        .then(|| {
+            let target = tag_patch::Target { handle: handle.clone(), started };
+            tag_patch::spawn(page.clone(), config.new_product_url.clone(), manual_tags, target)
+        });
     let Some(upload) = upload else {
-        return Ok(FillOutcome { report: FillReport { fields }, cleanup: None });
+        return Ok(FillOutcome { report: FillReport { fields }, cleanup: None, tag_patch });
     };
     fields.push(upload.field.clone());
     if let Some(alt) = &upload.alt_field {
@@ -483,7 +517,7 @@ async fn fill_page(
     }
     let (cleanup_field, cleanup) = start_cleanup(page, &upload, config).await;
     fields.extend(cleanup_field);
-    Ok(FillOutcome { report: FillReport { fields }, cleanup })
+    Ok(FillOutcome { report: FillReport { fields }, cleanup, tag_patch })
 }
 
 /// 記下這次上傳的檔案並在背景盯住分頁；回傳「圖片清理」欄（沒有上傳就不列）
@@ -541,3 +575,7 @@ mod tests;
 #[cfg(test)]
 #[path = "web_fill_s3_tests.rs"]
 mod s3_tests;
+
+#[cfg(test)]
+#[path = "web_fill_layout_tests.rs"]
+mod layout_tests;

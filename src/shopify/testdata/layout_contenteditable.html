@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- 2026-12-11 實測的新增商品頁版面（測試用假頁）：標題在 s-internal-text-field 的 shadow root 裡，
+     描述是 contenteditable DIV（沒有 TinyMCE、沒有 textarea）。 -->
+<html><head><meta charset="utf-8"><title>layout contenteditable</title></head>
+<body>
+<s-internal-text-field name="title"></s-internal-text-field>
+<div id="product-description-rn" contenteditable="true" role="textbox"></div>
+<script>
+  const host = document.querySelector('s-internal-text-field[name="title"]');
+  host.attachShadow({ mode: "open" }).innerHTML = '<input type="text" name="title">';
+</script>
+</body></html>

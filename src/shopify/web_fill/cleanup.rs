@@ -109,7 +109,7 @@ pub(super) enum TabOutcome {
 }
 
 impl TabOutcome {
-    fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         match self {
             TabOutcome::Saved(gid) => format!("已儲存（{}）", gid),
             TabOutcome::ProductList => "回到商品列表（捨棄）".to_owned(),
@@ -245,7 +245,7 @@ async fn target_still_open(page: &Page) -> Option<bool> {
 }
 
 /// 等到自開分頁儲存、回到商品列表、導到其他頁面或關閉
-async fn wait_tab_done(page: &Page, new_product_url: &str) -> TabOutcome {
+pub(super) async fn wait_tab_done(page: &Page, new_product_url: &str) -> TabOutcome {
     let mut failures = 0;
     loop {
         sleep(TAB_POLL_INTERVAL).await;
