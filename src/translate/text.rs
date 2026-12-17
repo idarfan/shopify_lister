@@ -26,9 +26,9 @@ const INSTRUCTIONS: &str = "把下面三個資料區段裡的日文商品資料�
 4. 品牌、商品名稱的片假名要譯成中文，或改用該品牌的英文原名；譯文不可留下任何平假名或片假名。
 5. 空白的區段回傳空字串。只輸出譯文，不加任何說明。
 另外依 title 區段的原標題與三段原文，產出五個 SEO 欄位：
-6. title_zh：繁中商品標題（品牌＋品名＋關鍵規格），60 字以內。
-7. seo_title：搜尋結果標題，重要關鍵字在前，60 字以內，不可與 title_zh 整句相同（可多帶一個規格或用途詞）。
-8. seo_description：一到兩句完整句子（是什麼、給誰用、一個具體規格），70～160 字，不含價格與運費。
+6. title_zh：繁中商品標題，60 字以內。開頭放台灣一般消費者搜尋這類商品時最常打的叫法（通用品名或俗稱，例：「一氧化碳偵測器」，不寫日文直譯的「一酸化碳檢測器」；「化妝刷」不寫生造詞），後面接關鍵規格或用途。品牌可有可無：不是台灣人會拿來搜尋的品牌就不必放，要放也放在品名後面。
+7. seo_title：搜尋結果標題，同樣以一般消費者慣用的叫法開頭，60 字以內，不可與 title_zh 整句相同（可多帶一個規格或用途詞）。
+8. seo_description：一到兩句完整句子（是什麼、給誰用、一個具體規格），70～160 字，不含價格與運費。要自然帶到同一商品的另一個常見叫法，讓兩種搜尋詞都涵蓋（例：標題用「一氧化碳偵測器」，描述就寫到「一氧化碳警報器」）；這段也會放在商品說明開頭。
 9. handle_keywords：3～6 個小寫英文字以 - 連接（品牌英文名可用）。
 10. tags：5～8 個繁中標籤（品類、用途、材質、產地），每個 20 字以內、不重複。
 SEO 規則：只能用原文事實重組，不可新增功效宣稱；用台灣人搜尋的詞（例：「化妝刷」不用生造詞）；不可出現進貨來源字樣（Amazon、樂天等）；不可留假名或簡體字。";
@@ -119,6 +119,8 @@ pub struct TextOutcome {
     pub mismatches: Vec<&'static str>,
     /// SEO 產出驗證不合格的原因（合格或未呼叫時 None）；不合格走備援
     pub seo_error: Option<String>,
+    /// 三段都沿用、只補產生中文標題與 SEO
+    pub seo_only: bool,
     /// 呼叫失敗時的錯誤種類與訊息
     pub cli_error: Option<(ErrorKind, String)>,
     /// Claude 執行次數（含重試）與額度換算金額（Pro 方案不另收費）
@@ -146,6 +148,13 @@ impl TextOutcome {
             Some(e) => format!("（SEO 產出不合格、改用備援：{}）", e),
             None => String::new(),
         };
+        if self.seo_only {
+            let head = if self.seo_error.is_some() { "⚠️ 補產生中文標題與 SEO 未成功" } else { "✅ 已補產生中文標題與 SEO" };
+            return format!(
+                "{}{}；沿用既有翻譯 {} 段，未改動（Claude 執行 {} 次，額度約 US${:.2}，Pro 方案不另收費）",
+                head, seo_note, self.reused, self.attempts, self.cost_usd
+            );
+        }
         if self.failed > 0 {
             return format!(
                 "❌ 翻譯驗證未通過 {} 段、待審 {} 段{}{}（原因已存檔，可按「重翻」）",
@@ -173,6 +182,10 @@ struct Plan {
     todo: Vec<Todo>,
     reused: usize,
     mismatches: Vec<&'static str>,
+    /// 三段都沿用、但這件商品還沒有中文標題／SEO：只請 Claude 補產生 SEO，三段譯文不動
+    seo_only: bool,
+    /// seo_only 時給 Claude 當產 SEO 依據的原文（不存檔）
+    seo_context: Vec<(Section, String)>,
 }
 
 /// 網址 ASIN 與頁面 ASIN 都有、又不同時報錯，不翻譯（D3）
@@ -196,25 +209,32 @@ fn plan(conn: &Connection, job: &TextJob) -> anyhow::Result<Plan> {
 
     let mut todo = Vec::new();
     let mut reused = 0;
-    for (section, source) in split_sections(&job.description_text) {
-        let hash = source_hash(&source);
+    let sections = split_sections(&job.description_text);
+    for (section, source) in &sections {
+        let hash = source_hash(source);
         let still_valid = store::cached_section(conn, &product_key, section.key())?
             .is_some_and(|c| c.source_hash == hash && (c.status == "draft" || c.status == "approved"))
             && mismatches.is_empty();
         if still_valid && !job.force {
             reused += 1;
         } else {
-            todo.push(Todo { section, source, hash, keep_on_failure: still_valid });
+            todo.push(Todo { section: *section, source: source.clone(), hash, keep_on_failure: still_valid });
         }
     }
-    Ok(Plan { product_key, todo, reused, mismatches })
+    // 舊快取（SEO-2 之前翻的，或當次 SEO 不合格）沒有中文標題／SEO：三段沿用，另外補產生 SEO
+    let seo_only = todo.is_empty()
+        && !sections.is_empty()
+        && crate::db::product_seo_store::load_product_seo(conn, &product_key)?.is_none();
+    let seo_context = if seo_only { sections } else { Vec::new() };
+    Ok(Plan { product_key, todo, reused, mismatches, seo_only, seo_context })
 }
 
-fn build_prompt(todo: &[Todo], title: &str) -> String {
+fn build_prompt(plan: &Plan, title: &str) -> String {
     let mut blocks = vec![wrap_source("title", title)];
     blocks.extend(Section::ALL.iter().map(|s| {
-        let text = todo.iter().find(|t| t.section == *s).map_or("", |t| t.source.as_str());
-        wrap_source(s.key(), text)
+        let todo = plan.todo.iter().find(|t| t.section == *s).map(|t| t.source.as_str());
+        let context = plan.seo_context.iter().find(|(c, _)| c == s).map(|(_, src)| src.as_str());
+        wrap_source(s.key(), todo.or(context).unwrap_or(""))
     }));
     format!("{}\n\n{}", INSTRUCTIONS, blocks.join("\n"))
 }
@@ -301,13 +321,18 @@ pub async fn translate_text(
         let conn = open(db_path)?;
         plan(&conn, job).map_err(|e| format!("❌ 讀寫翻譯快取失敗：{:#}", e))?
     };
-    let mut outcome = TextOutcome { reused: plan.reused, mismatches: plan.mismatches.clone(), ..Default::default() };
-    if plan.todo.is_empty() {
+    let mut outcome =
+        TextOutcome { reused: plan.reused, mismatches: plan.mismatches.clone(), seo_only: plan.seo_only, ..Default::default() };
+    if plan.todo.is_empty() && !plan.seo_only {
         return Ok(outcome);
     }
-    on_status(format!("⏳ 正在請 Claude 翻譯商品文字（{} 段）...", plan.todo.len()));
+    on_status(if plan.seo_only {
+        "⏳ 這件商品還沒有中文標題與 SEO，正在請 Claude 補產生（已翻好的段落不動）...".to_owned()
+    } else {
+        format!("⏳ 正在請 Claude 翻譯商品文字（{} 段）...", plan.todo.len())
+    });
     outcome.called = true;
-    let result = call(config, &build_prompt(&plan.todo, &job.title), Some(TEXT_SCHEMA), parse_text_output).await;
+    let result = call(config, &build_prompt(&plan, &job.title), Some(TEXT_SCHEMA), parse_text_output).await;
     let conn = open(db_path)?;
     let saved = match result {
         Ok(ok) => {

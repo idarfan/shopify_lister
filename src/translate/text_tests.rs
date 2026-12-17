@@ -69,9 +69,20 @@ fn splits_three_sections_and_hashes_after_nfkc() {
 }
 
 #[test]
+fn seo_prompt_uses_common_search_terms_and_covers_two_names() {
+    // 使用者 2026-12-17：標題用一般消費者慣用的搜尋詞；標題一個叫法、描述另一個，兩個都覆蓋；品牌可有可無
+    assert!(INSTRUCTIONS.contains("一般消費者"), "標題開頭用台灣一般消費者搜尋慣用的叫法");
+    assert!(INSTRUCTIONS.contains("一氧化碳偵測器") && INSTRUCTIONS.contains("一氧化碳警報器"), "要有一個叫法放標題、另一個放描述的例子");
+    assert!(INSTRUCTIONS.contains("另一個常見叫法"), "seo_description 要帶到另一個叫法");
+    assert!(INSTRUCTIONS.contains("品牌可有可無"));
+    assert!(!INSTRUCTIONS.contains("title_zh：繁中商品標題（品牌＋品名＋關鍵規格）"), "不再要求品牌開頭");
+}
+
+#[test]
 fn prompt_sends_only_sections_to_translate() {
     let todo = vec![Todo { section: Section::Specs, source: "型番：X1".into(), hash: String::new(), keep_on_failure: false }];
-    let prompt = build_prompt(&todo, "原標題");
+    let plan = Plan { product_key: KEY.into(), todo, reused: 2, mismatches: vec![], seo_only: false, seo_context: vec![] };
+    let prompt = build_prompt(&plan, "原標題");
     assert!(prompt.contains("「万」一律寫成「萬」"));
     assert!(prompt.contains("<<<SOURCE_DATA name=\"specs\">>>\n型番：X1\n"));
     assert!(prompt.contains("<<<SOURCE_DATA name=\"features\">>>\n\n<<<END_SOURCE_DATA>>>"), "不用翻的段落送空白");
@@ -220,8 +231,31 @@ fn seo_row(sb: &Sandbox) -> Option<crate::db::product_seo_store::ProductSeo> {
     crate::db::product_seo_store::load_product_seo(&conn, KEY).unwrap()
 }
 
+fn delete_seo(sb: &Sandbox) {
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    crate::db::product_seo_store::delete_product_seo(&conn, KEY).unwrap();
+}
+
+/// 把三段都改成使用者審過的 approved＋人工修改譯文（SEO 補產生時不可被覆蓋）
+fn approve_with_edits(sb: &Sandbox) {
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    conn.execute("UPDATE translations SET status = 'approved', edited_translation = '人工改過：' || section WHERE product_key = ?1", [KEY])
+        .unwrap();
+}
+
+fn section_snapshot(sb: &Sandbox) -> Vec<(String, String, Option<String>, Option<String>)> {
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    let mut st = conn
+        .prepare("SELECT section, status, raw_translation, edited_translation FROM translations WHERE product_key = ?1 ORDER BY section")
+        .unwrap();
+    st.query_map([KEY], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
 #[tokio::test]
-async fn seo_output_saved_and_old_cache_without_seo_not_retranslated() {
+async fn seo_output_saved_and_missing_seo_is_filled_without_touching_sections() {
     let sb = Sandbox::new("seo2_saved");
     let cfg = sb.config(&good_body(), 5_000);
     let first = run(&sb, &cfg, &job(None, false)).await.unwrap();
@@ -229,15 +263,57 @@ async fn seo_output_saved_and_old_cache_without_seo_not_retranslated() {
     let seo = seo_row(&sb).expect("SEO 產出應存進 product_seo");
     assert_eq!(seo.title_zh, "BRITA 濾水壺 2.4L");
     assert_eq!(seo.tags.len(), 5);
-    // 舊快取相容：刪掉 SEO 列後再跑，三段沿用、不呼叫、不報錯（走備援）
-    {
-        let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
-        crate::db::product_seo_store::delete_product_seo(&conn, KEY).unwrap();
-    }
+    // 舊快取（三段都翻好、使用者審過也改過）卻沒有 SEO：要補產生 SEO，三段譯文一個字都不動
+    approve_with_edits(&sb);
+    delete_seo(&sb);
+    let before = section_snapshot(&sb);
     let second = run(&sb, &cfg, &job(None, false)).await.unwrap();
-    assert!(!second.called && second.seo_error.is_none());
-    assert_eq!(sb.calls(), 1, "舊翻譯不強制重翻");
+    assert!(second.called && second.seo_only, "沒有 SEO 要補呼叫一次");
+    assert_eq!((second.reused, second.drafts, second.failed), (3, 0, 0));
+    assert_eq!(sb.calls(), 2);
+    assert_eq!(section_snapshot(&sb), before, "三段譯文、狀態、人工修改都不可被覆蓋");
+    assert_eq!(seo_row(&sb).expect("SEO 應補上").seo_title, "BRITA 濾水壺 2.4L 家用推薦");
+    let line = second.status_line();
+    assert!(line.contains("中文標題") && line.contains("SEO") && line.contains("沿用既有翻譯 3 段"), "{}", line);
+    // 補好之後再跑：不再呼叫
+    let third = run(&sb, &cfg, &job(None, false)).await.unwrap();
+    assert!(!third.called);
+    assert_eq!(sb.calls(), 2);
+}
+
+#[tokio::test]
+async fn seo_only_prompt_carries_all_sections_as_context() {
+    let sb = Sandbox::new("seo_only_prompt");
+    let cfg = sb.config(&good_body(), 5_000);
+    run(&sb, &cfg, &job(None, false)).await.unwrap();
+    delete_seo(&sb);
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    let plan = plan(&conn, &job(None, false)).unwrap();
+    assert!(plan.todo.is_empty() && plan.seo_only);
+    let prompt = build_prompt(&plan, "ブリタ ポット型浄水器 2.4L");
+    for (section, source) in split_sections(SOURCE) {
+        assert!(prompt.contains(source.trim()), "{} 原文要給 Claude 當產 SEO 的依據", section.key());
+    }
+}
+
+#[tokio::test]
+async fn seo_only_invalid_or_failed_call_keeps_sections_and_reports() {
+    let sb = Sandbox::new("seo_only_bad");
+    let cfg = sb.config(&good_body(), 5_000);
+    run(&sb, &cfg, &job(None, false)).await.unwrap();
+    approve_with_edits(&sb);
+    delete_seo(&sb);
+    let before = section_snapshot(&sb);
+    let bad = envelope("亂翻", "亂翻", "亂翻").replace("BRITA 濾水壺 2.4L 家用推薦", "Amazon 熱銷濾水壺");
+    let outcome = run(&sb, &sb.config(&echo(&bad), 5_000), &job(None, false)).await.unwrap();
+    assert!(outcome.seo_only && outcome.seo_error.is_some());
+    assert!(outcome.status_line().contains("改用備援"), "{}", outcome.status_line());
+    assert_eq!(section_snapshot(&sb), before, "SEO 不合格也不可動到三段");
     assert!(seo_row(&sb).is_none());
+    // 呼叫失敗也一樣不動三段
+    let failed = run(&sb, &sb.config("echo 'segfault' >&2\nexit 2", 5_000), &job(None, false)).await.unwrap();
+    assert!(failed.cli_error.is_some());
+    assert_eq!(section_snapshot(&sb), before);
 }
 
 #[tokio::test]
@@ -252,4 +328,35 @@ async fn invalid_seo_marked_failed_and_falls_back() {
     assert!(outcome.seo_error.as_deref().unwrap().contains("進貨來源"), "{:?}", outcome.seo_error);
     assert!(outcome.status_line().contains("改用備援"));
     assert!(seo_row(&sb).is_none(), "不合格不存 product_seo，61 欄走備援");
+}
+
+#[tokio::test]
+#[ignore = "真實呼叫 claude（wsl.exe），會用到 Pro 額度；SEO_E2E_DB＝使用者資料庫的複本，SEO_E2E_URL＝商品網址"]
+async fn e2e_seo_only_fills_title_and_seo_for_old_cache() {
+    let db = std::path::PathBuf::from(std::env::var("SEO_E2E_DB").expect("要設 SEO_E2E_DB（複本）"));
+    let url = std::env::var("SEO_E2E_URL").expect("要設 SEO_E2E_URL");
+    let conn = crate::db::open_db(&db).unwrap();
+    let (title, description_text): (String, String) = conn
+        .query_row("SELECT title, description_text FROM scrape_cache WHERE normalized_url = ?1", [&url], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("複本裡要有這個網址的抓取快取");
+    let snapshot = |conn: &rusqlite::Connection| -> Vec<(String, String, String)> {
+        let mut st = conn
+            .prepare("SELECT section, status, coalesce(edited_translation, raw_translation, '') FROM translations WHERE product_key = ?1 ORDER BY section")
+            .unwrap();
+        st.query_map([&url], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let before = snapshot(&conn);
+    println!("開始前 product_seo：{:?}", crate::db::product_seo_store::load_product_seo(&conn, &url).unwrap());
+    drop(conn);
+    let job = TextJob { source_url: url.clone(), title, description_text, ids: None, force: false };
+    let outcome = translate_text(&db, &CliConfig::wsl_default(), &job, |s| println!("status: {}", s)).await.unwrap();
+    println!("狀態列：{}", outcome.status_line());
+    let conn = crate::db::open_db(&db).unwrap();
+    let seo = crate::db::product_seo_store::load_product_seo(&conn, &url).unwrap();
+    println!("補產生的 SEO：{:#?}", seo);
+    let after = snapshot(&conn);
+    println!("三段譯文前後相同：{}", before == after);
+    assert!(outcome.seo_only && outcome.called);
+    assert_eq!(before, after, "三段譯文不可被動到");
+    assert!(seo.is_some(), "SEO 應補上：{}", outcome.status_line());
 }
