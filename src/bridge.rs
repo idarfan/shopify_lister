@@ -175,10 +175,14 @@ pub fn spawn_worker(cmd_rx: Receiver<WorkerCmd>, msg_tx: Sender<WorkerMsg>) {
                     }
                     WorkerCmd::RelistShopify { product } => {
                         let _ = msg_tx.send(WorkerMsg::Status(
-                            "⏳ 正在重新匯出修改後的 Shopify 官方標準 CSV...".to_owned(),
+                            "⏳ 正在核對商店裡的網址代碼，再重新匯出 Shopify 官方標準 CSV...".to_owned(),
                         ));
                         let note = image_replace::csv_note(&product.amazon_url).unwrap_or_default();
-                        let res = export_csv(browser, product, true).await.map(|(p, msg)| (p, msg + &note));
+                        // 先到商店核對網址代碼（只讀）；找不到就不匯出，避免變成重複商品
+                        let res = match crate::shopify::check_relist_target(&product).await {
+                            Ok(checked) => export_csv(browser, product, true).await.map(|(p, msg)| (p, msg + &checked + &note)),
+                            Err(why) => Err(why),
+                        };
                         let _ = msg_tx.send(WorkerMsg::Relisted(res));
                     }
                     WorkerCmd::FillXPost { product_key, text, images, max_image_bytes } => {

@@ -50,6 +50,7 @@ const S = {
   editingTitle: null,       // original_title_for_delete
   scrapedTitle: "",         // 抓到的日文原標題（標題自動帶入比對用）
   autoTitle: "",            // 上次自動帶入的 title_zh
+  scrapedDescription: null, // 抓到的原文描述（已送出譯文自動帶入比對用；null＝不自動帶）
   statusText: "正在連接 127.0.0.1:9222 Chrome...",
   rateStatus: "正在取得即時日幣匯率...",
   pendingCleanup: null,     // {ok:true,count} | {ok:false,error}
@@ -131,6 +132,7 @@ function forgetLoaded() {
 function clearProductData() {
   S.title = "";
   S.description = "";
+  S.scrapedDescription = null;
   S.priceJpy = 0;
   S.weightKg = 0.5;
   S.imageUrls = [];
@@ -344,7 +346,7 @@ function renderSubmitRow() {
   const canSubmit = !S.isBusy && !urlChanged() && S.title.trim() !== "";
   const row = $("submit-row");
   if (S.editingId && S.editingTitle) {
-    row.innerHTML = `<button type="button" class="btn btn-relist btn-big" id="btn-relist" ${canSubmit ? "" : "disabled"}>📥 重新匯出 Shopify CSV（匯入時勾選覆寫同 Handle 商品）</button>`;
+    row.innerHTML = /* trusted：canSubmit 是內部布林值 */ `<button type="button" class="btn btn-relist btn-big" id="btn-relist" ${canSubmit ? "" : "disabled"}>📥 重新匯出 Shopify CSV（匯入時勾選覆寫同 Handle 商品）</button>`;
     $("btn-relist").addEventListener("click", relist);
   } else {
     row.innerHTML = `
@@ -480,7 +482,7 @@ async function refreshFields61() {
     const v = await invoke("fields61", {
       title: S.title, description: S.description, totalTwd: S.totalTwd,
       weightKg: S.weightKg, imageUrls: S.imageUrls, amazonUrl: S.url,
-      overrides: S.overrides,
+      overrides: S.overrides, listedId: S.editingId,
     });
     if (seq !== fieldsSeq) return;
     S.fields61 = v;
@@ -839,6 +841,7 @@ function resetEditor() {
   S.lastAutoScrapedUrl = "";
   S.title = "";
   S.description = "";
+  S.scrapedDescription = null;
   S.priceJpy = 0;
   S.multiplier = 1.3;
   S.weightKg = 0.5;
@@ -864,6 +867,7 @@ function loadIntoEditor(item) {
   S.lastAutoScrapedUrl = item.amazon_url;
   S.title = item.title;
   S.description = item.description_text;
+  S.scrapedDescription = null; // 編輯已存商品：不自動換描述
   S.priceJpy = item.price_jpy;
   S.rate = item.jpy_to_twd_rate;
   S.multiplier = item.multiplier;
@@ -977,6 +981,7 @@ async function onWorkerMsg(p) {
         S.scrapedTitle = p.product.title;
         S.autoTitle = "";
         S.description = p.product.description_text;
+        S.scrapedDescription = p.product.description_text;
         S.priceJpy = p.product.price_jpy;
         S.weightKg = p.product.weight_kg;
         S.originalImageUrls = [...p.product.image_urls];
@@ -1086,6 +1091,21 @@ async function onWorkerMsg(p) {
           syncEditorInputs();
         }
       } catch (_) { /* 忽略，61 欄走備援 */ }
+      // 使用者 2026-12-17：已送出過的譯文自動帶入產品描述（描述還是抓下來的原文才換；使用者改過不覆蓋）
+      try {
+        const ad = await invoke("approved_description", { url: S.url });
+        if (ad && ad.ok && ad.markdown && S.description === S.scrapedDescription) {
+          S.description = ad.markdown;
+          syncEditorInputs();
+          refreshPricing();
+          window.App.markDescriptionSaved();
+          setStatus(`${p.text}　✅ 已送出過的中文譯文已帶入產品描述`);
+        } else if (ad && !ad.ok) {
+          setStatus(`${p.text}　⚠️ 讀取已送出的譯文失敗：${ad.error}`);
+        }
+      } catch (e) {
+        setStatus(`${p.text}　⚠️ 讀取已送出的譯文失敗：${e}`);
+      }
       refreshFields61();
       refreshTranslateButtons();
       renderButtons();

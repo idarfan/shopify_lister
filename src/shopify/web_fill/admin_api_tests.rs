@@ -96,3 +96,12 @@ fn product_identity_is_read_or_error() {
     assert!(parse_product_identity(&json!({"data": {"product": null}})).is_err(), "商品不存在不可當成通過");
     assert!(parse_product_identity(&json!({"data": {"product": {"handle": "x"}}})).is_err());
 }
+
+#[test]
+fn product_by_handle_found_missing_or_bad_reply() {
+    let found = json!({"data": {"productByIdentifier": {"id": "gid://shopify/Product/1", "status": "DRAFT"}}});
+    assert_eq!(parse_product_by_handle(&found).unwrap().as_deref(), Some("DRAFT"));
+    let missing = json!({"data": {"productByIdentifier": null}});
+    assert_eq!(parse_product_by_handle(&missing).unwrap(), None);
+    assert!(parse_product_by_handle(&json!({"errors": [{"message": "x"}]})).is_err(), "回應格式不符不可當成找不到");
+}

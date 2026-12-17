@@ -1,4 +1,5 @@
 pub mod image_text_store;
+pub mod listed_handle_store;
 pub mod product_seo_store;
 pub mod translation_store;
 pub mod x_posts_store;
@@ -58,6 +59,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
         "ALTER TABLE listed_products ADD COLUMN field_overrides_json TEXT NOT NULL DEFAULT '{}'",
         [],
     );
+    listed_handle_store::migrate(conn);
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS scrape_cache (
@@ -250,7 +252,10 @@ pub fn save_cached_rate(rate: f64) {
 }
 
 pub fn get_all_products() -> Result<Vec<ListedProduct>> {
-    let conn = open_connection()?;
+    get_all_products_in(&open_connection()?)
+}
+
+pub(crate) fn get_all_products_in(conn: &Connection) -> Result<Vec<ListedProduct>> {
     let mut stmt = conn.prepare(
         "SELECT id, amazon_url, title, description_text, price_jpy, jpy_to_twd_rate,
                 multiplier, weight_kg, forwarding_fee_twd, domestic_shipping_twd,
@@ -295,7 +300,7 @@ pub fn upsert_product(item: &ListedProduct) -> Result<()> {
     upsert_product_in(&open_connection()?, item)
 }
 
-fn upsert_product_in(conn: &Connection, item: &ListedProduct) -> Result<()> {
+pub(crate) fn upsert_product_in(conn: &Connection, item: &ListedProduct) -> Result<()> {
     let urls_json = serde_json::to_string(&item.image_urls)?;
     let overrides_json = serde_json::to_string(&item.shopify_field_overrides)?;
 

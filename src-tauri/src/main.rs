@@ -197,6 +197,7 @@ fn pricing(
 
 /// Shopify 61 欄預填／編輯總覽
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // 參數就是前端傳來的欄位，與 models::build_shopify_61_fields_with_seo 同理
 fn fields61(
     title: String,
     description: String,
@@ -205,12 +206,24 @@ fn fields61(
     image_urls: Vec<String>,
     amazon_url: String,
     overrides: BTreeMap<usize, String>,
+    listed_id: Option<String>,
 ) -> Value {
     // SEO 翻譯產出＋圖片標題譯文（與 CSV、網頁填寫同一份，alt 預覽一致）
-    let seo = open_db(Path::new(DB_PATH))
-        .map(|conn| shopify_lister::db::product_seo_store::seo_inputs(&conn, &amazon_url, &image_urls))
+    let conn = open_db(Path::new(DB_PATH));
+    let seo = conn
+        .as_ref()
+        .map(|c| shopify_lister::db::product_seo_store::seo_inputs(c, &amazon_url, &image_urls))
         .unwrap_or_default();
+    // 編輯已上架商品：#01 顯示存下來的網址代碼（與重新上架一致）
+    let stored = match (&conn, &listed_id) {
+        (Ok(c), Some(id)) => shopify_lister::db::listed_handle_store::listed_handle(c, id).ok().flatten(),
+        _ => None,
+    };
+    // 使用者自己沒覆寫 #01、是套用存下的網址代碼：狀態顯示自動帶入，不出現「還原」（還原也改不掉）
+    let stored_applied = stored.is_some() && overrides.get(&1).is_none_or(|v| v.trim().is_empty());
+    let overrides = shopify_lister::db::listed_handle_store::overrides_with_stored_handle(&overrides, stored.as_deref());
     let rows = build_shopify_61_fields_with_seo(&title, &description, total_twd, weight_kg, &image_urls, &amazon_url, &overrides, &seo);
+    let from_store = |index: usize| stored_applied && index == 1;
     json!({
         "rows": rows.iter().map(|r| json!({
             "index": r.index,
@@ -218,8 +231,8 @@ fn fields61(
             "field_name": r.field_name,
             "default_value": r.default_value,
             "value": r.value,
-            "is_custom": r.is_custom,
-            "is_overridden": r.is_overridden,
+            "is_custom": r.is_custom && !from_store(r.index),
+            "is_overridden": r.is_overridden && !from_store(r.index),
         })).collect::<Vec<_>>(),
         "populated": rows.iter().filter(|r| !r.value.is_empty()).count(),
     })
@@ -413,6 +426,11 @@ fn created_payload(kind: &str, res: Result<(ListedProduct, String), String>) -> 
     match res {
         Ok((saved, msg)) => {
             let _ = upsert_product(&saved);
+            // 記下網址代碼，之後「重新上架」用同一個（已存過不換）
+            let msg = match shopify_lister::shopify::remember_listed_handle(&saved) {
+                Ok(_) => msg,
+                Err(e) => format!("{}　⚠️ 網址代碼沒存成功（重新上架前請先確認）：{:#}", msg, e),
+            };
             json!({
                 "type": kind, "ok": true,
                 "product": dto::listed_json(&saved),
@@ -485,6 +503,7 @@ fn main() {
             review_cmds::review_upload,
             review_cmds::review_pick_upload,
             review_cmds::review_submit,
+            review_cmds::approved_description,
             review_cmds::review_rerender,
             review_cmds::copy_image,
             post_cmds::post_gate,

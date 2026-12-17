@@ -7,6 +7,11 @@
 //! 既有標籤頁面加不進去，使用者自己按儲存後由 `tag_patch` 用 Admin API 補上。
 
 mod admin_api;
+
+/// 重新上架前核對：商店裡有沒有這個網址代碼的商品（只讀）；回傳狀態（ACTIVE／DRAFT／ARCHIVED）或 None
+pub(crate) async fn store_product_status(handle: &str) -> anyhow::Result<Option<String>> {
+    admin_api::AdminApi::from_env().await?.product_status_by_handle(handle).await
+}
 mod cleanup;
 mod file_ids;
 mod images;

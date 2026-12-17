@@ -396,6 +396,17 @@ pub fn review_submit(
     }
 }
 
+/// 載入時：每段譯文都已送出就回傳要帶入產品描述的說明（沒有就 null）
+#[tauri::command]
+pub fn approved_description(url: String) -> Value {
+    let key = normalize_amazon_url(&url);
+    match open_db(Path::new(DB_PATH)).map_err(|e| format!("{:#}", e)).and_then(|c| review::approved_description(&c, &key)) {
+        Ok(Some(markdown)) => json!({ "ok": true, "markdown": markdown }),
+        Ok(None) => json!({ "ok": true, "markdown": null }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
 /// 「🖼 重畫這張圖」：背景執行，做完 emit `rerender-done`（image_id、note）
 #[tauri::command]
 pub fn review_rerender(

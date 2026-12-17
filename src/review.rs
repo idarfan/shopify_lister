@@ -302,6 +302,17 @@ pub fn submit(conn: &Connection, product_key: &str) -> Result<String, String> {
     Ok(compose_description(&refs))
 }
 
+/// 載入時自動帶入（使用者 2026-12-17 裁示）：每段都已送出（approved）才回傳說明，內容與按「送出」相同；
+/// 有一段沒送出或送出後又改過就回 None，維持要到翻譯審閱按送出
+pub fn approved_description(conn: &Connection, product_key: &str) -> Result<Option<String>, String> {
+    let rows = load_sections(conn, product_key).map_err(|e| format!("{:#}", e))?;
+    if rows.is_empty() || rows.iter().any(|r| r.status != "approved") {
+        return Ok(None);
+    }
+    let refs: Vec<&SectionRow> = rows.iter().collect();
+    Ok(Some(compose_description(&refs)))
+}
+
 #[cfg(test)]
 #[path = "review_tests.rs"]
 mod tests;

@@ -81,7 +81,7 @@ fn seo_prompt_uses_common_search_terms_and_covers_two_names() {
 #[test]
 fn prompt_sends_only_sections_to_translate() {
     let todo = vec![Todo { section: Section::Specs, source: "型番：X1".into(), hash: String::new(), keep_on_failure: false }];
-    let plan = Plan { product_key: KEY.into(), todo, reused: 2, mismatches: vec![], seo_only: false, seo_context: vec![] };
+    let plan = Plan { product_key: KEY.into(), todo, reused: 2, mismatches: vec![], seo_only: false, seo_context: vec![], seo_skipped_today: false };
     let prompt = build_prompt(&plan, "原標題");
     assert!(prompt.contains("「万」一律寫成「萬」"));
     assert!(prompt.contains("<<<SOURCE_DATA name=\"specs\">>>\n型番：X1\n"));
@@ -310,7 +310,11 @@ async fn seo_only_invalid_or_failed_call_keeps_sections_and_reports() {
     assert!(outcome.status_line().contains("改用備援"), "{}", outcome.status_line());
     assert_eq!(section_snapshot(&sb), before, "SEO 不合格也不可動到三段");
     assert!(seo_row(&sb).is_none());
-    // 呼叫失敗也一樣不動三段
+    // 呼叫失敗也一樣不動三段（先清掉當天失敗紀錄，否則今天不會再自動試）
+    crate::db::open_db(&sb.root.join("t.db"))
+        .unwrap()
+        .execute("DELETE FROM app_kv_cache WHERE k LIKE 'seo_only_failed:%'", [])
+        .unwrap();
     let failed = run(&sb, &sb.config("echo 'segfault' >&2\nexit 2", 5_000), &job(None, false)).await.unwrap();
     assert!(failed.cli_error.is_some());
     assert_eq!(section_snapshot(&sb), before);
@@ -359,4 +363,63 @@ async fn e2e_seo_only_fills_title_and_seo_for_old_cache() {
     assert!(outcome.seo_only && outcome.called);
     assert_eq!(before, after, "三段譯文不可被動到");
     assert!(seo.is_some(), "SEO 應補上：{}", outcome.status_line());
+}
+
+#[tokio::test]
+async fn failed_seo_only_is_not_retried_automatically_the_same_day() {
+    // 使用者 2026-12-17（S1 審查質詢 1）：補產生失敗，同一件商品當天只自動試一次，之後要按「重翻」
+    let sb = Sandbox::new("seo_only_once_a_day");
+    run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
+    delete_seo(&sb);
+    let failing = sb.config("echo 'segfault' >&2\nexit 2", 5_000);
+    let first = run(&sb, &failing, &job(None, false)).await.unwrap();
+    assert!(first.seo_only && first.cli_error.is_some());
+    let calls_after_fail = sb.calls();
+    // 同一天再載入：不呼叫，狀態列說明要按重翻
+    let second = run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
+    assert!(!second.called, "當天失敗過就不再自動呼叫");
+    assert_eq!(sb.calls(), calls_after_fail);
+    assert!(second.status_line().contains("重翻"), "{}", second.status_line());
+    assert!(second.seo_skipped_today && !second.seo_only);
+    // 按「重翻」（force）不受限制，照樣呼叫
+    let mut forced = job(None, true);
+    forced.force = true;
+    let manual = run(&sb, &sb.config("echo 'segfault' >&2\nexit 2", 5_000), &forced).await.unwrap();
+    assert!(manual.called, "手動重翻不受當天限制");
+    // 換一天（把紀錄改成昨天）：再自動試一次，成功後清掉紀錄
+    {
+        let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+        conn.execute("UPDATE app_kv_cache SET v = '2000-01-01' WHERE k = ?1", [format!("seo_only_failed:{}", KEY)]).unwrap();
+    }
+    let next_day = run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
+    assert!(next_day.seo_only && next_day.called && next_day.seo_error.is_none());
+    assert!(seo_row(&sb).is_some());
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    let left: i64 = conn.query_row("SELECT count(*) FROM app_kv_cache WHERE k LIKE 'seo_only_failed:%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0, "成功後清掉失敗紀錄");
+}
+
+#[tokio::test]
+async fn invalid_seo_counts_as_failure_for_the_day() {
+    let sb = Sandbox::new("seo_only_invalid_once");
+    run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
+    delete_seo(&sb);
+    let bad = envelope("亂翻", "亂翻", "亂翻").replace("BRITA 濾水壺 2.4L 家用推薦", "Amazon 熱銷濾水壺");
+    let first = run(&sb, &sb.config(&echo(&bad), 5_000), &job(None, false)).await.unwrap();
+    assert!(first.seo_only && first.seo_error.is_some());
+    let second = run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
+    assert!(!second.called, "SEO 不合格也算失敗，當天不再自動試");
+}
+
+#[tokio::test]
+async fn offline_failure_does_not_use_up_the_daily_try() {
+    // 使用者 2026-12-17（S2 r1 質詢 4）：斷線沒花額度，不算當天那一次，下次載入照樣自動試
+    let sb = Sandbox::new("seo_only_offline");
+    run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
+    delete_seo(&sb);
+    let offline = run(&sb, &sb.config(&echo(OFFLINE), 5_000), &job(None, false)).await.unwrap();
+    assert!(offline.seo_only && matches!(offline.cli_error, Some((ErrorKind::Offline, _))), "{:?}", offline.cli_error);
+    let again = run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
+    assert!(again.called && again.seo_only && again.seo_error.is_none(), "斷線後同一天再載入要再試");
+    assert!(seo_row(&sb).is_some());
 }

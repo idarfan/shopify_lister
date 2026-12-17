@@ -230,6 +230,13 @@ impl AdminApi {
     }
 
     /// 商品的 handle 與建立時間（tagsAdd 前確認是這次填的商品；L1 r1 問題 1）
+    /// 用網址代碼找商店裡的商品（草稿、封存也找得到）；找不到回 None
+    pub async fn product_status_by_handle(&self, handle: &str) -> Result<Option<String>> {
+        let q = "query($h: String!) { productByIdentifier(identifier: { handle: $h }) { id status } }";
+        let body = self.graphql(q, json!({ "h": handle })).await?;
+        parse_product_by_handle(&body)
+    }
+
     pub async fn product_identity(&self, product_gid: &str) -> Result<(String, String)> {
         let q = "query($id: ID!) { product(id: $id) { handle createdAt } }";
         let body = self.graphql(q, json!({ "id": product_gid })).await?;
@@ -252,6 +259,15 @@ pub(crate) fn parse_tags_add(body: &Value) -> Result<()> {
         return Err(anyhow!("tagsAdd 失敗：{}", Value::Array(errs.clone())));
     }
     Ok(())
+}
+
+/// 回應裡的商品狀態；`productByIdentifier` 是 null＝商店裡沒有；格式不符報錯（不可當成沒有）
+pub(crate) fn parse_product_by_handle(body: &Value) -> Result<Option<String>> {
+    match body.pointer("/data/productByIdentifier") {
+        Some(Value::Null) => Ok(None),
+        Some(p) => p["status"].as_str().map(|s| Some(s.to_owned())).ok_or_else(|| anyhow!("商品回應格式不符：{}", body)),
+        None => Err(anyhow!("查商品失敗（回應格式不符）：{}", body)),
+    }
 }
 
 pub(crate) fn parse_product_identity(body: &Value) -> Result<(String, String)> {

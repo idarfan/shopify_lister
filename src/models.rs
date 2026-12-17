@@ -245,7 +245,26 @@ fn stable_hash(text: &str) -> String {
     format!("{:012x}", h & 0xffff_ffff_ffff)
 }
 
-/// Handle 穩定產生（SEO 規格第 3 節）：ASIN → handle_keywords → 品牌+型號 → 標題英數字 → 來源網址雜湊
+/// 英文關鍵字截到能接上 `-<asin>` 且總長 ≤60（不切半個字）
+fn keywords_with_asin(keywords: &[String], asin: &[String]) -> String {
+    let suffix = asin.join("-");
+    let room = 60usize.saturating_sub(suffix.len() + 1);
+    let mut head = String::new();
+    for part in keywords {
+        let next = if head.is_empty() { part.len() } else { head.len() + 1 + part.len() };
+        if next > room {
+            break;
+        }
+        if !head.is_empty() {
+            head.push('-');
+        }
+        head.push_str(part);
+    }
+    if head.is_empty() { format!("jp-{}", suffix) } else { format!("{}-{}", head, suffix) }
+}
+
+/// Handle 穩定產生（SEO 規格第 3 節；2026-12-17 使用者裁示）：
+/// ASIN＋handle_keywords → jp-ASIN → handle_keywords → 品牌+型號 → 標題英數字 → 來源網址雜湊
 pub fn generate_handle_with(
     title: &str,
     asin: Option<&str>,
@@ -254,8 +273,12 @@ pub fn generate_handle_with(
     handle_keywords: Option<&str>,
     source_url: &str,
 ) -> String {
+    let keyword_parts = handle_keywords.map(slug_parts).unwrap_or_default();
     if let Some(asin) = asin.map(str::trim).filter(|a| !a.is_empty()) {
         let parts = slug_parts(asin);
+        if !parts.is_empty() && !keyword_parts.is_empty() {
+            return keywords_with_asin(&keyword_parts, &parts);
+        }
         if !parts.is_empty() {
             return join_handle_parts(&[vec!["jp".to_owned()], parts].concat());
         }
@@ -942,6 +965,20 @@ mod seo_tests {
     }
 
     #[test]
+    fn handle_keywords_plus_asin_when_both_exist() {
+        // 使用者 2026-12-17：英文關鍵字＋ASIN（有利搜尋、網址仍固定）；沒有關鍵字才 jp-ASIN
+        let h = generate_handle_with("標題", Some("B0HFJBNHFL"), "", None, Some("bear-spray-repellent-outdoor-hiking"), "");
+        assert_eq!(h, "bear-spray-repellent-outdoor-hiking-b0hfjbnhfl");
+        // 太長時截關鍵字、ASIN 一定保留，總長 ≤60、不切半個字
+        let long = generate_handle_with("", Some("B0G2HHNF2D"), "", None, Some("sensereo-bastion-carbon-monoxide-detector-camping-outdoor"), "");
+        assert!(long.len() <= 60 && long.ends_with("-b0g2hhnf2d"), "{}", long);
+        assert_eq!(long, "sensereo-bastion-carbon-monoxide-detector-camping-b0g2hhnf2d");
+        // 關鍵字是空的或沒有英數字 → 退回 jp-ASIN
+        assert_eq!(generate_handle_with("", Some("B0HFJBNHFL"), "", None, Some("  "), ""), "jp-b0hfjbnhfl");
+        assert_eq!(generate_handle_with("", Some("B0HFJBNHFL"), "", None, Some("防熊"), ""), "jp-b0hfjbnhfl");
+    }
+
+    #[test]
     fn handle_keywords_then_brand_model_then_title_then_hash() {
         assert_eq!(generate_handle_with("標題", None, "Brand", Some("X-1"), Some("water bottle 500ml"), ""), "water-bottle-500ml");
         assert_eq!(generate_handle_with("標題", None, "PYKES PEAK", Some("PP-300"), None, ""), "pykes-peak-pp-300");
@@ -1024,13 +1061,13 @@ mod seo_tests {
         assert_eq!(get(7), "鈦杯, 露營");
         assert_eq!(get(44), "鈦杯 300ml 露營推薦");
         assert_eq!(get(45), "翻譯產出的 SEO 描述。");
-        // 有 ASIN 時仍以 ASIN 為準；覆寫仍優先於翻譯產出
+        // 有 ASIN 時是關鍵字＋ASIN（2026-12-17 使用者裁示）；覆寫仍優先於翻譯產出
         let mut ov = BTreeMap::new();
         ov.insert(44, "覆寫標題".to_owned());
         let fields = build_shopify_61_fields_with_seo(
             "鈦杯", "", 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &ov, &seo,
         );
-        assert_eq!(fields[0].value, "jp-b0abc12345");
+        assert_eq!(fields[0].value, "titanium-cup-300ml-b0abc12345");
         assert_eq!(fields[43].value, "覆寫標題");
     }
 

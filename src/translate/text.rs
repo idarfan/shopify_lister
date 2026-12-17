@@ -10,7 +10,7 @@ use super::validate::{normalize, validate_text, Finding, Rule};
 use crate::db::translation_store::{self as store, TranslationRecord};
 use crate::models::{asin_from_url, normalize_amazon_url, ProductIds};
 use anyhow::Context;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -121,6 +121,8 @@ pub struct TextOutcome {
     pub seo_error: Option<String>,
     /// 三段都沿用、只補產生中文標題與 SEO
     pub seo_only: bool,
+    /// 缺 SEO，但今天自動補產生已失敗過：不再自動試（使用者 2026-12-17 裁示），要按「重翻」
+    pub seo_skipped_today: bool,
     /// 呼叫失敗時的錯誤種類與訊息
     pub cli_error: Option<(ErrorKind, String)>,
     /// Claude 執行次數（含重試）與額度換算金額（Pro 方案不另收費）
@@ -140,6 +142,12 @@ impl TextOutcome {
                 ErrorKind::Offline => format!("⚠️ 目前無法連線，商品文字待翻譯（已存成 pending）：{}", message),
                 _ => format!("❌ 翻譯失敗{}：{}", changed, message),
             };
+        }
+        if !self.called && self.seo_skipped_today {
+            return format!(
+                "♻️ 沿用既有翻譯 {} 段；今天補產生中文標題與 SEO 已失敗過，不再自動試，要再試請按「重翻」",
+                self.reused
+            );
         }
         if !self.called {
             return format!("♻️ 沿用既有翻譯 {} 段（原文與識別值都沒變，未呼叫 Claude）", self.reused);
@@ -186,6 +194,36 @@ struct Plan {
     seo_only: bool,
     /// seo_only 時給 Claude 當產 SEO 依據的原文（不存檔）
     seo_context: Vec<(Section, String)>,
+    seo_skipped_today: bool,
+}
+
+/// 補產生 SEO 失敗紀錄（app_kv_cache，值＝當地日期）；同一件商品當天只自動試一次
+fn seo_fail_key(product_key: &str) -> String {
+    format!("seo_only_failed:{}", product_key)
+}
+
+fn seo_failed_today(conn: &Connection, product_key: &str) -> anyhow::Result<bool> {
+    let hit = conn
+        .query_row(
+            "SELECT 1 FROM app_kv_cache WHERE k = ?1 AND v = date('now', 'localtime')",
+            [seo_fail_key(product_key)],
+            |_| Ok(()),
+        )
+        .optional()?;
+    Ok(hit.is_some())
+}
+
+fn record_seo_result(conn: &Connection, product_key: &str, failed: bool) -> anyhow::Result<()> {
+    if failed {
+        conn.execute(
+            "INSERT INTO app_kv_cache (k, v, updated_at) VALUES (?1, date('now', 'localtime'), datetime('now'))
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at",
+            [seo_fail_key(product_key)],
+        )?;
+    } else {
+        conn.execute("DELETE FROM app_kv_cache WHERE k = ?1", [seo_fail_key(product_key)])?;
+    }
+    Ok(())
 }
 
 /// 網址 ASIN 與頁面 ASIN 都有、又不同時報錯，不翻譯（D3）
@@ -222,11 +260,13 @@ fn plan(conn: &Connection, job: &TextJob) -> anyhow::Result<Plan> {
         }
     }
     // 舊快取（SEO-2 之前翻的，或當次 SEO 不合格）沒有中文標題／SEO：三段沿用，另外補產生 SEO
-    let seo_only = todo.is_empty()
+    let seo_missing = todo.is_empty()
         && !sections.is_empty()
         && crate::db::product_seo_store::load_product_seo(conn, &product_key)?.is_none();
+    let seo_skipped_today = seo_missing && seo_failed_today(conn, &product_key)?;
+    let seo_only = seo_missing && !seo_skipped_today;
     let seo_context = if seo_only { sections } else { Vec::new() };
-    Ok(Plan { product_key, todo, reused, mismatches, seo_only, seo_context })
+    Ok(Plan { product_key, todo, reused, mismatches, seo_only, seo_context, seo_skipped_today })
 }
 
 fn build_prompt(plan: &Plan, title: &str) -> String {
@@ -322,7 +362,10 @@ pub async fn translate_text(
         plan(&conn, job).map_err(|e| format!("❌ 讀寫翻譯快取失敗：{:#}", e))?
     };
     let mut outcome =
-        TextOutcome { reused: plan.reused, mismatches: plan.mismatches.clone(), seo_only: plan.seo_only, ..Default::default() };
+        TextOutcome { reused: plan.reused, mismatches: plan.mismatches.clone(), seo_only: plan.seo_only,
+        seo_skipped_today: plan.seo_skipped_today,
+        ..Default::default()
+    };
     if plan.todo.is_empty() && !plan.seo_only {
         return Ok(outcome);
     }
@@ -353,6 +396,14 @@ pub async fn translate_text(
         }
     };
     saved.context("翻譯結果存檔失敗").map_err(|e| format!("❌ {:#}", e))?;
+    // 斷線沒花額度，不算當天那一次（S2 r1 質詢 4，使用者裁示）
+    let offline = matches!(outcome.cli_error, Some((ErrorKind::Offline, _)));
+    if !offline && (plan.seo_only || (outcome.cli_error.is_none() && outcome.seo_error.is_none())) {
+        let failed = outcome.cli_error.is_some() || outcome.seo_error.is_some();
+        record_seo_result(&conn, &plan.product_key, failed)
+            .context("補產生 SEO 紀錄存檔失敗")
+            .map_err(|e| format!("❌ {:#}", e))?;
+    }
     Ok(outcome)
 }
 

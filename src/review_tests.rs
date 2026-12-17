@@ -93,6 +93,22 @@ fn submit_requires_no_errors_then_approves_and_composes() {
 }
 
 #[test]
+fn approved_description_only_when_every_section_was_submitted() {
+    // 使用者 2026-12-17：送出過的譯文，下次載入自動帶入說明；沒送出／送出後又改過就不帶
+    let conn = open_db(Path::new(":memory:")).unwrap();
+    assert_eq!(approved_description(&conn, KEY).unwrap(), None, "沒有譯文");
+    seed(&conn);
+    assert_eq!(approved_description(&conn, KEY).unwrap(), None, "還沒送出");
+    let specs = row(&conn, "specs");
+    edit_text(&conn, KEY, &specs, "重量 500g").unwrap();
+    let md = submit(&conn, KEY).unwrap();
+    assert_eq!(approved_description(&conn, KEY).unwrap().as_deref(), Some(md.as_str()), "跟按送出帶入的一模一樣");
+    let features = row(&conn, "features");
+    edit_text(&conn, KEY, &features, "容量為 2.4L").unwrap();
+    assert_eq!(approved_description(&conn, KEY).unwrap(), None, "送出後又改過、回到待審就不自動帶");
+}
+
+#[test]
 fn pending_blocks_submit() {
     let conn = open_db(Path::new(":memory:")).unwrap();
     upsert_product(&conn, KEY, KEY, &ProductIds::default()).unwrap();
