@@ -119,6 +119,7 @@ fn build_edit_rerender_and_listing_replacement() {
     assert!(Path::new(&bg).exists());
     let style = img.blocks[0].retext.clone().unwrap();
     assert_eq!(style.rendered.as_deref(), Some("蔬菜"));
+    assert_eq!(style.boxes, blocks[0].retext.as_ref().unwrap().boxes, "存回的是換字前的字框，下次重畫從同一個起點算（P30）");
     assert!(style.color.is_some_and(|c| c.iter().all(|v| *v < 80)), "取到黑字顏色：{:?}", style.color);
     assert!(img.blocks.iter().all(|b| !b.included), "換字的圖譯文不併入說明（使用者裁示）");
     assert!(review::issues(&data).is_empty(), "{:?}", review::issues(&data));
@@ -468,4 +469,25 @@ fn misplaced_block_is_not_drawn_but_a_stale_unchanged_mark_is_ignored() {
     // 上次譯文跟原文一樣存下的 unchanged，改了譯文後不可沿用
     let stale = BlockStyle { misplaced: false, unchanged: true, ..misplaced };
     assert!(!items(&[stored("万瓶", stale)])[0].2.unchanged);
+}
+
+/// P30：存回只更新換字的結果（顏色、畫上的譯文、排不下、直書），字框與其他排字依據照換字前
+#[test]
+fn saved_style_keeps_input_layout_and_takes_results() {
+    let input = BlockStyle { region: true, bold: false, ink_height: None, box_colors: vec![], ..style(&block("野", "蔬", vec![]), vec![Rect { x0: 20, y0: 20, x1: 50, y1: 50 }], true) };
+    let built = BlockStyle {
+        boxes: vec![Rect { x0: 16, y0: 18, x1: 58, y1: 52 }],
+        region: false,
+        bold: true,
+        ink_height: Some(28.0),
+        ink_center: Some(35.0),
+        box_colors: vec![[1, 2, 3]],
+        color: Some([10, 20, 30]),
+        rendered: Some("蔬".into()),
+        overflow: true,
+        vertical: Some(false),
+        ..input.clone()
+    };
+    let saved = saved_style(&input, &built);
+    assert_eq!(saved, BlockStyle { color: Some([10, 20, 30]), rendered: Some("蔬".into()), overflow: true, vertical: Some(false), ..input });
 }

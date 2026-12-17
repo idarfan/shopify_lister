@@ -72,7 +72,9 @@ const COLUMN_EDGE: f32 = 0.25;
 
 /// 別的列（不在這個 run 裡，原字保留的也算）行首跟這一行對齊、行尾不對齊：
 /// 原圖是靠左排的清單。置中的段落各行中心對齊，行首碰巧對齊時行尾也會對齊
-/// （B0DGLNL2H1 圖 7「約1~2行內…」上下兩行）。列的左右緣用同一列所有段的聯集算
+/// （B0DGLNL2H1 圖 7「約1~2行內…」上下兩行）。上下列的左右緣用同一列所有段的聯集算；
+/// 這一行只用 run 自己的框：同列不在 run 裡的段（B0HFJBNHFL 圖 9 句尾另成一段的「。」）
+/// 併進來，行尾會跟上一行整行一樣寬，被當成置中（P29 質詢 2 試過，行首右移 5 像素）
 fn in_left_column(groups: &[Group], idx: &[usize], rect: &Rect) -> bool {
     let h = rect.height() as f32;
     let all: Vec<&Rect> = groups.iter().flat_map(|g| g.boxes.iter()).collect();

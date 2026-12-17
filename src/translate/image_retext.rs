@@ -337,9 +337,16 @@ fn items(blocks: &[StoredBlock]) -> Vec<(i64, String, BlockStyle)> {
         .collect()
 }
 
-fn save_styles(conn: &Connection, ids: &[i64], styles: &[BlockStyle]) -> Result<()> {
-    for (id, style) in ids.iter().zip(styles) {
-        store::set_block_retext(conn, *id, style)?;
+/// P30：存回的樣式。字框、字重、字高、各框顏色照換字前（換字會放寬字框、量字高，
+/// 存回去下次重畫又拿它當起點，沒有原始字框的舊翻譯每重畫一次就寬一點），
+/// 只更新換字的結果：字色、畫上的譯文、排不下、直書
+pub(crate) fn saved_style(input: &BlockStyle, built: &BlockStyle) -> BlockStyle {
+    BlockStyle { color: built.color, rendered: built.rendered.clone(), overflow: built.overflow, vertical: built.vertical, ..input.clone() }
+}
+
+fn save_styles(conn: &Connection, list: &[(i64, String, BlockStyle)], built: &[BlockStyle]) -> Result<()> {
+    for ((id, _, input), out) in list.iter().zip(built) {
+        store::set_block_retext(conn, *id, &saved_style(input, out))?;
     }
     Ok(())
 }
@@ -373,7 +380,7 @@ pub fn build_image(conn: &Connection, image: &StoredImage, old_files: &[String])
     let pairs: Vec<(String, BlockStyle)> = list.iter().map(|(_, zh, s)| (zh.clone(), s.clone())).collect();
     let built = files::build(Path::new(&fresh.local_path), fresh.idx, &pairs)?;
     store::set_retext(conn, fresh.id, Some(&built.composite), Some(&built.background))?;
-    save_styles(conn, &list.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(), &built.styles)?;
+    save_styles(conn, &list, &built.styles)?;
     old_files.iter().filter(|f| **f != built.composite && **f != built.background).for_each(|f| files::remove_old(f));
     Ok(Rebuilt { composite: Some(built.composite), warnings: built.warnings })
 }

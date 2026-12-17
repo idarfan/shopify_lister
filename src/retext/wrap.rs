@@ -3,7 +3,12 @@
 //! 斷詞用 Unicode 聯盟 ICU4X 的詞典斷詞（中日文）。
 
 use icu_segmenter::options::WordBreakInvariantOptions;
-use icu_segmenter::WordSegmenter;
+use icu_segmenter::{WordSegmenter, WordSegmenterBorrowed};
+use std::sync::LazyLock;
+
+/// 斷詞器只建一次（`fill` 在縮字迴圈裡會一直呼叫 `breaks`；P29 質詢 3）
+static SEGMENTER: LazyLock<WordSegmenterBorrowed<'static>> =
+    LazyLock::new(|| WordSegmenter::new_dictionary(WordBreakInvariantOptions::default()));
 
 /// 不可放在行首的字（收尾標點與括號）
 pub const NO_LINE_START: &str = "，。、）」』】〕》〉］｝：；！？％・…‥";
@@ -32,8 +37,8 @@ fn inside_short_brackets(chars: &[char]) -> Vec<bool> {
 pub fn breaks(chars: &[char]) -> Vec<bool> {
     let inside = inside_short_brackets(chars);
     let text: String = chars.iter().collect();
-    let seg = WordSegmenter::new_dictionary(WordBreakInvariantOptions::default());
-    let bounds: Vec<usize> = seg.segment_str(&text).collect();
+    let mut bound = vec![false; text.len() + 1];
+    SEGMENTER.segment_str(&text).for_each(|at| bound[at] = true);
     let mut byte = 0;
     chars
         .iter()
@@ -42,7 +47,7 @@ pub fn breaks(chars: &[char]) -> Vec<bool> {
             let at = byte;
             byte += ch.len_utf8();
             i > 0
-                && bounds.contains(&at)
+                && bound[at]
                 && !NO_LINE_START.contains(*ch)
                 && !NO_LINE_END.contains(chars[i - 1])
                 && !inside[i]

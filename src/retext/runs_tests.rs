@@ -112,3 +112,16 @@ fn run_between_centred_lines_stays_centred() {
     gs[2].align = Align::Center;
     assert_eq!(align(&gs, &[0, 1]), Align::Center);
 }
+
+/// 這一行只比 run 自己的框：同列句尾另成一段的「。」不算進行尾（B0HFJBNHFL 圖 9，P29 質詢 2）
+#[test]
+fn trailing_segment_outside_the_run_does_not_make_the_line_centred() {
+    let mut gs = vec![
+        group("做好準備，就是守護家人的力量。", r(829, 908, 1172, 933), None),
+        group("現在就選", r(827, 990, 934, 1022), Some(36)),
+        group("可靠的1瓶", r(944, 986, 1122, 1022), Some(36)),
+        group("。", r(1116, 993, 1170, 1020), None),
+    ];
+    gs[0].boxes.push(r(830, 944, 888, 968));
+    assert_eq!(align(&gs, &[1, 2]), Align::Left);
+}
