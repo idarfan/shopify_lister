@@ -32,6 +32,13 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-17 — v0.15.11：重新上架改成把商店裡的草稿改回上架中（翻譯 S3）
+
+- **重新上架不再匯出 CSV**：缺貨時你是把商品改成草稿，補貨後按「重新上架」，程式會用網址代碼到商店找到那件草稿，跳確認框顯示名稱與狀態，按「改成上架中」就改回上架。中文內容、中文圖、SEO、價格、庫存全部不動。
+- 已經是上架中、封存、或商店裡找不到的，都不會動，狀態列會說明原因。名稱在後台改過也找得到（只看網址代碼）；改完後程式裡記的名稱會跟著更新。
+- 原本的 CSV 匯出還在，改名「匯出 CSV（備用）」。
+- 正式資料庫同步紀錄（v0.15.10 安裝後，先備份 `products.db.bak-20261217-before-s2-sync`）：Bastion（1796741797）網址代碼 `sensereo-bastion-carbon-monoxide-detector-camping-b0g2hhnf2d`、圖 10 張；熊野筆（1796985083）網址代碼 `kumano-makeup-brush-set-koyudo-b0dglnl2h1`、圖 11 張。
+
 ### 2026-12-17 — v0.15.10：網址用英文關鍵字、送出過的譯文自動帶入、補產生失敗一天只試一次（翻譯 S2）
 
 - **網址代碼**：新建的商品網址改成英文關鍵字加 Amazon 商品編號（例：`bear-spray-repellent-outdoor-hiking-b0hfjbnhfl`），對搜尋有幫助、網址仍固定；沒有關鍵字才用 `jp-商品編號`。已上架的不會自動改。

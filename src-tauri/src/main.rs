@@ -311,6 +311,28 @@ fn relist_shopify(state: State<'_, AppState>, product: ListedProduct) {
     send(&state, WorkerCmd::RelistShopify { product });
 }
 
+/// 重新上架第一步（只讀）：用網址代碼找商店裡的草稿，給確認框顯示
+#[tauri::command]
+async fn relist_lookup(product: ListedProduct) -> Value {
+    match shopify_lister::shopify::relist_lookup(&product).await {
+        Ok(p) => json!({ "ok": true, "gid": p.gid, "title": p.title, "handle": p.handle, "status": p.status }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+/// 重新上架第二步（使用者按確定後）：草稿改回上架中
+#[tauri::command]
+async fn relist_activate(id: String, handle: String, gid: String) -> Value {
+    match shopify_lister::shopify::relist_activate(&id, &handle, &gid).await {
+        Ok(msg) => json!({
+            "ok": true, "message": msg,
+            "listed_products": listed_list_json(&get_all_products().unwrap_or_default()),
+            "listed_sites": listed_source_sites(),
+        }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
 #[tauri::command]
 fn delete_listed(id: String) -> Value {
     let _ = delete_product(&id);
@@ -489,6 +511,8 @@ fn main() {
             create_shopify,
             export_csv,
             relist_shopify,
+            relist_lookup,
+            relist_activate,
             delete_listed,
             status_view,
             open_image_viewer,

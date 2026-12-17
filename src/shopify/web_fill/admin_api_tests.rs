@@ -99,9 +99,23 @@ fn product_identity_is_read_or_error() {
 
 #[test]
 fn product_by_handle_found_missing_or_bad_reply() {
-    let found = json!({"data": {"productByIdentifier": {"id": "gid://shopify/Product/1", "status": "DRAFT"}}});
-    assert_eq!(parse_product_by_handle(&found).unwrap().as_deref(), Some("DRAFT"));
+    let found = json!({"data": {"productByIdentifier": {"id": "gid://shopify/Product/1", "title": "鈦杯", "handle": "ti-cup", "status": "DRAFT"}}});
+    let p = parse_product_by_handle(&found).unwrap().unwrap();
+    assert_eq!((p.gid.as_str(), p.title.as_str(), p.handle.as_str(), p.status.as_str()), ("gid://shopify/Product/1", "鈦杯", "ti-cup", "DRAFT"));
+    assert!(parse_product_by_handle(&json!({"data": {"productByIdentifier": {"id": "x"}}})).is_err(), "缺欄位要報錯");
     let missing = json!({"data": {"productByIdentifier": null}});
     assert_eq!(parse_product_by_handle(&missing).unwrap(), None);
     assert!(parse_product_by_handle(&json!({"errors": [{"message": "x"}]})).is_err(), "回應格式不符不可當成找不到");
+}
+
+#[test]
+fn activate_reply_must_say_active() {
+    let ok = json!({"data": {"productUpdate": {"product": {"id": "gid://shopify/Product/1", "status": "ACTIVE"}, "userErrors": []}}});
+    assert!(parse_activate(&ok, "gid://shopify/Product/1").is_ok());
+    let err = json!({"data": {"productUpdate": {"product": null, "userErrors": [{"field": ["status"], "message": "不可"}]}}});
+    assert!(parse_activate(&err, "gid://shopify/Product/1").unwrap_err().to_string().contains("不可"));
+    let still_draft = json!({"data": {"productUpdate": {"product": {"id": "gid://shopify/Product/1", "status": "DRAFT"}, "userErrors": []}}});
+    assert!(parse_activate(&still_draft, "gid://shopify/Product/1").is_err(), "回傳不是 ACTIVE 不算成功");
+    let other = json!({"data": {"productUpdate": {"product": {"id": "gid://shopify/Product/2", "status": "ACTIVE"}, "userErrors": []}}});
+    assert!(parse_activate(&other, "gid://shopify/Product/1").is_err(), "改到別件不算成功");
 }

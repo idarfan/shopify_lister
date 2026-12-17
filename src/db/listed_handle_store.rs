@@ -36,6 +36,15 @@ pub fn remember_handle_if_missing(conn: &Connection, id: &str, handle: &str) -> 
     Ok(changed > 0)
 }
 
+/// 重新上架後把本機記的名稱改成商店現在的名稱（使用者有時會在後台改名稱）
+pub fn set_listed_title(conn: &Connection, id: &str, title: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE listed_products SET title = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, title, crate::models::ListedProduct::now_timestamp()],
+    )?;
+    Ok(())
+}
+
 /// 把存下來的網址代碼放進 #01；使用者自己覆寫的 #01 優先。回傳新的 map，不改原本的。
 pub fn overrides_with_stored_handle(overrides: &BTreeMap<usize, String>, stored: Option<&str>) -> BTreeMap<usize, String> {
     let mut out = overrides.clone();
@@ -86,6 +95,17 @@ mod tests {
         item.title = "改了標題".into();
         crate::db::upsert_product_in(&conn, &item).unwrap();
         assert_eq!(listed_handle(&conn, "p1").unwrap().as_deref(), Some("kept-handle"), "一般存檔不可洗掉");
+    }
+
+    #[test]
+    fn set_listed_title_keeps_handle() {
+        let conn = open_db(Path::new(":memory:")).unwrap();
+        seed(&conn, "p1");
+        remember_handle_if_missing(&conn, "p1", "h1").unwrap();
+        set_listed_title(&conn, "p1", "後台改過的名稱").unwrap();
+        let item = crate::db::get_all_products_in(&conn).unwrap().remove(0);
+        assert_eq!(item.title, "後台改過的名稱");
+        assert_eq!(listed_handle(&conn, "p1").unwrap().as_deref(), Some("h1"));
     }
 
     #[test]

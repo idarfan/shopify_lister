@@ -346,8 +346,11 @@ function renderSubmitRow() {
   const canSubmit = !S.isBusy && !urlChanged() && S.title.trim() !== "";
   const row = $("submit-row");
   if (S.editingId && S.editingTitle) {
-    row.innerHTML = /* trusted：canSubmit 是內部布林值 */ `<button type="button" class="btn btn-relist btn-big" id="btn-relist" ${canSubmit ? "" : "disabled"}>📥 重新匯出 Shopify CSV（匯入時勾選覆寫同 Handle 商品）</button>`;
-    $("btn-relist").addEventListener("click", relist);
+    row.innerHTML = /* trusted：canSubmit 是內部布林值 */ `
+      <button type="button" class="btn btn-relist btn-big" id="btn-relist" ${canSubmit ? "" : "disabled"}>🔁 重新上架（把商店裡的草稿改回上架中）</button>
+      <button type="button" class="btn btn-big" id="btn-relist-csv" ${canSubmit ? "" : "disabled"}>📥 匯出 CSV（備用）</button>`;
+    $("btn-relist").addEventListener("click", relistActivate);
+    $("btn-relist-csv").addEventListener("click", relist);
   } else {
     row.innerHTML = `
       <button type="button" class="btn btn-primary btn-big" id="btn-create" ${canSubmit ? "" : "disabled"}>🛒 確認運費並開 Shopify 新增商品頁自動填寫</button>
@@ -829,9 +832,38 @@ function exportCsv() {
   renderEditorMeta();
   invoke("export_csv", { product: buildProduct(newProductId()) });
 }
+/* 重新上架（使用者 2026-12-17）：用網址代碼找到商店裡的草稿 → 確認 → 改回上架中；內容、圖片、價格、庫存都不動 */
+async function relistActivate() {
+  S.isBusy = true;
+  setStatus("⏳ 正在用網址代碼到商店找這件商品...");
+  renderEditorMeta();
+  const done = (text) => { S.isBusy = false; setStatus(text); renderEditorMeta(); };
+  try {
+    const v = await invoke("relist_lookup", { product: buildProduct(S.editingId) });
+    if (!v.ok) { done(v.error); return; }
+    const yes = await askConfirm("確認重新上架", [
+      `商店裡的名稱：${v.title}`,
+      `網址代碼：${v.handle}`,
+      "目前狀態：草稿",
+      "按「改成上架中」後，商店裡這件商品會改回上架中；內容、圖片、價格、庫存都不動。",
+    ], "改成上架中", "取消");
+    if (!yes) { done("已取消重新上架，商店裡沒有改動"); return; }
+    setStatus("⏳ 正在把商店裡的商品改回上架中...");
+    const r = await invoke("relist_activate", { id: S.editingId, handle: v.handle, gid: v.gid });
+    if (!r.ok) { done(r.error); return; }
+    S.listedProducts = r.listed_products;
+    S.listedSites = r.listed_sites;
+    resetEditor();
+    done(r.message);
+    if (S.tab === "listed") renderListed();
+  } catch (e) {
+    done(`❌ 重新上架失敗：${e}`);
+  }
+}
+
 function relist() {
   S.isBusy = true;
-  setStatus(`⏳ 正在 Shopify 搜尋「${S.editingTitle}」取得編號並刪除後重新上架...`);
+  setStatus("⏳ 正在核對商店裡的網址代碼，再匯出 CSV（備用）...");
   renderEditorMeta();
   invoke("relist_shopify", { product: buildProduct(S.editingId) });
 }

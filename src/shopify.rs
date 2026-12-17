@@ -84,10 +84,73 @@ pub async fn check_relist_target(product: &ListedProduct) -> std::result::Result
         .ok()
         .and_then(|c| crate::db::listed_handle_store::listed_handle(&c, &product.id).ok().flatten());
     let handle = relist_handle(stored.as_deref(), &product.shopify_field_overrides)?;
-    let status = web_fill::store_product_status(&handle)
+    let found = web_fill::store_product(&handle)
         .await
         .map_err(|e| format!("❌ 連不上商店核對網址代碼，先不匯出（避免變成重複商品）：{:#}", e))?;
-    relist_lookup_verdict(&handle, status.as_deref())
+    relist_lookup_verdict(&handle, found.as_ref().map(|p| p.status.as_str()))
+}
+
+pub use web_fill::StoreProduct;
+
+/// 重新上架（使用者 2026-12-17 裁示）：下架＝商店裡改成草稿；重新上架＝用網址代碼找到同一件草稿、改回上架中。
+/// 名稱可能在後台改過，所以不比對名稱；只有草稿才改。
+pub(crate) fn draft_to_activate(handle: &str, found: Option<StoreProduct>) -> std::result::Result<StoreProduct, String> {
+    let p = found.ok_or_else(|| {
+        format!("❌ 商店裡找不到網址代碼「{}」的商品；如果這件已從商店刪除，請改用「建立」（或按「匯出 CSV（備用）」）。", handle)
+    })?;
+    match p.status.as_str() {
+        "DRAFT" => Ok(p),
+        "ACTIVE" => Err(format!("ℹ️ 「{}」在商店裡已經是上架中，不用重新上架。", p.title)),
+        "ARCHIVED" => Err(format!("❌ 「{}」在商店裡是封存，不動；要上架請先到 Shopify 後台取消封存。", p.title)),
+        other => Err(format!("❌ 「{}」在商店裡的狀態是 {}，不動。", p.title, other)),
+    }
+}
+
+/// 按確定前再查一次：要還是同一件、而且還是草稿
+pub(crate) fn same_draft_still(now: &StoreProduct, expected_gid: &str) -> std::result::Result<(), String> {
+    if now.gid != expected_gid {
+        return Err("❌ 商店裡這個網址代碼對到的已經不是剛才那件商品，不改；請重新按「重新上架」。".to_owned());
+    }
+    if now.status != "DRAFT" {
+        return Err(format!("❌ 「{}」已經不是草稿（現在是 {}），不改。", now.title, now.status));
+    }
+    Ok(())
+}
+
+/// 第一步（只讀）：找出要改回上架中的草稿，給確認框顯示
+pub async fn relist_lookup(product: &ListedProduct) -> std::result::Result<StoreProduct, String> {
+    let stored = crate::db::open_db(std::path::Path::new(crate::db::DB_PATH))
+        .ok()
+        .and_then(|c| crate::db::listed_handle_store::listed_handle(&c, &product.id).ok().flatten());
+    let handle = relist_handle(stored.as_deref(), &product.shopify_field_overrides)?;
+    let found = web_fill::store_product(&handle)
+        .await
+        .map_err(|e| format!("❌ 連不上商店，先不動：{:#}", e))?;
+    draft_to_activate(&handle, found)
+}
+
+/// 第二步（使用者按確定後）：再核對一次 → 改成上架中 → 讀回確認 → 本機名稱改成商店的名稱
+pub async fn relist_activate(product_id: &str, handle: &str, expected_gid: &str) -> std::result::Result<String, String> {
+    let now = web_fill::store_product(handle)
+        .await
+        .map_err(|e| format!("❌ 連不上商店，先不動：{:#}", e))?
+        .ok_or_else(|| format!("❌ 商店裡已經找不到網址代碼「{}」的商品，不改。", handle))?;
+    same_draft_still(&now, expected_gid)?;
+    web_fill::activate_store_product(&now.gid)
+        .await
+        .map_err(|e| format!("❌ 改成上架中失敗：{:#}", e))?;
+    let after = web_fill::store_product(handle).await.ok().flatten();
+    if after.as_ref().map(|p| p.status.as_str()) != Some("ACTIVE") {
+        return Err("⚠️ 已送出改成上架中，但讀回時狀態不是上架中；請到 Shopify 後台確認。".to_owned());
+    }
+    let local = crate::db::open_db(std::path::Path::new(crate::db::DB_PATH))
+        .map_err(|e| format!("{:#}", e))
+        .and_then(|c| crate::db::listed_handle_store::set_listed_title(&c, product_id, &now.title).map_err(|e| format!("{:#}", e)));
+    let note = match local {
+        Ok(()) => String::new(),
+        Err(e) => format!("（程式裡的名稱沒更新成功：{}）", e),
+    };
+    Ok(format!("✅ 已重新上架：「{}」在商店裡改回上架中（內容、圖片、價格、庫存都沒動）{}", now.title, note))
 }
 
 /// 建立（網頁填寫或匯出 CSV）後記下這件商品的網址代碼；已經存過就不換。回傳存下（或原本）的網址代碼

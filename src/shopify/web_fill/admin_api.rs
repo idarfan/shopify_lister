@@ -230,17 +230,24 @@ impl AdminApi {
     }
 
     /// 商品的 handle 與建立時間（tagsAdd 前確認是這次填的商品；L1 r1 問題 1）
-    /// 用網址代碼找商店裡的商品（草稿、封存也找得到）；找不到回 None
-    pub async fn product_status_by_handle(&self, handle: &str) -> Result<Option<String>> {
-        let q = "query($h: String!) { productByIdentifier(identifier: { handle: $h }) { id status } }";
-        let body = self.graphql(q, json!({ "h": handle })).await?;
-        parse_product_by_handle(&body)
-    }
-
     pub async fn product_identity(&self, product_gid: &str) -> Result<(String, String)> {
         let q = "query($id: ID!) { product(id: $id) { handle createdAt } }";
         let body = self.graphql(q, json!({ "id": product_gid })).await?;
         parse_product_identity(&body)
+    }
+
+    /// 用網址代碼找商店裡的商品（草稿、封存也找得到）；找不到回 None
+    pub async fn product_by_handle(&self, handle: &str) -> Result<Option<StoreProduct>> {
+        let q = "query($h: String!) { productByIdentifier(identifier: { handle: $h }) { id title handle status } }";
+        let body = self.graphql(q, json!({ "h": handle })).await?;
+        parse_product_by_handle(&body)
+    }
+
+    /// 重新上架：把商品狀態改成上架中（只改狀態，內容、圖片、價格、庫存都不動）
+    pub async fn activate_product(&self, product_gid: &str) -> Result<()> {
+        let q = "mutation($p: ProductUpdateInput!) { productUpdate(product: $p) { product { id status } userErrors { field message } } }";
+        let body = self.graphql(q, json!({ "p": { "id": product_gid, "status": "ACTIVE" } })).await?;
+        parse_activate(&body, product_gid)
     }
 
     /// 讀回商品標籤（驗證 tagsAdd 真的加上）
@@ -261,12 +268,45 @@ pub(crate) fn parse_tags_add(body: &Value) -> Result<()> {
     Ok(())
 }
 
-/// 回應裡的商品狀態；`productByIdentifier` 是 null＝商店裡沒有；格式不符報錯（不可當成沒有）
-pub(crate) fn parse_product_by_handle(body: &Value) -> Result<Option<String>> {
+/// 商店裡的一件商品（重新上架核對用）
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoreProduct {
+    pub gid: String,
+    pub title: String,
+    pub handle: String,
+    /// ACTIVE／DRAFT／ARCHIVED
+    pub status: String,
+}
+
+/// `productByIdentifier` 是 null＝商店裡沒有；格式不符報錯（不可當成沒有）
+pub(crate) fn parse_product_by_handle(body: &Value) -> Result<Option<StoreProduct>> {
     match body.pointer("/data/productByIdentifier") {
         Some(Value::Null) => Ok(None),
-        Some(p) => p["status"].as_str().map(|s| Some(s.to_owned())).ok_or_else(|| anyhow!("商品回應格式不符：{}", body)),
+        Some(p) => {
+            let field = |k: &str| p[k].as_str().map(str::to_owned);
+            match (field("id"), field("title"), field("handle"), field("status")) {
+                (Some(gid), Some(title), Some(handle), Some(status)) => Ok(Some(StoreProduct { gid, title, handle, status })),
+                _ => Err(anyhow!("商品回應格式不符：{}", body)),
+            }
+        }
         None => Err(anyhow!("查商品失敗（回應格式不符）：{}", body)),
+    }
+}
+
+/// 改成上架中的回應：有 userErrors、改到別件、或回傳狀態不是 ACTIVE 都算失敗
+pub(crate) fn parse_activate(body: &Value, product_gid: &str) -> Result<()> {
+    let errors: Vec<&str> = body
+        .pointer("/data/productUpdate/userErrors")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|e| e["message"].as_str()).collect())
+        .unwrap_or_default();
+    if !errors.is_empty() {
+        return Err(anyhow!("Shopify 拒絕改成上架中：{}", errors.join("；")));
+    }
+    let p = body.pointer("/data/productUpdate/product");
+    match p.map(|p| (p["id"].as_str(), p["status"].as_str())) {
+        Some((Some(id), Some("ACTIVE"))) if id == product_gid => Ok(()),
+        _ => Err(anyhow!("改成上架中沒有成功（回應：{}）", body)),
     }
 }
 

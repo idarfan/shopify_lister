@@ -23,3 +23,27 @@ fn relist_needs_the_product_in_the_store() {
     let e = relist_lookup_verdict("gone-h", None).unwrap_err();
     assert!(e.contains("gone-h") && e.contains("建立") && e.contains("#01"), "{}", e);
 }
+
+fn sp(status: &str) -> StoreProduct {
+    StoreProduct { gid: "gid://shopify/Product/9".into(), title: "店裡的新名稱".into(), handle: "h".into(), status: status.into() }
+}
+
+#[test]
+fn only_a_draft_can_be_activated() {
+    // 使用者 2026-12-17：下架＝改成草稿；重新上架＝用網址代碼找到同一件、改回上架中（名稱可能改過，不比對名稱）
+    assert_eq!(draft_to_activate("h", Some(sp("DRAFT"))).unwrap().title, "店裡的新名稱");
+    let active = draft_to_activate("h", Some(sp("ACTIVE"))).unwrap_err();
+    assert!(active.contains("已經是上架中"), "{}", active);
+    let archived = draft_to_activate("h", Some(sp("ARCHIVED"))).unwrap_err();
+    assert!(archived.contains("封存"), "{}", archived);
+    let gone = draft_to_activate("gone-h", None).unwrap_err();
+    assert!(gone.contains("gone-h") && gone.contains("找不到"), "{}", gone);
+}
+
+#[test]
+fn activation_target_must_still_be_the_same_draft() {
+    // 確認框開著時商品被改：按確定前再查一次，不是同一件或已不是草稿就不改
+    assert!(same_draft_still(&sp("DRAFT"), "gid://shopify/Product/9").is_ok());
+    assert!(same_draft_still(&sp("DRAFT"), "gid://shopify/Product/1").is_err());
+    assert!(same_draft_still(&sp("ACTIVE"), "gid://shopify/Product/9").is_err());
+}

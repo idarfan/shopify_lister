@@ -8,9 +8,16 @@
 
 mod admin_api;
 
-/// 重新上架前核對：商店裡有沒有這個網址代碼的商品（只讀）；回傳狀態（ACTIVE／DRAFT／ARCHIVED）或 None
-pub(crate) async fn store_product_status(handle: &str) -> anyhow::Result<Option<String>> {
-    admin_api::AdminApi::from_env().await?.product_status_by_handle(handle).await
+pub use admin_api::StoreProduct;
+
+/// 重新上架前核對：用網址代碼找商店裡的商品（只讀）；找不到回 None
+pub(crate) async fn store_product(handle: &str) -> anyhow::Result<Option<StoreProduct>> {
+    admin_api::AdminApi::from_env().await?.product_by_handle(handle).await
+}
+
+/// 重新上架：把商品改成上架中（只改狀態）
+pub(crate) async fn activate_store_product(product_gid: &str) -> anyhow::Result<()> {
+    admin_api::AdminApi::from_env().await?.activate_product(product_gid).await
 }
 mod cleanup;
 mod file_ids;
