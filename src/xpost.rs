@@ -9,6 +9,7 @@ pub mod extras;
 pub mod fill;
 pub mod gate;
 pub mod images;
+pub mod prefill;
 pub mod selectors;
 pub mod template;
 pub mod threads;
@@ -29,5 +30,7 @@ mod fill_tests;
 mod fill_live_tests;
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod prefill_tests;
 #[cfg(test)]
 mod template_tests;

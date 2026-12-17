@@ -39,7 +39,9 @@
 
   /* ── X ────────────────────────────────────────────── */
   async function openX() {
-    const v = await invoke("xpost_open", { url: S.url.trim(), imageUrls: S.imageUrls });
+    const v = await invoke("xpost_open", {
+      url: S.url.trim(), imageUrls: S.imageUrls, title: S.title, totalTwd: S.totalTwd,
+    });
     if (!v.ok) { setStatus(`❌ ${v.error}`); return; }
     X.state = { ...v.data, previewEdited: false, notice: null, optionsPending: false, eval: null };
     X.open = true;
@@ -228,7 +230,9 @@
 
   /* ── Threads ──────────────────────────────────────── */
   async function openThreads() {
-    const v = await invoke("threads_open", { url: S.url.trim(), imageUrls: S.imageUrls });
+    const v = await invoke("threads_open", {
+      url: S.url.trim(), imageUrls: S.imageUrls, title: S.title, totalTwd: S.totalTwd,
+    });
     if (!v.ok) { setStatus(`❌ ${v.error}`); return; }
     T.state = { ...v.data, copied: null, overIndex: null };
     T.open = true;

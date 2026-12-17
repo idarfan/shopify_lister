@@ -22,6 +22,7 @@ use shopify_lister::xpost::extras::{
     PriceTerms, Shipping, Term, SHIPPING_ITEMS,
 };
 use shopify_lister::xpost::gate::{button_gate, candidate_images, default_selection, fill_blockers, toggle, Candidates};
+use shopify_lister::xpost::prefill::prefill;
 use shopify_lister::xpost::template::{evaluate, finalize, render, PostInput};
 use shopify_lister::xpost::threads::{split_threads, threads_len, THREADS_LIMIT, THREADS_MAX_IMAGES, THREADS_MAX_LINKS};
 use shopify_lister::xpost::threads_fill::over_limit;
@@ -175,14 +176,16 @@ fn current_config(state: &State<'_, AppState>) -> Result<XPostConfig, String> {
     open_config(state)
 }
 
-fn initial_input(config: &XPostConfig, sections: &[SectionRow]) -> PostInput {
-    PostInput {
+/// 欄位預設：emoji、譯文段落，加上編輯畫面的商品名稱與售價（裁示 68）
+fn initial_input(config: &XPostConfig, sections: &[SectionRow], title: &str, total_twd: f64) -> PostInput {
+    let base = PostInput {
         emoji: config.default_emoji.clone(),
         features: section_text(sections, "features"),
         specs: section_text(sections, "specs"),
         image_text: section_text(sections, "image_text"),
         ..PostInput::default()
-    }
+    };
+    prefill(&base, title, total_twd)
 }
 
 fn images_json(images: &[shopify_lister::xpost::gate::PostImage]) -> Value {
@@ -197,16 +200,22 @@ fn images_json(images: &[shopify_lister::xpost::gate::PostImage]) -> Value {
         .collect::<Vec<_>>())
 }
 
-/// 開 X 預覽：欄位預設、預覽、附圖（預設勾前 N 張）、重複提醒
+/// 開 X 預覽：欄位預設（含商品名稱、售價）、預覽、附圖（預設勾前 N 張）、重複提醒
 #[tauri::command]
-pub fn xpost_open(state: State<'_, AppState>, url: String, image_urls: Vec<String>) -> Value {
+pub fn xpost_open(
+    state: State<'_, AppState>,
+    url: String,
+    image_urls: Vec<String>,
+    title: String,
+    total_twd: f64,
+) -> Value {
     let opened = (|| -> Result<Value, String> {
         let config = open_config(&state)?;
         let (sections, candidates) =
             load_product(&url, &image_urls).map_err(|e| format!("讀取商品資料失敗：{e:#}"))?;
         button_gate(&sections, &candidates)?;
         let Candidates { images, stale_notes } = candidates;
-        let input = initial_input(&config, &sections);
+        let input = initial_input(&config, &sections, &title, total_twd);
         let preview = render(&input, &config);
         let selected = default_selection(images.len(), config.x_max_images);
         let product_key = normalize_amazon_url(&url);
@@ -335,14 +344,20 @@ pub fn fill_x(
 
 /// 開 Threads 預覽：同一份範本切成每則 500 字的串文，附圖只放第一則、最多 20 張
 #[tauri::command]
-pub fn threads_open(state: State<'_, AppState>, url: String, image_urls: Vec<String>) -> Value {
+pub fn threads_open(
+    state: State<'_, AppState>,
+    url: String,
+    image_urls: Vec<String>,
+    title: String,
+    total_twd: f64,
+) -> Value {
     let opened = (|| -> Result<Value, String> {
         let config = open_config(&state)?;
         let (sections, candidates) =
             load_product(&url, &image_urls).map_err(|e| format!("讀取商品資料失敗：{e:#}"))?;
         button_gate(&sections, &candidates)?;
         let images: Vec<_> = candidates.images.into_iter().take(THREADS_MAX_IMAGES).collect();
-        let input = initial_input(&config, &sections);
+        let input = initial_input(&config, &sections, &title, total_twd);
         let chunks = split_threads(&render(&input, &config));
         Ok(json!({
             "product_key": normalize_amazon_url(&url),
