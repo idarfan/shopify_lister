@@ -363,6 +363,8 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
   display: grid; place-items: center;
   padding: 24px;
 }
+/* 確認框要蓋在 X／Threads 預覽上面：同為 100 時 DOM 排在後面的預覽會蓋住它（P33） */
+#confirm-modal { z-index: 150; }
 .modal {
   background: var(--card); border-radius: 18px; box-shadow: 0 24px 60px rgba(15,23,42,0.3);
   padding: 26px 30px; width: min(680px, 100%); max-height: calc(100vh - 48px); overflow-y: auto;
