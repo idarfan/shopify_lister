@@ -258,25 +258,35 @@ pub fn xpost_evaluate(
     let final_text = finalize(&preview);
     let eval = evaluate(&final_text, &post_input, &config);
     let blockers = fill_blockers(&eval, selected_count);
-    let enabled = shipping_enabled(&post_input.shipping, &post_input.price_terms);
     Ok(json!({
         "weighted": eval.weighted,
         "limit": eval.limit,
         "over_limit": eval.over_limit(),
         "notes": eval.notes,
         "blockers": blockers,
-        "price_options": (0..post_input.price_terms.len()).map(|i| json!({
-            "label": price_button_label(i, post_input.price_terms[i]),
-            "state": term_num(post_input.price_terms[i]),
-        })).collect::<Vec<_>>(),
-        "shipping_options": SHIPPING_ITEMS.iter().enumerate().map(|(i, (name, _))| json!({
-            "name": name,
-            "label": if post_input.shipping[i] { format!("✔ {name}") } else { format!("＋ {name}") },
-            "on": post_input.shipping[i],
-            "enabled": enabled[i],
-            "reason": shipping_disabled_reason(i, &post_input.price_terms),
-        })).collect::<Vec<_>>(),
+        "price_options": price_options_json(&post_input),
+        "shipping_options": shipping_options_json(&post_input),
     }))
+}
+
+/// 價格說明 4 鍵的狀態（X 與 Threads 預覽共用；Threads 規格 T2）
+fn price_options_json(post_input: &PostInput) -> Value {
+    json!((0..post_input.price_terms.len()).map(|i| json!({
+        "label": price_button_label(i, post_input.price_terms[i]),
+        "state": term_num(post_input.price_terms[i]),
+    })).collect::<Vec<_>>())
+}
+
+/// 寄送方式 3 鍵的狀態（X 與 Threads 預覽共用；Threads 規格 T2）
+fn shipping_options_json(post_input: &PostInput) -> Value {
+    let enabled = shipping_enabled(&post_input.shipping, &post_input.price_terms);
+    json!(SHIPPING_ITEMS.iter().enumerate().map(|(i, (name, _))| json!({
+        "name": name,
+        "label": if post_input.shipping[i] { format!("✔ {name}") } else { format!("＋ {name}") },
+        "on": post_input.shipping[i],
+        "enabled": enabled[i],
+        "reason": shipping_disabled_reason(i, &post_input.price_terms),
+    })).collect::<Vec<_>>())
 }
 
 /// 價格鍵切換（未選 → 含 → 不含，含寄送連動）
@@ -364,6 +374,8 @@ pub fn threads_open(
             "x_image_max_bytes": config.x_image_max_bytes,
             "input": PostInputDto::from(&input),
             "chunks": chunks_json(&chunks),
+            "price_options": price_options_json(&input),
+            "shipping_options": shipping_options_json(&input),
             "images": images_json(&images),
             "limits": {
                 "limit": THREADS_LIMIT,
@@ -389,8 +401,14 @@ fn chunks_json(chunks: &[String]) -> Value {
 #[tauri::command]
 pub fn threads_render(state: State<'_, AppState>, input: PostInputDto) -> Result<Value, String> {
     let config = current_config(&state)?;
-    let chunks = split_threads(&render(&PostInput::from(&input), &config));
-    Ok(json!({ "chunks": chunks_json(&chunks), "over_index": over_limit(&chunks) }))
+    let post_input = PostInput::from(&input);
+    let chunks = split_threads(&render(&post_input, &config));
+    Ok(json!({
+        "chunks": chunks_json(&chunks),
+        "over_index": over_limit(&chunks),
+        "price_options": price_options_json(&post_input),
+        "shipping_options": shipping_options_json(&post_input),
+    }))
 }
 
 /// 手改串文後檢查每則字數（任一則超標就擋下填入）

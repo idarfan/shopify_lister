@@ -121,19 +121,40 @@
     renderXEval();
   }
 
+  /* 價格說明 4 鍵＋寄送方式 3 鍵（X 與 Threads 共用；Threads 規格 T2） */
+  function optionRowsHtml(priceOptions, shippingOptions) {
+    const priceChips = priceOptions.map((o, i) =>
+      `<button type="button" class="chip-btn${o.state === 1 ? " chip-include" : o.state === 2 ? " chip-exclude" : ""}" data-price="${i}">${esc(o.label)}</button>`).join("");
+    const shipChips = shippingOptions.map((o, i) =>
+      `<button type="button" class="chip-btn${o.on ? " chip-on" : ""}" data-ship="${i}" ${o.enabled ? "" : "disabled"} title="${o.enabled ? "" : esc(o.reason)}">${esc(o.label)}</button>`).join("");
+    return `<div class="option-row"><span class="option-label">價格說明（按一下切換：未選 → 含 → 不含）：</span>${priceChips}</div>
+      <div class="option-row"><span class="option-label">寄送方式（按一下加入，再按移除）：</span>${shipChips}</div>`;
+  }
+
+  /* 按鍵點擊：後端回傳切換後的 input，交給 onInput 重新產生 */
+  function bindOptionRows(root, state, onInput) {
+    root.querySelectorAll("[data-price]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const r = await invoke("xpost_cycle_price", { input: state.input, idx: Number(b.dataset.price) });
+        state.input = r.input;
+        await onInput();
+      }));
+    root.querySelectorAll("[data-ship]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const r = await invoke("xpost_toggle_shipping", { input: state.input, idx: Number(b.dataset.ship) });
+        state.input = r.input;
+        await onInput();
+      }));
+  }
+
   function renderXEval() {
     const s = X.state;
     const v = s.eval;
     if (!v) return;
-    const priceChips = v.price_options.map((o, i) =>
-      `<button type="button" class="chip-btn${o.state === 1 ? " chip-include" : o.state === 2 ? " chip-exclude" : ""}" data-price="${i}">${esc(o.label)}</button>`).join("");
-    const shipChips = v.shipping_options.map((o, i) =>
-      `<button type="button" class="chip-btn${o.on ? " chip-on" : ""}" data-ship="${i}" ${o.enabled ? "" : "disabled"} title="${o.enabled ? "" : esc(o.reason)}">${esc(o.label)}</button>`).join("");
     $("x-eval").innerHTML = `
       <div class="count-line${v.over_limit ? " count-over" : ""}" style="color:${v.over_limit ? "" : "#15803d"}">
         加權字數 ${v.weighted} / ${v.limit}（中文、emoji 算 2，網址算 23；以 X 發文框為準）</div>
-      <div class="option-row"><span class="option-label">價格說明（按一下切換：未選 → 含 → 不含）：</span>${priceChips}</div>
-      <div class="option-row"><span class="option-label">寄送方式（按一下加入，再按移除）：</span>${shipChips}</div>
+      ${optionRowsHtml(v.price_options, v.shipping_options)}
       ${s.optionsPending ? `<div class="post-notes">⚠ 你改過預覽，按鍵的選擇還沒套用：請按上方「🔄 依上方欄位重新產生預覽」</div>` : ""}
       ${v.notes.map((n) => `<div class="post-notes">⚠ ${esc(n)}</div>`).join("")}
       ${v.blockers.map((b) => `<div class="post-blockers">❌ ${esc(b)}</div>`).join("")}
@@ -141,18 +162,7 @@
         <button type="button" class="btn btn-post-x btn-big" id="x-fill" ${v.blockers.length === 0 && !X.filling ? "" : "disabled"}>
           🐦 填入 X 分頁（開新分頁填好就停，發佈請自己按）</button>
       </div>`;
-    $("x-eval").querySelectorAll("[data-price]").forEach((b) =>
-      b.addEventListener("click", async () => {
-        const r = await invoke("xpost_cycle_price", { input: s.input, idx: Number(b.dataset.price) });
-        s.input = r.input;
-        await afterOptions();
-      }));
-    $("x-eval").querySelectorAll("[data-ship]").forEach((b) =>
-      b.addEventListener("click", async () => {
-        const r = await invoke("xpost_toggle_shipping", { input: s.input, idx: Number(b.dataset.ship) });
-        s.input = r.input;
-        await afterOptions();
-      }));
+    bindOptionRows($("x-eval"), s, afterOptions);
     $("x-fill").addEventListener("click", confirmFillX);
   }
 
@@ -256,16 +266,33 @@
       <p class="threads-limits">團購帳號請設公開，否則陌生人看不到團購文；不公開也能發，但觸及不到新客人。</p>
       <hr>
       ${fieldsHtml("t", s.input, "選填；只填數字，例：2397")}
+      <div id="t-options"></div>
       <hr>
       <div id="t-chunks"></div>`;
-    bindFields("t", s, async () => {
-      const v = await invoke("threads_render", { input: s.input });
-      s.chunks = v.chunks;
-      s.overIndex = v.over_index;
-      s.copied = null;
-      renderChunks();
-    });
+    bindFields("t", s, rerenderThreads);
+    renderThreadsOptions();
     renderChunks();
+  }
+
+  /* 欄位或按鍵變動：重新產生串文（會蓋掉手改的串文，與欄位變動相同） */
+  async function rerenderThreads() {
+    const s = T.state;
+    const v = await invoke("threads_render", { input: s.input });
+    if (!T.open || T.state !== s) return;
+    s.chunks = v.chunks;
+    s.overIndex = v.over_index;
+    s.price_options = v.price_options;
+    s.shipping_options = v.shipping_options;
+    s.copied = null;
+    renderThreadsOptions();
+    renderChunks();
+  }
+
+  function renderThreadsOptions() {
+    const s = T.state;
+    const root = $("t-options");
+    root.innerHTML = optionRowsHtml(s.price_options, s.shipping_options);
+    bindOptionRows(root, s, rerenderThreads);
   }
 
   function renderChunks() {

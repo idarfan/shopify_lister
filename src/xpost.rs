@@ -13,6 +13,7 @@ pub mod prefill;
 pub mod selectors;
 pub mod template;
 pub mod threads;
+pub mod price_order;
 pub mod threads_fill;
 pub mod threads_selectors;
 
