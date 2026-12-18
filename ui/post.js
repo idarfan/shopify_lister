@@ -262,7 +262,7 @@
     const lim = s.limits;
     $("threads-root").innerHTML = `
       <p class="threads-limits">Threads 限制：每則 ${lim.limit} 字，emoji 按 UTF-8 位元組計（常見 emoji 佔 4）；一則最多 ${lim.max_images} 張圖／影片，圖片 JPEG/PNG 上限 8MB；一則最多 ${lim.max_links} 個連結、1 個主題標籤。</p>
-      <div class="amber-note">按下方「🧵 填入 Threads 分頁」會開新分頁逐則填入、第一則附圖，填完就停，發佈請自己按。附圖欄位與縮圖計數是偵察未驗證的寫法：附不上圖時程式會停下回報，文字已填好、圖片請手動附上。每則也可按「📋 複製這則」改走手動發佈。</div>
+      <div class="amber-note">按下方「🧵 填入 Threads 分頁」會開新分頁逐則填入、第一則附圖，填完就停，發佈請自己按。附圖已實際發文驗證（2026-12-18）；萬一附不上圖，程式會停下回報，文字已填好、圖片請手動附上。每則也可按「📋 複製這則」改走手動發佈。</div>
       <p class="threads-limits">團購帳號請設公開，否則陌生人看不到團購文；不公開也能發，但觸及不到新客人。</p>
       <hr>
       ${fieldsHtml("t", s.input, "選填；只填數字，例：2397")}
