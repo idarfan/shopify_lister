@@ -55,6 +55,7 @@
 | P33 | 確認框蓋在 X／Threads 預覽上面（`#confirm-modal` z-index 150）：之前同為 100、預覽在 DOM 後面蓋住確認框，使用者要先關預覽才看得到「確定填入」（使用者 12-18 回報）；v0.15.14 | 完成 | r1 PASS |
 | P34 | Threads 預覽黃框：「附圖欄位與縮圖計數是偵察未驗證的寫法」改成「附圖已實際發文驗證（2026-12-18）」（使用者 12-18 實機發文確認第 1 則附圖成功、同意改寫）；v0.15.15 | 完成 | r1 PASS |
 | P35 | threads 規格 §4 縮圖計數改成「成功路徑已驗證、失敗路徑未驗證」（處理 P34 r1 質詢 2）；只改文件、不升版 | 完成 | r1 PASS |
+| P36 | Threads 附圖程式註解（threads_selectors.rs 模組註解＋ATTACHMENT_IMAGES、threads_fill.rs attach_images）改成「成功路徑已驗證、失敗路徑未驗證」（處理 P35 r1 質詢 1）；附圖逾時錯誤訊息不改；只改註解、不升版 | 完成 | r1 PASS |
 
 每一階段做完先自驗（`cargo build`、`cargo test`、`cargo clippy -- -D warnings`），再照審查協定送審，檔名 `request-shopify-lister-x-post-P<n>-r<k>.md`。
 

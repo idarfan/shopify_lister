@@ -32,6 +32,11 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-21 — Threads 附圖程式註解跟上規格（P36）
+
+- 處理 P35 r1 質詢 1：`src/xpost/threads_selectors.rs` 模組註解與 `ATTACHMENT_IMAGES` 註解、`src/xpost/threads_fill.rs` 的 `attach_images` 註解，原本寫附圖／縮圖計數「未驗證」，改成「成功路徑已驗證（12-18 實際發文）、失敗路徑未驗證」。只改註解，程式行為與版號不變。
+- 附圖逾時的錯誤訊息（`threads_fill.rs` 最後一行 `bail!`）不改：它只在失敗路徑出現，而失敗路徑確實還沒驗證過，「縮圖計數是未驗證的寫法」在那個情境仍然正確。
+
 ### 2026-12-21 — Threads 規格：縮圖計數改成「成功路徑已驗證、失敗路徑未驗證」
 
 - 處理 P34 r1 質詢 2：`shopify-lister-threads-post-spec.md` §4 原本寫「未驗證：縮圖計數是否準」，跟預覽黃框的「附圖已實際發文驗證」看起來互相矛盾。改成：成功路徑已驗證（12-18 實際發文，圖有附上、程式沒有誤判停下）；附不上圖時停下回報的失敗路徑還沒在實機觸發過。只改文件，程式與版號不變。

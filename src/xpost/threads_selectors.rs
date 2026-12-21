@@ -13,7 +13,10 @@
 //!   程式仍保留 textarea／role=textbox 當備援，Threads 改版時才用得上。
 //! - 對話框內 `input[type="file"]` 有 1 個，附圖欄位存在。
 //!
-//! 未驗證：縮圖 `img[src^="blob:"]` 計數是否準（附圖找不到時程式會停下回報、保留分頁，不假裝附圖成功）。
+//! 縮圖 `img[src^="blob:"]` 計數：
+//! - 成功路徑已驗證（2026-12-18 使用者用 v0.15.13 實際發文，圖有附上、程式沒有誤判停下）。
+//! - 失敗路徑未驗證（附不上圖時靠縮圖計數不足停下回報、保留分頁、不假裝附圖成功；
+//!   還沒在實機觸發過，目前只有程式邏輯）。
 //!
 //! 本檔刻意沒有發佈鍵的選擇器：程式絕不點「發佈」，只點「新增到串文」（加一則，不是發佈）。
 
@@ -33,7 +36,7 @@ pub const ADD_TO_THREAD_TEXT: &str = "新增到串文";
 /// 附圖用的檔案欄位（`multiple`）；用 `DOM.setFileInputFiles` 傳 Windows 路徑
 /// （2026-12-11 使用者 Console 實測：對話框內有 1 個）
 pub const FILE_INPUT: &str = r#"input[type="file"]"#;
-/// 附圖上傳完成後出現的縮圖（未驗證：只是沿用 X 版的寫法）
+/// 附圖上傳完成後出現的縮圖（沿用 X 版的寫法；成功路徑 2026-12-18 實際發文已驗證，失敗路徑未驗證）
 pub const ATTACHMENT_IMAGES: &str = r#"img[src^="blob:"]"#;
 /// 網址出現這些路徑就判定未登入（不嘗試登入）
 pub const LOGIN_PATHS: [&str; 2] = ["/login", "/i/flow/login"];

@@ -249,7 +249,8 @@ async fn type_chunk(page: &Page, sel: &str, idx: usize, text: &str, progress: &(
 }
 
 /// 第一則附圖：用 DOM.setFileInputFiles 傳 Windows 路徑，等縮圖數量到齊。
-/// 附圖欄位是 2026-12-11 偵察的未驗證項：找不到就明確報錯，不假裝附圖成功。
+/// 附圖欄位 2026-12-11 Console 實測存在，2026-12-18 實際發文附圖成功（成功路徑已驗證）；
+/// 找不到欄位或縮圖數量不對時明確報錯、不假裝附圖成功（失敗路徑未驗證）。
 async fn attach_images(page: &Page, images: &[PathBuf], progress: &(dyn Fn(String) + Sync)) -> Result<usize> {
     if images.is_empty() {
         return Ok(0);
