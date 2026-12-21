@@ -47,6 +47,7 @@
     - **上傳前補白邊成正方形**：非正方形的圖，在改名暫存（`stage_renamed`）時補白邊成正方形，邊長＝原圖長邊，原圖置中；**不放大**。已經是正方形的圖照搬原檔、不重新壓縮。
     - 只用在上傳 Shopify 的暫存檔（`web_fill/square_pad.rs`）。原圖、X／Threads 附圖、CSV（用 Amazon 圖片網址，不經本機檔）都不變。
     - 格式照副檔名：JPEG 重新壓縮（品質 92），PNG／WebP 照原格式；透明的地方疊在白底上。
+    - **先照 EXIF Orientation 轉正再補**（P42，處理 P39 r1 質詢 1）：補完的檔案重新編碼、不帶 EXIF，不先轉正的話，靠標記轉向的照片會躺著上傳。讀不到方向當作正的。正方形照搬原檔，EXIF 跟著保留。2026-12-21 正式資料 89 張全是 Orientation=1，改版前後補出來的檔案逐位元組相同。
     - 某張讀不出來或補不了，就用原圖上傳、在圖片欄結果註記「圖 N 補白邊失敗，用原圖」，不擋其他張。有補的話結果加「N 張補白邊成正方形」。
     - 已上架的 CL-9301C：P39 通過後經使用者同意（動手前再問一次）用 Admin API 換成補白邊的版本；其他已上架商品不動。
 
@@ -83,3 +84,4 @@
 | L1 新版面 | PASS | r2 | BASE `949a3a9`，v0.15.8；r2 補標籤前核對 handle／建立時間；裁示 13：兩種版面、既有標籤存好後補、「選取檔案」視窗照順序勾選、檔案 ID 照檔名排序 |
 | P39 補白邊 | 完成 | r1 PASS | BASE `9c6dd53`；裁示 14：上傳 Shopify 前非正方形圖補白邊成正方形、不放大；`web_fill/square_pad.rs`、`images.rs` `stage_renamed` 回傳 `Staged`；PASS 後 v0.15.18 |
 | P41 等 handle 跟上 | 完成 | r1 PASS | BASE `7c14748`；`tag_patch::{judge_identity,settle_identity}`，`HANDLE_SETTLE_WAIT` 3 分鐘、`HANDLE_POLL` 10 秒；取代 `check_same_product`；v0.15.20 |
+| P42 補白邊轉正 | 完成 | r1 PASS | BASE `f5d5865`；處理 P39 r1 質詢 1：`square_pad::decode_upright` 照 EXIF Orientation 轉正再補；v0.15.21 |

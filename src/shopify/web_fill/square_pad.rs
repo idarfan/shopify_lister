@@ -1,11 +1,13 @@
 //! P39（使用者裁示 2026-12-21）：上傳 Shopify 前，非正方形的圖補白邊成正方形。
 //! - 邊長＝原圖長邊，不放大（小圖放大也不會變清楚）；原圖置中。
-//! - 已經是正方形的圖照搬原檔，不重新壓縮。
+//! - 已經是正方形的圖照搬原檔，不重新壓縮（EXIF 跟著原檔保留）。
+//! - 先照 EXIF Orientation 轉正再補（P39 r1 質詢 1），補完的檔案不帶 EXIF。
 //! - 只用在上傳 Shopify 的暫存檔；原圖、X／Threads 附圖都不動。
 
 use anyhow::{Context, Result};
 use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, ImageReader, Rgba, RgbaImage};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageReader, Rgba, RgbaImage};
 use std::path::Path;
 
 /// 補白邊後 JPEG 的壓縮品質
@@ -34,15 +36,25 @@ fn is_jpeg(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
 }
 
-/// 把 `src` 補成正方形寫到 `dest`（格式照 `dest` 副檔名）；回傳有沒有補。
-/// 正方形照搬原檔。讀不懂的圖回 Err，由呼叫端決定退回原圖。
-pub(super) fn pad_to_square(src: &Path, dest: &Path) -> Result<bool> {
-    let img = ImageReader::open(src)
+/// 解碼並照 EXIF Orientation 轉正（P39 r1 質詢 1）。補白邊重新編碼時不保留 EXIF，
+/// 不先轉正的話，靠標記轉向的照片上傳後會躺著。沒有 EXIF 或讀不到方向時當作正的。
+fn decode_upright(src: &Path) -> Result<DynamicImage> {
+    let mut decoder = ImageReader::open(src)
         .with_context(|| format!("開不了圖片 {}", src.display()))?
         .with_guessed_format()
         .with_context(|| format!("讀不出圖片格式 {}", src.display()))?
-        .decode()
+        .into_decoder()
         .with_context(|| format!("解不開圖片 {}", src.display()))?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).with_context(|| format!("解不開圖片 {}", src.display()))?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
+
+/// 把 `src` 補成正方形寫到 `dest`（格式照 `dest` 副檔名）；回傳有沒有補。
+/// 正方形照搬原檔。讀不懂的圖回 Err，由呼叫端決定退回原圖。
+pub(super) fn pad_to_square(src: &Path, dest: &Path) -> Result<bool> {
+    let img = decode_upright(src)?;
     let Some(layout) = square_layout(img.width(), img.height()) else {
         std::fs::copy(src, dest).with_context(|| format!("複製圖片失敗（{} → {}）", src.display(), dest.display()))?;
         return Ok(false);
