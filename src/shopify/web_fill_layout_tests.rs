@@ -135,6 +135,73 @@ async fn e2e_existing_tag_added_after_save() {
 }
 
 #[tokio::test]
+#[ignore = "實機（使用者同意 12-21）：建帶圖片的草稿測試商品，儲存後每 10 秒讀 handle 記下何時變成這次填的，最後刪掉；圖片資料夾由 P41_IMAGES 指定"]
+async fn e2e_handle_timing_with_images() {
+    let dir = std::path::PathBuf::from(std::env::var("P41_IMAGES").expect("要設 P41_IMAGES"));
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+    files.sort();
+    let images: Vec<crate::amazon::CachedImage> = files
+        .iter()
+        .enumerate()
+        .map(|(i, p)| crate::amazon::CachedImage { index: i + 1, url: format!("https://example.invalid/{i}.jpg"), result: Ok(p.clone()) })
+        .collect();
+    let browser = connect().await;
+    let mut product = super::tests::sample_product();
+    product.title = "P41 網址代碼時間測試 LED露營燈（測完自動刪除）".to_owned();
+    product.shopify_field_overrides.insert(FIELD_TAGS, "精選團購".to_owned());
+    let new_url = new_product_url().expect("要先在 shopify_config.json 填商店代號");
+    let config = CleanupConfig {
+        cache_dir: std::env::temp_dir().join(format!("shopify_lister_p41_{}", std::process::id())),
+        timing: cleanup::DEFAULT_TIMING,
+        new_product_url: new_url.clone(),
+    };
+    let page = open_tab(&browser, CreateTargetParams::new(new_url)).await.expect("開分頁失敗");
+    let outcome = fill_page(&page, &product, &Ok(images), &config, &|_| {}).await.expect("填寫失敗");
+    for f in &outcome.report.fields {
+        println!("欄位 {}：{} {}", f.field, f.ok, f.detail);
+    }
+    let later = outcome.tag_patch.expect("既有標籤應排入存好後補上");
+    let saved: String = page.evaluate_expression(DRAFT_AND_SAVE_JS).await.unwrap().into_value().unwrap();
+    let t0 = std::time::Instant::now();
+    println!("draft+save：{}", saved);
+    // 等網址變成 /products/<id>
+    let mut gid = None;
+    for _ in 0..60 {
+        let href: String = page.evaluate_expression("location.href").await.unwrap().into_value().unwrap();
+        if let Some(id) = href
+            .split("/products/")
+            .nth(1)
+            .map(|rest| rest.split(['?', '/']).next().unwrap_or("").to_owned())
+            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+        {
+            gid = Some(format!("gid://shopify/Product/{}", id));
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let api = admin_api::AdminApi::from_env().await.expect("Admin API");
+    if let Some(gid) = &gid {
+        for _ in 0..19 {
+            match api.product_identity(gid).await {
+                Ok((handle, created)) => println!("+{:>3}s handle={} createdAt={}", t0.elapsed().as_secs(), handle, created),
+                Err(e) => println!("+{:>3}s 讀取失敗：{:#}", t0.elapsed().as_secs(), e),
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    }
+    let msg = tokio::time::timeout(Duration::from_secs(30), later).await;
+    println!("狀態列：{:?}", msg.map(|r| r.ok()));
+    // 不管結果如何，存好的測試商品一定刪掉
+    if let Some(gid) = &gid {
+        api.delete_product(gid).await.expect("刪除測試商品失敗，請手動刪除");
+        println!("已刪除測試商品 {}", gid);
+    }
+    let _ = browser.execute(CloseTargetParams::new(page.target_id().clone())).await;
+    assert_eq!(saved, "saved");
+    assert!(gid.is_some(), "沒有存成商品");
+}
+
+#[tokio::test]
 #[ignore = "實機＋另一支腳本操作（L1 r1 質詢 1）：填好不儲存，從後台搜尋列開一個既有商品（只看），既有標籤不可寫到那個商品；分頁 ID 寫到環境變數 L1_TAB_FILE 指定的檔案"]
 async fn e2e_existing_product_opened_from_search_is_not_written() {
     let browser = connect().await;

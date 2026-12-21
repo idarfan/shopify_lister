@@ -1,6 +1,6 @@
 [package]
 name = "shopify-lister-gui"
-version = "0.15.19"
+version = "0.15.20"
 edition = "2021"
 description = "Tauri 2 GUI for shopify_lister (frontend in ../ui); core logic in the root library crate"
 license = "MIT"
