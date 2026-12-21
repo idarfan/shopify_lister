@@ -7,7 +7,7 @@ use super::check::{check_post, Problem};
 use super::config::XPostConfig;
 use super::count::weighted_len;
 use super::extras::{is_fixed_shipping_line, price_note, shipping_lines, PriceTerms, Shipping};
-use super::price_order::price_first_template;
+use super::price_order::price_first;
 
 /// 賣點取前幾點
 pub const SELLING_POINTS: usize = 3;
@@ -76,10 +76,11 @@ pub fn render(input: &PostInput, config: &XPostConfig) -> String {
     let lists = [(FEATURE, features.as_slice()), (SPEC, specs.as_slice()), (CAUTION, cautions.as_slice())];
     let no_price = input.price_twd.trim().is_empty();
     // 售價行移到賣點後、商品特色前（裁示 69）；只重排複本，設定檔裡的範本不動
-    let template = price_first_template(&config.template);
-    let lines: Vec<&str> = template.lines().collect();
-    // 價格說明放在最後一個售價行底下；寄送行放在最後一行（「✋ 要跟團…」）上面（使用者裁示 14、15）
-    let price_anchor = lines.iter().rposition(|l| l.contains(PRICE));
+    let reordered = price_first(&config.template);
+    let lines: Vec<&str> = reordered.text.lines().collect();
+    // 價格說明放在搬過的售價行底下，沒搬就放最後一個售價行底下（P32 r1 質詢 1）；
+    // 寄送行放在最後一行（「✋ 要跟團…」）上面（使用者裁示 14、15）
+    let price_anchor = reordered.moved_price_at.or_else(|| lines.iter().rposition(|l| l.contains(PRICE)));
     let last_line = lines.iter().rposition(|l| !l.trim().is_empty());
     let note = if no_price { None } else { price_note(&input.price_terms) };
     let mut out: Vec<String> = Vec::new();

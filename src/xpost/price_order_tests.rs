@@ -82,6 +82,34 @@ fn rendered_threads_first_post_has_price_before_features() {
     assert!(price < first.find("📌 商品特色").expect("第 1 則要有商品特色標題"), "{first}");
 }
 
+/// P32 r1 質詢 1：清單後面有兩個售價行時，搬到前面的是最後一個；價格說明要跟著搬過的那行，
+/// 不能留在原地剩下的那個售價行底下（裁示 69「價格說明行跟著售價行一起搬」）。
+#[test]
+fn price_note_follows_moved_line_when_template_has_two_price_lines() {
+    use crate::xpost::extras::{price_note, Term};
+    let t = "{品名規格}\n{賣點}\n📌 商品特色\n・{特色}\n\n原價 NT${台幣售價}\n團購價 NT${台幣售價}\n✋ 要跟團的請在下方留言＋1";
+    let input = crate::xpost::template::PostInput {
+        price_terms: [Term::Include, Term::Unset, Term::Unset, Term::Unset],
+        ..sample_input()
+    };
+    let note = price_note(&input.price_terms).expect("勾了含運要有價格說明");
+    let x = crate::xpost::template::render(&input, &with_template(t));
+    let lines: Vec<&str> = x.lines().collect();
+    let moved = lines.iter().position(|l| *l == "團購價 NT$5000").expect("{x}");
+    assert_eq!(lines[moved + 1], note, "價格說明要緊接在搬過的售價行底下：\n{x}");
+    assert_eq!(x.matches(note.as_str()).count(), 1, "價格說明只出現一次：\n{x}");
+    assert!(moved < lines.iter().position(|l| *l == "📌 商品特色").expect("{x}"), "{x}");
+}
+
+#[test]
+fn moved_price_at_points_to_moved_line_or_none_when_unchanged() {
+    let moved = price_first(USER_TEMPLATE);
+    let at = moved.moved_price_at.expect("使用者範本會搬");
+    assert_eq!(moved.text.lines().nth(at), Some("🔆 {品名}｜售價: NT${台幣售價}"));
+    let old = "{品名} NT${台幣售價}\n📌 商品特色\n・{特色}";
+    assert_eq!(price_first(old), PriceFirst { text: old.to_owned(), moved_price_at: None });
+}
+
 #[test]
 fn saved_template_is_not_rewritten() {
     let config = with_template(USER_TEMPLATE);

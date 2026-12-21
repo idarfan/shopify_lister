@@ -56,6 +56,7 @@
 | P34 | Threads 預覽黃框：「附圖欄位與縮圖計數是偵察未驗證的寫法」改成「附圖已實際發文驗證（2026-12-18）」（使用者 12-18 實機發文確認第 1 則附圖成功、同意改寫）；v0.15.15 | 完成 | r1 PASS |
 | P35 | threads 規格 §4 縮圖計數改成「成功路徑已驗證、失敗路徑未驗證」（處理 P34 r1 質詢 2）；只改文件、不升版 | 完成 | r1 PASS |
 | P36 | Threads 附圖程式註解（threads_selectors.rs 模組註解＋ATTACHMENT_IMAGES、threads_fill.rs attach_images）改成「成功路徑已驗證、失敗路徑未驗證」（處理 P35 r1 質詢 1）；附圖逾時錯誤訊息不改；只改註解、不升版 | 完成 | r1 PASS |
+| P37 | 範本有兩個以上售價行時，價格說明跟著搬到前面的那行，不留在原地剩下的售價行底下（處理 P32 r1 質詢 1，使用者 12-21 選「改程式」）；`price_order::price_first` 回報搬過的行號，`template::render` 用它當錨點，沒搬才用最後一個售價行；v0.15.16 | 完成 | r1 PASS |
 
 每一階段做完先自驗（`cargo build`、`cargo test`、`cargo clippy -- -D warnings`），再照審查協定送審，檔名 `request-shopify-lister-x-post-P<n>-r<k>.md`。
 
