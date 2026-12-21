@@ -629,9 +629,57 @@ fn stage_renamed_copies_with_handle_names() {
     std::fs::write(&a, b"a").unwrap();
     std::fs::write(&b, b"b").unwrap();
     let out = stage_renamed(&[a.as_path(), b.as_path()], "jp-b0abc12345", &dir.join("tmp")).unwrap();
-    assert_eq!(out[0].file_name().unwrap(), "jp-b0abc12345-01.jpg");
-    assert_eq!(out[1].file_name().unwrap(), "jp-b0abc12345-02.png");
+    assert_eq!(out.paths[0].file_name().unwrap(), "jp-b0abc12345-01.jpg");
+    assert_eq!(out.paths[1].file_name().unwrap(), "jp-b0abc12345-02.png");
     assert!(a.exists() && b.exists(), "原圖不動");
+    // 不是圖片的內容：補白邊失敗就用原檔、記下來，不擋上傳（P39）
+    assert_eq!(std::fs::read(&out.paths[0]).unwrap(), b"a");
+    assert_eq!(out.padded, 0);
+    assert_eq!(out.notes.len(), 2, "{:?}", out.notes);
+    assert!(out.notes[0].starts_with("圖 1 補白邊失敗，用原圖"), "{:?}", out.notes);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "實機資料（不碰 Shopify）：P39_IMAGES 指定的資料夾裡的圖，照上傳前同一步驟補白邊，輸出到 P39_OUT"]
+fn e2e_stage_real_images_from_env() {
+    use images::stage_renamed;
+    let src_dir = std::path::PathBuf::from(std::env::var("P39_IMAGES").expect("要設 P39_IMAGES"));
+    let out_dir = std::path::PathBuf::from(std::env::var("P39_OUT").expect("要設 P39_OUT"));
+    let mut files: Vec<_> = std::fs::read_dir(&src_dir).unwrap().map(|e| e.unwrap().path()).collect();
+    files.sort();
+    let refs: Vec<&std::path::Path> = files.iter().map(|p| p.as_path()).collect();
+    let out = stage_renamed(&refs, "p39-real", &out_dir).unwrap();
+    for (src, dest) in files.iter().zip(&out.paths) {
+        println!(
+            "{} {:?} → {} {:?}",
+            src.file_name().unwrap().to_string_lossy(),
+            image::image_dimensions(src).unwrap(),
+            dest.file_name().unwrap().to_string_lossy(),
+            image::image_dimensions(dest).unwrap()
+        );
+    }
+    println!("summary：{}", out.summary());
+}
+
+#[test]
+fn stage_renamed_pads_non_square_images_and_leaves_originals() {
+    use images::stage_renamed;
+    let dir = std::env::temp_dir().join(format!("seo_stage_pad_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tall = dir.join("07_hash.jpg");
+    let square = dir.join("01_hash.jpg");
+    image::RgbImage::from_pixel(288, 500, image::Rgb([200, 0, 0])).save(&tall).unwrap();
+    image::RgbImage::from_pixel(300, 300, image::Rgb([0, 200, 0])).save(&square).unwrap();
+    let before = std::fs::read(&tall).unwrap();
+    let out = stage_renamed(&[square.as_path(), tall.as_path()], "h", &dir.join("tmp")).unwrap();
+    assert_eq!(out.padded, 1);
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    assert_eq!(image::image_dimensions(&out.paths[1]).unwrap(), (500, 500), "直立圖補成正方形");
+    assert_eq!(std::fs::read(&out.paths[0]).unwrap(), std::fs::read(&square).unwrap(), "正方形照搬");
+    assert_eq!(std::fs::read(&tall).unwrap(), before, "原圖不動");
+    assert_eq!(out.summary(), "；1 張補白邊成正方形");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

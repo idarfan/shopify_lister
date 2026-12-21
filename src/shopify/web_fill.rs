@@ -22,6 +22,7 @@ pub(crate) async fn activate_store_product(product_gid: &str) -> anyhow::Result<
 mod cleanup;
 mod file_ids;
 mod images;
+mod square_pad;
 mod tag_patch;
 
 use super::store_products_url;

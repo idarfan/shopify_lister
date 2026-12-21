@@ -4,6 +4,7 @@
 //! 上傳時順便記下 fileCreate 回傳的檔案 ID，供 S2b 清理未使用的檔案（`cleanup.rs`）。
 
 use super::file_ids::FileIdCapture;
+use super::square_pad;
 use super::{call_js, eval_json, FieldFillResult, FillProgress, Progress};
 use crate::amazon::CachedImage;
 use anyhow::{anyhow, Context, Result};
@@ -145,10 +146,11 @@ pub(super) struct UploadOutcome {
 /// 上傳已下載的圖片並等待完成。
 /// 有任何一張下載或上傳失敗就判為失敗（其餘照常上傳，裁示 8），不假裝成功。
 /// 上傳前把圖複製到暫存目錄改名 `<handle>-01.jpg`（SEO-1 規格第 5 節）；原圖不動。
+/// P39：非正方形的圖同時補白邊成正方形（square_pad）；補不了的那張用原圖、記在 notes，不擋上傳。
 /// 回傳暫存檔路徑（與輸入同序）；任一張複製失敗就整批回 Err，由呼叫端退回原檔名上傳並註記。
-pub(super) fn stage_renamed(files: &[&Path], handle: &str, dir: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn stage_renamed(files: &[&Path], handle: &str, dir: &Path) -> Result<Staged> {
     std::fs::create_dir_all(dir).with_context(|| format!("建立上傳暫存目錄失敗：{}", dir.display()))?;
-    let mut out = Vec::new();
+    let mut out = Staged::default();
     for (i, src) in files.iter().enumerate() {
         let ext = src
             .extension()
@@ -157,11 +159,41 @@ pub(super) fn stage_renamed(files: &[&Path], handle: &str, dir: &Path) -> Result
             .filter(|e| !e.is_empty())
             .unwrap_or_else(|| "jpg".to_owned());
         let dest = dir.join(format!("{}-{:02}.{}", handle, i + 1, ext));
-        std::fs::copy(src, &dest)
-            .with_context(|| format!("複製上傳暫存檔失敗（{} → {}）", src.display(), dest.display()))?;
-        out.push(dest);
+        match square_pad::pad_to_square(src, &dest) {
+            Ok(true) => out.padded += 1,
+            Ok(false) => {}
+            Err(e) => {
+                out.notes.push(format!("圖 {} 補白邊失敗，用原圖：{:#}", i + 1, e));
+                std::fs::copy(src, &dest)
+                    .with_context(|| format!("複製上傳暫存檔失敗（{} → {}）", src.display(), dest.display()))?;
+            }
+        }
+        out.paths.push(dest);
     }
     Ok(out)
+}
+
+/// 上傳暫存檔
+#[derive(Debug, Default)]
+pub(super) struct Staged {
+    /// 與輸入同序
+    pub paths: Vec<PathBuf>,
+    /// 補了白邊的張數
+    pub padded: usize,
+    /// 補白邊失敗、改用原圖的說明
+    pub notes: Vec<String>,
+}
+
+impl Staged {
+    /// 附在上傳結果後面的說明（前面帶「；」）；沒有要說的回空字串
+    pub(super) fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.padded > 0 {
+            parts.push(format!("{} 張補白邊成正方形", self.padded));
+        }
+        parts.extend(self.notes.iter().cloned());
+        parts.iter().map(|p| format!("；{}", p)).collect()
+    }
 }
 
 pub(super) async fn upload_images(
@@ -186,7 +218,10 @@ pub(super) async fn upload_images(
     // SEO-1：改名上傳（<handle>-01.jpg…）；改名失敗退回原檔名並在結果註記，不擋上傳
     let stage_dir = std::env::temp_dir().join(format!("shopify_lister_upload_{}", std::process::id()));
     let (staged, rename_note) = match stage_renamed(&files, handle, &stage_dir) {
-        Ok(paths) => (Some(paths), String::new()),
+        Ok(s) => {
+            let note = s.summary();
+            (Some(s.paths), note)
+        }
         Err(e) => (None, format!("；圖片改名失敗，用原檔名上傳：{:#}", e)),
     };
     let upload_files: Vec<&Path> = match &staged {
