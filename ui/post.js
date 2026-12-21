@@ -181,7 +181,7 @@
     const count = s.selected.filter(Boolean).length;
     $("x-images").innerHTML = `
       <hr>
-      <div class="field-label">附圖（只列翻譯好的圖；已勾 ${count} / 最多 ${s.x_max_images} 張）</div>
+      <div class="field-label">附圖（只列翻譯好的圖與以圖為主的原圖；已勾 ${count} / 最多 ${s.x_max_images} 張）</div>
       ${s.stale_notes.map((n) => `<div class="post-notes">⚠ ${esc(n)}</div>`).join("")}
       ${s.notice ? `<div class="post-blockers">⚠ ${esc(s.notice)}</div>` : ""}
       <div class="post-images">${s.images.map((img, i) => `
@@ -189,7 +189,7 @@
           <img src="${esc(convertFileSrc(img.abs_path))}" alt="圖 ${img.idx}" loading="lazy">
           <label class="check-label" style="justify-content:center">
             <input type="checkbox" data-x-img="${i}" ${s.selected[i] ? "checked" : ""}>
-            圖 ${img.idx}（${img.uploaded ? "上傳的翻譯圖" : "換字圖"}）
+            圖 ${img.idx}（${esc(img.source_label)}）
           </label>
         </div>`).join("")}
       </div>`;

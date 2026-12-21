@@ -2,10 +2,13 @@
 //! 使用者裁示（2026-12-07）：
 //! - 用到的文字段（features、specs；有 description 也算）全部 approved 才能按。
 //! - 推文放入圖片文字的「注意事項」後（裁示 38），有 image_text 也必須 approved（使用者選「擋下填入 X」）。
-//! - 附圖只能用翻譯好的圖：上傳的翻譯圖優先，其次換字圖；原圖、以圖為主的圖不列入。
+//! - 附圖只能用翻譯好的圖：上傳的翻譯圖優先，其次換字圖；其餘原圖不列入。
+//! - 例外（P38，使用者裁示 2026-12-21）：判定「以圖為主」、沒有要翻的字的圖，用原圖附。
+//!   有說明文字但還沒換字的圖、整張改用原圖的圖，仍不列入。
 
 use super::template::Evaluation;
 use crate::db::image_text_store::{StoredBlock, StoredImage};
+use crate::translate::schema::KIND_PHOTO;
 use crate::db::translation_store::SectionRow;
 
 /// 必須存在且 approved 的段落
@@ -40,7 +43,9 @@ pub fn text_gate(sections: &[SectionRow]) -> Result<(), String> {
 pub fn button_gate(sections: &[SectionRow], candidates: &Candidates) -> Result<(), String> {
     text_gate(sections)?;
     if candidates.images.is_empty() {
-        let mut reason = "沒有翻譯好的圖：先按「🖼 翻譯圖片」換字，或在審閱頁上傳翻譯好的圖（原圖不能附）".to_owned();
+        let mut reason =
+            "沒有可以附的圖：先按「🖼 翻譯圖片」換字，或在審閱頁上傳翻譯好的圖（以圖為主的圖可以附，有日文說明的原圖不能附）"
+                .to_owned();
         for note in &candidates.stale_notes {
             reason.push('\n');
             reason.push_str(note);
@@ -50,13 +55,44 @@ pub fn button_gate(sections: &[SectionRow], candidates: &Candidates) -> Result<(
     Ok(())
 }
 
+/// 附圖來源
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageSource {
+    /// 使用者上傳的翻譯圖
+    Uploaded,
+    /// 換字圖
+    Retext,
+    /// 判定「以圖為主」、沒有要翻的字的原圖（P38，使用者裁示 2026-12-21）
+    Photo,
+}
+
+impl ImageSource {
+    /// 預覽視窗勾選框旁的說明
+    pub fn label(self) -> &'static str {
+        match self {
+            ImageSource::Uploaded => "上傳的翻譯圖",
+            ImageSource::Retext => "換字圖",
+            ImageSource::Photo => "原圖・以圖為主",
+        }
+    }
+}
+
 /// 可以附的圖（依上架順序）
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostImage {
     pub idx: i64,
     /// 相對於安裝目錄的路徑
     pub path: String,
-    pub uploaded: bool,
+    pub source: ImageSource,
+}
+
+/// Claude 判定為「以圖為主」（text_judgement 以「以圖為主：」開頭）
+fn is_photo(image: &StoredImage) -> bool {
+    image
+        .text_judgement
+        .as_deref()
+        .and_then(|j| j.strip_prefix(KIND_PHOTO))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('：'))
 }
 
 /// 附圖候選與排除提醒
@@ -67,7 +103,7 @@ pub struct Candidates {
     pub stale_notes: Vec<String>,
 }
 
-/// 翻譯好的圖：上傳的翻譯圖優先，其次換字圖；兩者都沒有的不列入。
+/// 可以附的圖：上傳的翻譯圖優先，其次換字圖；兩者都沒有時，以圖為主的圖用原圖，其餘不列入。
 /// 換字圖若有區塊改了譯文還沒重畫（圖上還是舊譯文），排除並列提醒；上傳的翻譯圖不受影響。
 pub fn candidate_images(images: &[StoredImage], blocks: &[StoredBlock]) -> Candidates {
     let stale = |idx: i64| blocks.iter().any(|b| b.image_idx == idx && !b.keep_original && b.retext_stale());
@@ -75,11 +111,14 @@ pub fn candidate_images(images: &[StoredImage], blocks: &[StoredBlock]) -> Candi
     // 整張改用原圖的不列入（原圖不能附，裁示 43）
     for i in images.iter().filter(|i| !i.use_original) {
         match (&i.replacement_path, &i.retext_path) {
-            (Some(p), _) => out.images.push(PostImage { idx: i.idx, path: p.clone(), uploaded: true }),
+            (Some(p), _) => out.images.push(PostImage { idx: i.idx, path: p.clone(), source: ImageSource::Uploaded }),
             (None, Some(_)) if stale(i.idx) => out
                 .stale_notes
                 .push(format!("圖 {} 還是舊譯文，沒有列入附圖；請先到「翻譯審閱」按這張圖的「🖼 重畫這張圖」", i.idx)),
-            (None, Some(p)) => out.images.push(PostImage { idx: i.idx, path: p.clone(), uploaded: false }),
+            (None, Some(p)) => out.images.push(PostImage { idx: i.idx, path: p.clone(), source: ImageSource::Retext }),
+            (None, None) if is_photo(i) => {
+                out.images.push(PostImage { idx: i.idx, path: i.local_path.clone(), source: ImageSource::Photo })
+            }
             (None, None) => {}
         }
     }

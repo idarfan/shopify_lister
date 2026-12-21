@@ -195,7 +195,7 @@ fn images_json(images: &[shopify_lister::xpost::gate::PostImage]) -> Value {
             "idx": i.idx,
             "path": i.path,
             "abs_path": abs_path(&i.path),
-            "uploaded": i.uploaded,
+            "source_label": i.source.label(),
         }))
         .collect::<Vec<_>>())
 }

@@ -68,8 +68,48 @@ fn only_translated_images_are_candidates() {
         image(3, Some("replaced/img03.png"), Some("retext/img03.png")), // 上傳的優先
     ];
     let c = candidate_images(&imgs, &[]).images;
-    assert_eq!(c.iter().map(|p| (p.idx, p.path.as_str(), p.uploaded)).collect::<Vec<_>>(),
-        [(2, "retext/img02.png", false), (3, "replaced/img03.png", true)]);
+    assert_eq!(c.iter().map(|p| (p.idx, p.path.as_str(), p.source)).collect::<Vec<_>>(),
+        [(2, "retext/img02.png", ImageSource::Retext), (3, "replaced/img03.png", ImageSource::Uploaded)]);
+}
+
+fn judged(idx: i64, judgement: &str) -> StoredImage {
+    StoredImage { text_judgement: Some(judgement.into()), ..image(idx, None, None) }
+}
+
+#[test]
+fn photo_images_are_candidates_with_the_original_file() {
+    // P38（使用者裁示 2026-12-21）：判定「以圖為主」、沒有要翻的字的圖，可以用原圖附
+    let imgs = [
+        judged(1, "以圖為主：商品外觀照，只有品牌標誌"),
+        judged(2, "圖文說明：特色說明"),             // 有說明文字但沒換字：仍不列入
+        image(3, None, None),                        // 沒有判斷（還沒翻圖片）：不列入
+        image(4, None, Some("retext/img04.png")),
+    ];
+    let c = candidate_images(&imgs, &[]).images;
+    assert_eq!(
+        c.iter().map(|p| (p.idx, p.path.as_str(), p.source)).collect::<Vec<_>>(),
+        [(1, "image_store/K/01.jpg", ImageSource::Photo), (4, "retext/img04.png", ImageSource::Retext)]
+    );
+}
+
+#[test]
+fn uploaded_image_wins_over_photo_original() {
+    let img = StoredImage { replacement_path: Some("replaced/img01.png".into()), ..judged(1, "以圖為主：包裝照") };
+    let c = candidate_images(&[img], &[]).images;
+    assert_eq!(c.iter().map(|p| (p.path.as_str(), p.source)).collect::<Vec<_>>(), [("replaced/img01.png", ImageSource::Uploaded)]);
+}
+
+#[test]
+fn only_photo_images_enable_the_button() {
+    let ok = [section("features", "approved"), section("specs", "approved")];
+    assert!(button_gate(&ok, &candidate_images(&[judged(1, "以圖為主：商品照")], &[])).is_ok());
+}
+
+#[test]
+fn source_labels_for_the_preview() {
+    assert_eq!(ImageSource::Uploaded.label(), "上傳的翻譯圖");
+    assert_eq!(ImageSource::Retext.label(), "換字圖");
+    assert_eq!(ImageSource::Photo.label(), "原圖・以圖為主");
 }
 
 #[test]
