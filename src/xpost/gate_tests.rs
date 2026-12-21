@@ -121,15 +121,49 @@ fn no_translated_image_disables_the_button() {
 
 #[test]
 fn default_selects_first_min_20() {
-    assert_eq!(default_selection(3, 20), [true; 3]);
-    let s = default_selection(25, 20);
+    let translated = |n: usize| (0..n).map(|i| post_image(i as i64 + 1, ImageSource::Retext)).collect::<Vec<_>>();
+    assert_eq!(default_selection(&translated(3), 20), [true; 3]);
+    let s = default_selection(&translated(25), 20);
     assert_eq!(s.iter().filter(|x| **x).count(), 20);
     assert!(!s[20] && s[19]);
 }
 
+fn post_image(idx: i64, source: ImageSource) -> PostImage {
+    PostImage { idx, path: format!("p{idx}.jpg"), source }
+}
+
+#[test]
+fn photo_originals_start_unticked() {
+    // P40（使用者裁示 2026-12-21）：原圖預設不勾，讓使用者自己勾；翻譯好的圖照舊預設勾
+    let imgs = [
+        post_image(1, ImageSource::Photo),
+        post_image(2, ImageSource::Retext),
+        post_image(3, ImageSource::Uploaded),
+        post_image(4, ImageSource::Photo),
+    ];
+    assert_eq!(default_selection(&imgs, 20), [false, true, true, false]);
+}
+
+#[test]
+fn limit_counts_only_ticked_translated_images() {
+    let mut imgs = vec![post_image(1, ImageSource::Photo)];
+    imgs.extend((2..=4).map(|i| post_image(i, ImageSource::Retext)));
+    assert_eq!(default_selection(&imgs, 2), [false, true, true, false], "上限只算預設勾的翻譯圖");
+}
+
+#[test]
+fn all_photo_product_starts_with_nothing_ticked_and_cannot_fill() {
+    let imgs = [post_image(1, ImageSource::Photo), post_image(2, ImageSource::Photo)];
+    let s = default_selection(&imgs, 20);
+    assert_eq!(s, [false, false]);
+    assert_eq!(image_blocker(s.iter().filter(|x| **x).count()).as_deref(), Some("至少要勾 1 張圖"));
+    assert_eq!(image_blocker(1), None);
+}
+
 #[test]
 fn ticking_the_21st_is_blocked() {
-    let s = default_selection(25, 20);
+    let imgs: Vec<_> = (1..=25).map(|i| post_image(i, ImageSource::Retext)).collect();
+    let s = default_selection(&imgs, 20);
     assert!(toggle(&s, 22, 20).unwrap_err().contains("最多附 20 張"));
     let freed = toggle(&s, 0, 20).unwrap();
     assert!(toggle(&freed, 22, 20).unwrap()[22], "先取消一張就能勾");

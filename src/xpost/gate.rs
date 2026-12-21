@@ -125,9 +125,23 @@ pub fn candidate_images(images: &[StoredImage], blocks: &[StoredBlock]) -> Candi
     out
 }
 
-/// 預設勾選：前 min(上限, 張數) 張
-pub fn default_selection(count: usize, max: usize) -> Vec<bool> {
-    (0..count).map(|i| i < max).collect()
+/// 預設勾選：翻譯好的圖照順序勾，最多勾到上限；以圖為主的原圖不勾（P40）
+pub fn default_selection(images: &[PostImage], max: usize) -> Vec<bool> {
+    // P40（使用者裁示 2026-12-21）：以圖為主的原圖預設不勾，讓使用者自己勾；翻譯好的圖照順序勾到上限
+    let mut ticked = 0;
+    images
+        .iter()
+        .map(|img| {
+            let tick = img.source != ImageSource::Photo && ticked < max;
+            ticked += usize::from(tick);
+            tick
+        })
+        .collect()
+}
+
+/// 勾選張數為 0 時的擋下原因（X、Threads 共用；使用者 12-21 選「維持至少 1 張」）
+pub fn image_blocker(selected: usize) -> Option<String> {
+    (selected == 0).then(|| "至少要勾 1 張圖".to_owned())
 }
 
 /// 勾選／取消第 i 張；勾到超過上限時擋下並回傳原因，勾選不變
@@ -156,8 +170,6 @@ pub fn fill_blockers(eval: &Evaluation, selected: usize) -> Vec<String> {
         out.push(format!("字數 {} 超過上限 {}", eval.weighted, eval.limit));
     }
     out.extend(eval.problems.iter().map(|p| p.message()));
-    if selected == 0 {
-        out.push("至少要勾 1 張圖".to_owned());
-    }
+    out.extend(image_blocker(selected));
     out
 }

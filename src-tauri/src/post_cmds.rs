@@ -21,7 +21,9 @@ use shopify_lister::xpost::extras::{
     cycle_price, price_button_label, shipping_disabled_reason, shipping_enabled, toggle_shipping,
     PriceTerms, Shipping, Term, SHIPPING_ITEMS,
 };
-use shopify_lister::xpost::gate::{button_gate, candidate_images, default_selection, fill_blockers, toggle, Candidates};
+use shopify_lister::xpost::gate::{
+    button_gate, candidate_images, default_selection, fill_blockers, image_blocker, toggle, Candidates, ImageSource,
+};
 use shopify_lister::xpost::prefill::prefill;
 use shopify_lister::xpost::template::{evaluate, finalize, render, PostInput};
 use shopify_lister::xpost::threads::{split_threads, threads_len, THREADS_LIMIT, THREADS_MAX_IMAGES, THREADS_MAX_LINKS};
@@ -196,6 +198,7 @@ fn images_json(images: &[shopify_lister::xpost::gate::PostImage]) -> Value {
             "path": i.path,
             "abs_path": abs_path(&i.path),
             "source_label": i.source.label(),
+            "photo": i.source == ImageSource::Photo,
         }))
         .collect::<Vec<_>>())
 }
@@ -217,7 +220,7 @@ pub fn xpost_open(
         let Candidates { images, stale_notes } = candidates;
         let input = initial_input(&config, &sections, &title, total_twd);
         let preview = render(&input, &config);
-        let selected = default_selection(images.len(), config.x_max_images);
+        let selected = default_selection(&images, config.x_max_images);
         let product_key = normalize_amazon_url(&url);
         let prior = load_prior(&product_key)?;
         Ok(json!({
@@ -366,7 +369,9 @@ pub fn threads_open(
         let (sections, candidates) =
             load_product(&url, &image_urls).map_err(|e| format!("讀取商品資料失敗：{e:#}"))?;
         button_gate(&sections, &candidates)?;
-        let images: Vec<_> = candidates.images.into_iter().take(THREADS_MAX_IMAGES).collect();
+        // P40：跟 X 一樣列出全部候選、給勾選框；原圖預設不勾，勾選上限 THREADS_MAX_IMAGES
+        let images = candidates.images;
+        let selected = default_selection(&images, THREADS_MAX_IMAGES);
         let input = initial_input(&config, &sections, &title, total_twd);
         let chunks = split_threads(&render(&input, &config));
         Ok(json!({
@@ -377,6 +382,7 @@ pub fn threads_open(
             "price_options": price_options_json(&input),
             "shipping_options": shipping_options_json(&input),
             "images": images_json(&images),
+            "selected": selected,
             "limits": {
                 "limit": THREADS_LIMIT,
                 "max_images": THREADS_MAX_IMAGES,
@@ -435,6 +441,13 @@ pub fn fill_threads(
     images: Vec<String>,
     max_image_bytes: u64,
 ) -> Value {
+    // P40：勾選框之外的最後一道防線，0 張或超過上限都不送出
+    if let Some(why) = image_blocker(images.len()) {
+        return json!({ "filling": false, "status": format!("❌ {why}") });
+    }
+    if images.len() > THREADS_MAX_IMAGES {
+        return json!({ "filling": false, "status": format!("❌ 最多勾 {THREADS_MAX_IMAGES} 張圖") });
+    }
     // 與 threads_confirm 同一道防線：實際填入的文字也先整理，提示行不進發文框
     let chunks = chunks.iter().map(|c| finalize(c)).collect();
     let cmd = WorkerCmd::FillThreadsPost { product_key, chunks, images, max_image_bytes };

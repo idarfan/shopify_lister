@@ -182,6 +182,7 @@
     $("x-images").innerHTML = `
       <hr>
       <div class="field-label">附圖（只列翻譯好的圖與以圖為主的原圖；已勾 ${count} / 最多 ${s.x_max_images} 張）</div>
+      ${s.images.some((img) => img.photo) ? `<div class="muted">原圖預設不勾，要附請自己勾。</div>` : ""}
       ${s.stale_notes.map((n) => `<div class="post-notes">⚠ ${esc(n)}</div>`).join("")}
       ${s.notice ? `<div class="post-blockers">⚠ ${esc(s.notice)}</div>` : ""}
       <div class="post-images">${s.images.map((img, i) => `
@@ -267,11 +268,48 @@
       <hr>
       ${fieldsHtml("t", s.input, "選填；只填數字，例：2397")}
       <div id="t-options"></div>
+      <div id="t-images"></div>
       <hr>
       <div id="t-chunks"></div>`;
     bindFields("t", s, rerenderThreads);
     renderThreadsOptions();
+    renderThreadsImages();
     renderChunks();
+  }
+
+  /* P40：Threads 附圖勾選（跟 X 一樣；原圖預設不勾，最多 limits.max_images 張） */
+  function selectedThreadsImages(s) {
+    return s.images.filter((_, i) => s.selected[i]);
+  }
+
+  function renderThreadsImages() {
+    const s = T.state;
+    const max = s.limits.max_images;
+    const count = s.selected.filter(Boolean).length;
+    $("t-images").innerHTML = `
+      <hr>
+      <div class="field-label">附圖（只放第 1 則；已勾 ${count} / 最多 ${max} 張）</div>
+      ${s.images.some((img) => img.photo) ? `<div class="muted">原圖預設不勾，要附請自己勾。</div>` : ""}
+      ${s.imageNotice ? `<div class="post-blockers">⚠ ${esc(s.imageNotice)}</div>` : ""}
+      <div class="post-images">${s.images.map((img, i) => `
+        <div class="post-image">
+          <img src="${esc(convertFileSrc(img.abs_path))}" alt="圖 ${img.idx}" loading="lazy">
+          <label class="check-label" style="justify-content:center">
+            <input type="checkbox" data-t-img="${i}" ${s.selected[i] ? "checked" : ""}>
+            圖 ${img.idx}（${esc(img.source_label)}）
+          </label>
+        </div>`).join("")}
+      </div>`;
+    $("t-images").querySelectorAll("[data-t-img]").forEach((el) =>
+      el.addEventListener("change", async () => {
+        const v = await invoke("xpost_toggle_image", {
+          selected: s.selected, idx: Number(el.dataset.tImg), max,
+        });
+        if (v.ok) { s.selected = v.selected; s.imageNotice = null; }
+        else s.imageNotice = v.error;
+        renderThreadsImages();
+        renderChunks();
+      }));
   }
 
   /* 欄位或按鍵變動：重新產生串文（會蓋掉手改的串文，與欄位變動相同） */
@@ -298,14 +336,15 @@
   function renderChunks() {
     const s = T.state;
     const total = s.chunks.length;
-    let html = `<div class="field-label">串文共 ${total} 則（圖片只放第 1 則，共 ${s.images.length} 張，上限 20 張）</div>`;
+    const picked = selectedThreadsImages(s).length;
+    let html = `<div class="field-label">串文共 ${total} 則（圖片只放第 1 則，已勾 ${picked} 張，上限 ${s.limits.max_images} 張）</div>`;
     s.chunks.forEach((chunk, i) => {
       const over = chunk.len > s.limits.limit;
       html += `<div class="chunk-card">
         <div class="chunk-head">
           <strong>第 ${i + 1} 則（共 ${total} 則）</strong>
           <span style="color:${over ? "#b91c1c" : "#15803d"};font-weight:700">Threads 計數 ${chunk.len} / ${s.limits.limit}</span>
-          ${i === 0 && s.images.length > 0 ? `<span class="muted">📷 附圖 ${s.images.length} 張（第一則）</span>` : ""}
+          ${i === 0 && picked > 0 ? `<span class="muted">📷 附圖 ${picked} 張（第一則）</span>` : ""}
           ${over ? `<span class="post-blockers">❌ 超過 500 字，請縮短後再複製</span>` : ""}
           <button type="button" class="btn btn-ghost btn-sm" data-copy-chunk="${i}">📋 複製這則</button>
           ${s.copied === i ? `<span class="note-ok">已複製</span>` : ""}
@@ -319,9 +358,12 @@
     if (s.overIndex != null) {
       html += `<div class="post-blockers" style="margin-top:12px">❌ 第 ${s.overIndex + 1} 則超過 500 字，請縮短後再填入</div>`;
     }
+    if (picked === 0) {
+      html += `<div class="post-blockers" style="margin-top:12px">❌ 至少要勾 1 張圖</div>`;
+    }
     html += `<div style="margin-top:16px">
       <button type="button" class="btn btn-post-threads btn-big" id="t-fill"
-        ${s.overIndex == null && total > 0 && !T.filling ? "" : "disabled"}>
+        ${s.overIndex == null && total > 0 && picked > 0 && !T.filling ? "" : "disabled"}>
         🧵 填入 Threads 分頁（開新分頁逐則填好就停，發佈請自己按）</button>
     </div>`;
     $("t-chunks").innerHTML = html;
@@ -357,7 +399,7 @@
   async function confirmFillThreads() {
     const s = T.state;
     const chunks = s.chunks.map((c) => c.text);
-    const images = s.images.map((i) => i.path);
+    const images = selectedThreadsImages(s).map((i) => i.path);
     const snap = await invoke("threads_confirm", { chunks, images });
     $("threads-fieldset").disabled = true;
     const yes = await askConfirm("確認填入 Threads", snap.message.split("\n"), "✅ 確定填入", "取消");
