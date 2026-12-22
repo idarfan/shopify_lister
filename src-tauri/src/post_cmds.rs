@@ -22,7 +22,7 @@ use shopify_lister::xpost::extras::{
     PriceTerms, Shipping, Term, SHIPPING_ITEMS,
 };
 use shopify_lister::xpost::gate::{
-    button_gate, candidate_images, default_selection, fill_blockers, image_blocker, toggle, Candidates, ImageSource,
+    button_gate, candidate_images, default_selection, fill_blockers, fill_image_count_blocker, toggle, Candidates, ImageSource,
 };
 use shopify_lister::xpost::prefill::prefill;
 use shopify_lister::xpost::template::{evaluate, finalize, render, PostInput};
@@ -441,12 +441,9 @@ pub fn fill_threads(
     images: Vec<String>,
     max_image_bytes: u64,
 ) -> Value {
-    // P40：勾選框之外的最後一道防線，0 張或超過上限都不送出
-    if let Some(why) = image_blocker(images.len()) {
+    // P40：勾選框之外的最後一道防線，0 張或超過上限都不送出（P47 抽成 gate 純函式補測試）
+    if let Some(why) = fill_image_count_blocker(images.len(), THREADS_MAX_IMAGES) {
         return json!({ "filling": false, "status": format!("❌ {why}") });
-    }
-    if images.len() > THREADS_MAX_IMAGES {
-        return json!({ "filling": false, "status": format!("❌ 最多勾 {THREADS_MAX_IMAGES} 張圖") });
     }
     // 與 threads_confirm 同一道防線：實際填入的文字也先整理，提示行不進發文框
     let chunks = chunks.iter().map(|c| finalize(c)).collect();

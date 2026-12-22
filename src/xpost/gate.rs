@@ -144,6 +144,12 @@ pub fn image_blocker(selected: usize) -> Option<String> {
     (selected == 0).then(|| "至少要勾 1 張圖".to_owned())
 }
 
+/// 送出填入前的張數防線（P40 後端、P47 抽成純函式）：0 張或超過上限 `max` 就回傳擋下原因。
+/// 前端勾選框已經擋住，這是後端最後一道
+pub fn fill_image_count_blocker(count: usize, max: usize) -> Option<String> {
+    image_blocker(count).or_else(|| (count > max).then(|| format!("最多勾 {max} 張圖")))
+}
+
 /// 勾選／取消第 i 張；勾到超過上限時擋下並回傳原因，勾選不變
 pub fn toggle(selection: &[bool], i: usize, max: usize) -> Result<Vec<bool>, String> {
     let mut next = selection.to_vec();

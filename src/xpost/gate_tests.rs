@@ -273,3 +273,22 @@ fn unapproved_image_text_disables_the_button() {
     assert!(e.contains("圖片文字"), "{e}");
     assert!(text_gate(&[base[0].clone(), base[1].clone(), section("image_text", "approved")]).is_ok());
 }
+
+// ── P47：fill_threads 後端張數防線（P40 r1 質詢 1）──
+
+#[test]
+fn fill_count_blocks_zero_images() {
+    assert_eq!(fill_image_count_blocker(0, 20).as_deref(), Some("至少要勾 1 張圖"));
+}
+
+#[test]
+fn fill_count_allows_one_to_max() {
+    assert_eq!(fill_image_count_blocker(1, 20), None);
+    assert_eq!(fill_image_count_blocker(20, 20), None, "剛好上限可以送");
+}
+
+#[test]
+fn fill_count_blocks_over_max() {
+    assert_eq!(fill_image_count_blocker(21, 20).as_deref(), Some("最多勾 20 張圖"));
+    assert_eq!(fill_image_count_blocker(4, 3).as_deref(), Some("最多勾 3 張圖"), "上限照參數，不寫死");
+}

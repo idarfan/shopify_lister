@@ -32,6 +32,11 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-22 — v0.15.23：Threads 填入的張數檢查補上測試（P47）
+
+- 處理 P40 審查質詢：`fill_threads` 後端「0 張不送、超過 20 張不送」的檢查抽成 `xpost::gate::fill_image_count_blocker`，補 3 個單元測試。
+- 擋下時的訊息（「至少要勾 1 張圖」「最多勾 20 張圖」）和行為都跟之前一樣。
+
 ### 2026-12-22 — v0.15.22：附圖、剪貼簿、文字辨識、換字也照 EXIF 方向轉正（P43）
 
 - 接續 P42：除了補白邊，其他讀圖的地方也照手機照片的方向標記轉正，跟瀏覽器看到的方向一致。

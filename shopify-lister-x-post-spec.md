@@ -59,6 +59,7 @@
 | P37 | 範本有兩個以上售價行時，價格說明跟著搬到前面的那行，不留在原地剩下的售價行底下（處理 P32 r1 質詢 1，使用者 12-21 選「改程式」）；`price_order::price_first` 回報搬過的行號，`template::render` 用它當錨點，沒搬才用最後一個售價行；v0.15.16 | 完成 | r1 PASS |
 | P38 | 以圖為主的圖可以用原圖附到 X／Threads（使用者 12-21 裁示，改裁示 4）：`gate::candidate_images` 對判定「以圖為主」、沒有上傳圖與換字圖的圖列入原圖；`PostImage.uploaded` 改成 `source`（Uploaded／Retext／Photo），預覽標來源；有說明文字沒換字、整張改用原圖的仍不列入；v0.15.17 | 完成 | r1 PASS |
 | P40 | 原圖預設不勾、讓使用者自己勾（處理 P38 r1 質詢 1，使用者 12-21 裁示）：`gate::default_selection` 改吃 `&[PostImage]`，翻譯好的圖照順序勾到上限、`Photo` 不勾；Threads 預覽加勾選框（同 X，上限 20、原圖預設不勾），只填入勾選的圖；至少勾 1 張（`gate::image_blocker`，X 與 Threads 共用；`fill_threads` 後端也擋 0 張與超過上限）；v0.15.19 | 完成 | r1 PASS |
+| P47 | `fill_threads` 後端張數防線補測試（處理 P40 r1 質詢 1）：0 張／超過上限的判斷抽成 `gate::fill_image_count_blocker(count, max)` 純函式，補 3 個單元測試；擋下訊息與行為不變；v0.15.23 | 完成 | r1 PASS |
 
 每一階段做完先自驗（`cargo build`、`cargo test`、`cargo clippy -- -D warnings`），再照審查協定送審，檔名 `request-shopify-lister-x-post-P<n>-r<k>.md`。
 
