@@ -265,6 +265,9 @@
       <p class="threads-limits">Threads 限制：每則 ${lim.limit} 字，emoji 按 UTF-8 位元組計（常見 emoji 佔 4）；一則最多 ${lim.max_images} 張圖／影片，圖片 JPEG/PNG 上限 8MB；一則最多 ${lim.max_links} 個連結、1 個主題標籤。</p>
       <div class="amber-note">按下方「🧵 填入 Threads 分頁」會開新分頁逐則填入、第一則附圖，填完就停，發佈請自己按。附圖已實際發文驗證（2026-12-18）；萬一附不上圖，程式會停下回報，文字已填好、圖片請手動附上。每則也可按「📋 複製這則」改走手動發佈。</div>
       <p class="threads-limits">團購帳號請設公開，否則陌生人看不到團購文；不公開也能發，但觸及不到新客人。</p>
+      ${s.product_link
+        ? `<p class="threads-limits">🛒 第 2 則最後附商品連結：${esc(s.product_link)}</p>`
+        : `<div class="post-blockers">⚠ ${esc(s.link_notice || "")}</div>`}
       <hr>
       ${fieldsHtml("t", s.input, "選填；只填數字，例：2397")}
       <div id="t-options"></div>
@@ -315,7 +318,7 @@
   /* 欄位或按鍵變動：重新產生串文（會蓋掉手改的串文，與欄位變動相同） */
   async function rerenderThreads() {
     const s = T.state;
-    const v = await invoke("threads_render", { input: s.input });
+    const v = await invoke("threads_render", { input: s.input, productLink: s.product_link });
     if (!T.open || T.state !== s) return;
     s.chunks = v.chunks;
     s.overIndex = v.over_index;

@@ -67,11 +67,28 @@ fn absorb_emoji_tail(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
 /// - 每則結尾加 `（1/n）` 編號，編號長度先預留，所以切分時每則上限用 500 - 8。
 /// - 回傳的每一則都不含編號以外的多餘空白；輸入為空時回傳空 Vec。
 pub fn split_threads(rendered: &str) -> Vec<String> {
+    number_chunks(split_unnumbered(rendered))
+}
+
+/// 「（12/34）」這類編號預留後，每則可用的字數
+pub(crate) const CHUNK_LIMIT: usize = THREADS_LIMIT - 8;
+
+/// 每則結尾加 `（i/n）` 編號
+pub(crate) fn number_chunks(chunks: Vec<String>) -> Vec<String> {
+    let total = chunks.len();
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| format!("{}（{}/{}）", c, i + 1, total))
+        .collect()
+}
+
+/// 切分但不加編號（每則上限 CHUNK_LIMIT）；附連結段（threads_link）要先切再插入、最後才編號
+pub(crate) fn split_unnumbered(rendered: &str) -> Vec<String> {
     // 送出前整理與 X 版一致：{適用情境} 沒填時的提示行整行刪掉，不可填進 Threads
     // （2026-12-11 實機發文漏出提示行：Threads 路徑先前沒跑 finalize）。
     let rendered = &super::template::finalize(rendered);
-    const RESERVED: usize = 8; // 「（12/34）」這類編號預留
-    let limit = THREADS_LIMIT - RESERVED;
+    let limit = CHUNK_LIMIT;
     let mut chunks: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut cur_len = 0usize;
@@ -105,12 +122,7 @@ pub fn split_threads(rendered: &str) -> Vec<String> {
     if !cur.is_empty() {
         chunks.push(cur);
     }
-    let total = chunks.len();
     chunks
-        .into_iter()
-        .enumerate()
-        .map(|(i, c)| format!("{}（{}/{}）", c, i + 1, total))
-        .collect()
 }
 
 /// 單行超長時的斷句：優先在句號／逗號／空白後斷，斷不開才按字元硬切（不拆 emoji 組合）。

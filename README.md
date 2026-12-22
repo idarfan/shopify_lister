@@ -32,6 +32,12 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-22 — v0.15.24：Threads 串文第 2 則自動附商品連結（P48）
+
+- 第 2 則最後加三行：「🛒 商品頁在這裡，規格、下單看這邊：」、這件商品自己的 Shopify 網址、「✋ 要跟團的請在下方留言＋1」；範本原本的跟團行拿掉，整串只出現一次。
+- 第 2 則放不下就把最後幾行挪到第 3 則；只有 1 則時接在第 1 則後面，放不下才另開第 2 則。
+- 網址用本機存的網址代碼（`listed_products.shopify_handle`）；沒有代碼時不附連結，預覽顯示提醒。X 不變。
+
 ### 2026-12-22 — v0.15.23：Threads 填入的張數檢查補上測試（P47）
 
 - 處理 P40 審查質詢：`fill_threads` 後端「0 張不送、超過 20 張不送」的檢查抽成 `xpost::gate::fill_image_count_blocker`，補 3 個單元測試。

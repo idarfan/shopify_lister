@@ -22,6 +22,20 @@ pub fn listed_handle(conn: &Connection, id: &str) -> Result<Option<String>> {
     Ok(handle.flatten().filter(|h| !h.trim().is_empty()))
 }
 
+/// 用正規化後的 Amazon 網址（`normalize_amazon_url`）找這件商品存的網址代碼；沒有就 None。
+/// Threads 串文附商品連結用（x-post 規格裁示 70）。
+pub fn handle_for_product_key(conn: &Connection, product_key: &str) -> Result<Option<String>> {
+    let mut stmt = conn.prepare("SELECT amazon_url, shopify_handle FROM listed_products WHERE shopify_handle IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (url, handle) = row?;
+        if crate::models::normalize_amazon_url(&url) == product_key && !handle.trim().is_empty() {
+            return Ok(Some(handle.trim().to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 /// 還沒有存網址代碼才寫入；回傳是否有寫入（已有值或沒有這件商品都回 false）
 pub fn remember_handle_if_missing(conn: &Connection, id: &str, handle: &str) -> Result<bool> {
     let handle = handle.trim();
@@ -95,6 +109,17 @@ mod tests {
         item.title = "改了標題".into();
         crate::db::upsert_product_in(&conn, &item).unwrap();
         assert_eq!(listed_handle(&conn, "p1").unwrap().as_deref(), Some("kept-handle"), "一般存檔不可洗掉");
+    }
+
+    #[test]
+    fn handle_found_by_normalized_amazon_url() {
+        let conn = open_db(Path::new(":memory:")).unwrap();
+        seed(&conn, "p1");
+        let key = crate::models::normalize_amazon_url("https://www.amazon.co.jp/gp/product/B0TEST0001/ref=x?th=1");
+        assert_eq!(handle_for_product_key(&conn, &key).unwrap(), None, "還沒存代碼");
+        remember_handle_if_missing(&conn, "p1", "bear-spray-b0test0001").unwrap();
+        assert_eq!(handle_for_product_key(&conn, &key).unwrap().as_deref(), Some("bear-spray-b0test0001"));
+        assert_eq!(handle_for_product_key(&conn, "https://www.amazon.co.jp/dp/B0OTHER001").unwrap(), None);
     }
 
     #[test]

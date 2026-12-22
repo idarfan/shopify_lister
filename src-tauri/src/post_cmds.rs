@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use shopify_lister::db::image_text_store::{list_images, load_blocks};
 use shopify_lister::db::translation_store::{load_sections, SectionRow};
 use shopify_lister::db::x_posts_store::{duplicate_notice, prior_fills, PriorFills};
+use shopify_lister::db::listed_handle_store::handle_for_product_key;
 use shopify_lister::db::{open_db, DB_PATH};
+use shopify_lister::shopify::store_config;
 use shopify_lister::models::normalize_amazon_url;
 use shopify_lister::ui_logic::xpost_logic::{
     confirm_message, dispatch_fill, dispatch_threads_fill, filled_status, threads_confirm_message,
@@ -26,8 +28,9 @@ use shopify_lister::xpost::gate::{
 };
 use shopify_lister::xpost::prefill::prefill;
 use shopify_lister::xpost::template::{evaluate, finalize, render, PostInput};
-use shopify_lister::xpost::threads::{split_threads, threads_len, THREADS_LIMIT, THREADS_MAX_IMAGES, THREADS_MAX_LINKS};
+use shopify_lister::xpost::threads::{threads_len, THREADS_LIMIT, THREADS_MAX_IMAGES, THREADS_MAX_LINKS};
 use shopify_lister::xpost::threads_fill::over_limit;
+use shopify_lister::xpost::threads_link::{product_url, split_threads_with_link, NO_LINK_NOTICE};
 use std::path::{Path, PathBuf};
 use tauri::State;
 
@@ -373,9 +376,13 @@ pub fn threads_open(
         let images = candidates.images;
         let selected = default_selection(&images, THREADS_MAX_IMAGES);
         let input = initial_input(&config, &sections, &title, total_twd);
-        let chunks = split_threads(&render(&input, &config));
+        let product_key = normalize_amazon_url(&url);
+        let (product_link, link_notice) = threads_product_link(&product_key);
+        let chunks = split_threads_with_link(&render(&input, &config), product_link.as_deref());
         Ok(json!({
-            "product_key": normalize_amazon_url(&url),
+            "product_link": product_link,
+            "link_notice": link_notice,
+            "product_key": product_key,
             "x_image_max_bytes": config.x_image_max_bytes,
             "input": PostInputDto::from(&input),
             "chunks": chunks_json(&chunks),
@@ -396,6 +403,24 @@ pub fn threads_open(
     }
 }
 
+/// 這件商品的 Shopify 商品網址（裁示 70）：本機存的網址代碼＋商店前台網址。
+/// 沒有代碼回提醒；讀不到資料庫或商店設定時也不加連結，提醒裡附原因。
+fn threads_product_link(product_key: &str) -> (Option<String>, Option<String>) {
+    let found = open_db(Path::new(DB_PATH))
+        .and_then(|conn| handle_for_product_key(&conn, product_key))
+        .and_then(|h| {
+            let Some(h) = h else { return Ok(None) };
+            // 前台網址：跟 analytics.rs 一樣由設定檔的商店代號推出（未來換自訂網域要改這裡）
+            let base = format!("https://{}.myshopify.com", store_config()?.store_handle);
+            Ok(product_url(&base, &h))
+        });
+    match found {
+        Ok(Some(link)) => (Some(link), None),
+        Ok(None) => (None, Some(NO_LINK_NOTICE.to_owned())),
+        Err(e) => (None, Some(format!("{NO_LINK_NOTICE}（讀取商品網址失敗：{e:#}）"))),
+    }
+}
+
 fn chunks_json(chunks: &[String]) -> Value {
     json!(chunks
         .iter()
@@ -405,10 +430,15 @@ fn chunks_json(chunks: &[String]) -> Value {
 
 /// 欄位變動：重新產生串文
 #[tauri::command]
-pub fn threads_render(state: State<'_, AppState>, input: PostInputDto) -> Result<Value, String> {
+pub fn threads_render(
+    state: State<'_, AppState>,
+    input: PostInputDto,
+    product_link: Option<String>,
+) -> Result<Value, String> {
     let config = current_config(&state)?;
     let post_input = PostInput::from(&input);
-    let chunks = split_threads(&render(&post_input, &config));
+    // 開預覽時查好的商品網址（裁示 70），重新產生串文沿用
+    let chunks = split_threads_with_link(&render(&post_input, &config), product_link.as_deref());
     Ok(json!({
         "chunks": chunks_json(&chunks),
         "over_index": over_limit(&chunks),
