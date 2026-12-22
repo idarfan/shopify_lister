@@ -56,7 +56,7 @@
     - 換字流程這幾處必須同一個方向，字框座標才對得上；方向以使用者在瀏覽器看到的（照 EXIF）為準。
     - 送 Claude 的圖：不用切又沒有轉向標記的照舊原檔送出；**帶轉向標記的轉正後存成 JPEG 再送**，不靠 Claude 那端看不看 EXIF。
     - 不轉的地方：附圖沒超過上限照原檔送（EXIF 跟著走，X／Threads 自己轉正）；`image_replace.rs` 只驗證檔案解得開；正方形照搬原檔。
-    - 2026-12-22 正式資料 337 張圖全是 Orientation=1，已存的字框、換字圖不受影響，不用重畫。
+    - 2026-12-22 正式資料 337 張圖：314 張沒有方向標記、23 張是 Orientation=1，兩種都當作正的；已存的字框、換字圖不受影響，不用重畫（P44 更正，原寫「全是 Orientation=1」）。
 
 ## 約束
 
@@ -93,3 +93,4 @@
 | P41 等 handle 跟上 | 完成 | r1 PASS | BASE `7c14748`；`tag_patch::{judge_identity,settle_identity}`，`HANDLE_SETTLE_WAIT` 3 分鐘、`HANDLE_POLL` 10 秒；取代 `check_same_product`；v0.15.20 |
 | P42 補白邊轉正 | 完成 | r1 PASS | BASE `f5d5865`；處理 P39 r1 質詢 1：`square_pad::decode_upright` 照 EXIF Orientation 轉正再補；v0.15.21 |
 | P43 其他解碼點轉正 | 完成 | r1 PASS | BASE `cb817ac`；裁示 15：共用 `image_upright`，附圖壓縮、剪貼簿、OCR、換字、圖片寬高、切段都照 EXIF 轉正；v0.15.22 |
+| P44 方向統計更正 | 完成 | r1 PASS | BASE `551f626`；處理 P43 r1 質詢 1：裁示 15 與 README P43 記錄改成「314 張沒有標記、23 張是 1」；只改文件不升版 |
