@@ -62,7 +62,7 @@
 | P47 | `fill_threads` 後端張數防線補測試（處理 P40 r1 質詢 1）：0 張／超過上限的判斷抽成 `gate::fill_image_count_blocker(count, max)` 純函式，補 3 個單元測試；擋下訊息與行為不變；v0.15.23 | 完成 | r1 PASS |
 | P48 | Threads 串文第 2 則最後自動附商品連結段（🛒 說明、商品網址、✋ 跟團行），範本原本的跟團行拿掉；網址用本機存的網址代碼，沒有就不附並提醒（裁示 70）；v0.15.24 | 完成 | r1 PASS |
 | P49 | Threads 每則超過 5 個不同連結就擋下填入，卡片顯示連結數（裁示 71）；v0.15.25 | 完成 | r1 PASS |
-| P50 | 開場白（後端）：`product_opener` 表、產生函式（提示詞／schema／檢查）、文字翻譯成功後自動產生（裁示 72） | 規格 PASS，實作中 | 規格 r2 PASS |
+| P50 | 開場白（後端）：`product_opener` 表、產生函式（提示詞／schema／檢查）、文字翻譯成功後自動產生（裁示 72） | 完成 | 規格 r2 PASS；r1 PASS |
 | P51 | 開場白（前端）：範本 `{開場白}`、X／Threads 預覽欄位、存修改、產生／重寫按鈕（裁示 72）；做完升版安裝 | 未開始 | — |
 
 每一階段做完先自驗（`cargo build`、`cargo test`、`cargo clippy -- -D warnings`），再照審查協定送審，檔名 `request-shopify-lister-x-post-P<n>-r<k>.md`。

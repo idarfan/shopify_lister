@@ -1,5 +1,6 @@
 pub mod image_text_store;
 pub mod listed_handle_store;
+pub mod opener_store;
 pub mod product_seo_store;
 pub mod translation_store;
 pub mod x_posts_store;

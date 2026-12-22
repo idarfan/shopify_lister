@@ -37,7 +37,8 @@ pub fn threads_len(text: &str) -> usize {
     total
 }
 
-fn is_emoji(c: char) -> bool {
+/// 開場白檢查（P50）也用這個判斷 emoji
+pub(crate) fn is_emoji(c: char) -> bool {
     matches!(c as u32,
         0x1F000..=0x1FAFF
         | 0x2600..=0x27BF

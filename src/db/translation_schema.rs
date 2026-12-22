@@ -65,6 +65,15 @@ CREATE TABLE IF NOT EXISTS product_seo (
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
+CREATE TABLE IF NOT EXISTS product_opener (
+    product_key TEXT PRIMARY KEY,
+    source_hash TEXT NOT NULL,
+    raw_text TEXT NOT NULL,
+    edited_text TEXT NULL,
+    model TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
 ";
 
 /// 加來源欄位的表，以及回填 `source_url` 時用的既有網址欄位
