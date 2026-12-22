@@ -424,7 +424,7 @@
     - 只改 Threads；X 不變。只在產生串文時加；預覽裡手改的串文不再動。
     - 已知限制：網址代碼取自本機資料庫，在 Shopify 後台改過網址代碼而沒同步回本機時，連結會是舊網址（Shopify 對改過的網址有轉址，舊網址通常仍可開）；日後換自訂網域時要改這裡的網址組法。
 71. **Threads 每則連結數檢查**（P48 r1 質詢 4；使用者 12-22：「連結數檢查也加」）
-    - Threads 一則最多 5 個不同連結（2025-12-22 起超過會被拒絕）。任一則超過 5 個就擋下填入，跟超過 500 字同一套擋法：預覽顯示「❌ 第 N 則超過 5 個連結，請刪減後再填入」、填入按鈕停用；`fill_threads` 指令與填入流程各再擋一次。
+    - Threads 一則最多 5 個不同連結（2025-12-22 起超過會被拒絕）。出處：Meta Threads API 更新紀錄 https://developers.facebook.com/documentation/threads/changelog （「Starting December 22, 2025, Threads posts with more than 5 links will fail to post with the error THREADS_API__LINK_LIMIT_EXCEEDED.」，2026-12-22 查閱）。官方這條寫的是 API 發文；本工具是在網頁發文框填入，網頁發文是否同樣擋下未實測，照同一上限擋較保險。任一則超過 5 個就擋下填入，跟超過 500 字同一套擋法：預覽顯示「❌ 第 N 則超過 5 個連結，請刪減後再填入」、填入按鈕停用；`fill_threads` 指令與填入流程各再擋一次。
     - 每則卡片顯示「🔗 連結 n / 5」（有連結才顯示），超過時變紅並提示。
     - 算法：只認 `http://`／`https://` 開頭的網址；網址遇到空白或非 ASCII 字（全形標點、中文）結束，結尾半形標點不算；同一網址只算一次。沒有 http 開頭的裸網域不算（Threads 是否當連結未實測）。
 
