@@ -70,27 +70,9 @@ fn square_image_is_copied_byte_for_byte() {
 
 // ── P39 r1 質詢 1：EXIF 方向（手機直拍照常是「橫存＋Orientation 標記」）──
 
-/// 只含 Orientation 一個欄位的最小 EXIF（TIFF big-endian），給 JPEG 編碼器寫進 APP1
-fn exif_orientation(value: u16) -> Vec<u8> {
-    let mut v = b"MM\x00\x2a\x00\x00\x00\x08".to_vec(); // TIFF 表頭，IFD0 在 offset 8
-    v.extend_from_slice(&1u16.to_be_bytes()); // 1 個欄位
-    v.extend_from_slice(&0x0112u16.to_be_bytes()); // Orientation
-    v.extend_from_slice(&3u16.to_be_bytes()); // SHORT
-    v.extend_from_slice(&1u32.to_be_bytes()); // 1 個值
-    v.extend_from_slice(&value.to_be_bytes());
-    v.extend_from_slice(&[0, 0]); // 值補滿 4 bytes
-    v.extend_from_slice(&0u32.to_be_bytes()); // 沒有下一個 IFD
-    v
-}
-
-/// 存成 400×100 橫圖（左半紅、右半藍），EXIF 寫 Orientation
+/// 存成 400×100 橫圖（左半紅、右半藍），EXIF 寫 Orientation（共用 `image_upright::test_exif`，P43）
 fn save_jpeg_with_orientation(path: &std::path::Path, orientation: u16) {
-    use image::ImageEncoder;
-    let img = ImageBuffer::from_fn(400, 100, |x, _| if x < 200 { Rgb([220u8, 0, 0]) } else { Rgb([0u8, 0, 220]) });
-    let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-    let mut enc = JpegEncoder::new_with_quality(file, 95);
-    enc.set_exif_metadata(exif_orientation(orientation)).unwrap();
-    enc.write_image(img.as_raw(), 400, 100, image::ExtendedColorType::Rgb8).unwrap();
+    crate::image_upright::test_exif::save_jpeg(path, 400, 100, orientation);
 }
 
 #[test]

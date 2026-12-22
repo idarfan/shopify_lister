@@ -14,9 +14,9 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::path::Path;
 
-/// 圖的寬高（讀不出來回 None）
+/// 圖照 EXIF 轉正後的寬高（讀不出來回 None）；要跟 OCR 字框同一個方向（P43）
 pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
+    crate::image_upright::size(bytes)
 }
 
 /// OCR 沒抓到的字：請 Claude 估大約範圍（座標以原圖為準，切段時說明各段位置）

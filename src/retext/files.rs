@@ -209,7 +209,8 @@ pub struct Built {
 /// 第一次換字：去字、修補、排字、合成（約數秒）
 pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Result<Built> {
     let fonts = fonts()?;
-    let img = image::open(original).with_context(|| format!("讀不到原圖 {}", original.display()))?.to_rgba8();
+    // P43：照 EXIF 轉正，跟 OCR 字框同一個方向；換字圖存成 PNG 不帶 EXIF
+    let img = crate::image_upright::open(original).with_context(|| format!("讀不到原圖 {}", original.display()))?.to_rgba8();
     let gs = refine(&img, &groups(items));
     let (mask, background, colors) = erase(&img, &gs);
     let gs = with_measured(&with_second_colors(&with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy, &colors.light, &colors.number_bold), &colors.second), &colors.measured);

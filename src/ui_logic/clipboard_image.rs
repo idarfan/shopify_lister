@@ -4,9 +4,9 @@ use anyhow::{Context, Result};
 use std::borrow::Cow;
 use std::path::Path;
 
-/// 圖檔 → 剪貼簿要的 RGBA 點陣資料（寬, 高, 位元組）
+/// 圖檔 → 剪貼簿要的 RGBA 點陣資料（寬, 高, 位元組）；照 EXIF 轉正（P43）
 pub fn rgba_of(path: &Path) -> Result<(usize, usize, Vec<u8>)> {
-    let img = image::open(path).with_context(|| format!("讀不到圖檔 {}", path.display()))?.to_rgba8();
+    let img = crate::image_upright::open(path).with_context(|| format!("讀不到圖檔 {}", path.display()))?.to_rgba8();
     let (w, h) = img.dimensions();
     Ok((w as usize, h as usize, img.into_raw()))
 }
@@ -33,6 +33,20 @@ mod tests {
         assert_eq!((w, h), (3, 2));
         assert_eq!(bytes.len(), 3 * 2 * 4);
         assert_eq!(&bytes[..4], &[10, 20, 30, 255]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// P43：剪貼簿點陣不帶 EXIF，要先轉正，貼出去才不會躺著
+    #[test]
+    fn rotated_photo_is_copied_upright() {
+        use crate::image_upright::test_exif::{is_red, save_jpeg};
+        let dir = std::env::temp_dir().join(format!("clip-exif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jpg");
+        save_jpeg(&path, 400, 100, 6);
+        let (w, h, bytes) = rgba_of(&path).unwrap();
+        assert_eq!((w, h), (100, 400));
+        assert!(is_red(&bytes[..4]), "左上角是紅（紅在上）");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

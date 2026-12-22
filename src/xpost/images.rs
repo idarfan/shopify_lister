@@ -43,9 +43,9 @@ pub fn prepare(paths: &[PathBuf], max_bytes: u64, temp_root: &Path) -> Result<(V
     Ok((out, dir))
 }
 
-/// 轉成 JPEG；仍超過上限就逐次縮小尺寸
+/// 轉成 JPEG；仍超過上限就逐次縮小尺寸。重新編碼不帶 EXIF，先照方向轉正（P43）
 fn compress(src: &Path, target: &Path, max_bytes: u64) -> Result<()> {
-    let mut img = image::open(src).with_context(|| format!("讀取附圖失敗：{}", src.display()))?.to_rgb8();
+    let mut img = crate::image_upright::open(src).with_context(|| format!("讀取附圖失敗：{}", src.display()))?.to_rgb8();
     for _ in 0..=MAX_SHRINKS {
         let mut buf = Vec::new();
         JpegEncoder::new_with_quality(&mut buf, JPEG_QUALITY).encode_image(&img).context("壓縮附圖失敗")?;
@@ -56,4 +56,40 @@ fn compress(src: &Path, target: &Path, max_bytes: u64) -> Result<()> {
         img = image::imageops::resize(&img, w.max(1.0) as u32, h.max(1.0) as u32, image::imageops::FilterType::Triangle);
     }
     anyhow::bail!("附圖 {} 壓縮 {} 次仍超過上限 {} bytes", src.display(), MAX_SHRINKS, max_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image_upright::test_exif::{is_blue, is_red, save_jpeg};
+
+    /// P43：壓縮附圖會重新編碼、不帶 EXIF，要先轉正，貼到 X／Threads 才不會躺著
+    #[test]
+    fn compressed_photo_is_turned_upright() {
+        let root = std::env::temp_dir().join(format!("xpost_images_exif_{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("in.jpg");
+        save_jpeg(&src, 400, 100, 6);
+        let size = std::fs::metadata(&src).unwrap().len();
+        let (out, _tmp) = prepare(std::slice::from_ref(&src), size - 1, &root).unwrap();
+        assert_ne!(out[0], src, "超過上限要壓縮");
+        let img = image::open(&out[0]).unwrap().to_rgb8();
+        let (w, h) = img.dimensions();
+        assert!(h > w, "轉正後是直圖：{}×{}", w, h);
+        assert!(is_red(&img.get_pixel(w / 2, h / 8).0), "紅在上");
+        assert!(is_blue(&img.get_pixel(w / 2, h * 7 / 8).0), "藍在下");
+        drop(_tmp);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn small_file_is_passed_through() {
+        let root = std::env::temp_dir().join(format!("xpost_images_pass_{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("in.jpg");
+        save_jpeg(&src, 40, 10, 6);
+        let (out, _tmp) = prepare(std::slice::from_ref(&src), u64::MAX, &root).unwrap();
+        assert_eq!(out, vec![src], "沒超過上限照原檔送（EXIF 跟著走，由 X／Threads 轉正）");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -6,8 +6,7 @@
 
 use anyhow::{Context, Result};
 use image::codecs::jpeg::JpegEncoder;
-use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, Rgba, RgbaImage};
+use image::{DynamicImage, Rgba, RgbaImage};
 use std::path::Path;
 
 /// 補白邊後 JPEG 的壓縮品質
@@ -36,19 +35,10 @@ fn is_jpeg(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
 }
 
-/// 解碼並照 EXIF Orientation 轉正（P39 r1 質詢 1）。補白邊重新編碼時不保留 EXIF，
-/// 不先轉正的話，靠標記轉向的照片上傳後會躺著。沒有 EXIF 或讀不到方向時當作正的。
+/// 解碼並照 EXIF Orientation 轉正（P39 r1 質詢 1；P43 抽成共用的 `image_upright`）。
+/// 補白邊重新編碼時不保留 EXIF，不先轉正的話，靠標記轉向的照片上傳後會躺著。
 fn decode_upright(src: &Path) -> Result<DynamicImage> {
-    let mut decoder = ImageReader::open(src)
-        .with_context(|| format!("開不了圖片 {}", src.display()))?
-        .with_guessed_format()
-        .with_context(|| format!("讀不出圖片格式 {}", src.display()))?
-        .into_decoder()
-        .with_context(|| format!("解不開圖片 {}", src.display()))?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut img = DynamicImage::from_decoder(decoder).with_context(|| format!("解不開圖片 {}", src.display()))?;
-    img.apply_orientation(orientation);
-    Ok(img)
+    crate::image_upright::open(src)
 }
 
 /// 把 `src` 補成正方形寫到 `dest`（格式照 `dest` 副檔名）；回傳有沒有補。

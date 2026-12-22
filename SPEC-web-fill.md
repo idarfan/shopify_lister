@@ -50,6 +50,13 @@
     - **先照 EXIF Orientation 轉正再補**（P42，處理 P39 r1 質詢 1）：補完的檔案重新編碼、不帶 EXIF，不先轉正的話，靠標記轉向的照片會躺著上傳。讀不到方向當作正的。正方形照搬原檔，EXIF 跟著保留。2026-12-21 正式資料 89 張全是 Orientation=1，改版前後補出來的檔案逐位元組相同。
     - 某張讀不出來或補不了，就用原圖上傳、在圖片欄結果註記「圖 N 補白邊失敗，用原圖」，不擋其他張。有補的話結果加「N 張補白邊成正方形」。
     - 已上架的 CL-9301C：P39 通過後經使用者同意（動手前再問一次）用 Admin API 換成補白邊的版本；其他已上架商品不動。
+15. （2026-12-22，P43，P42 審查後使用者裁示「其他解碼點也要照 EXIF 轉正，整條換字流程一起改」）
+    - 轉正抽成共用模組 `src/image_upright.rs`（`open`／`decode`／`size`／`needs_turning`），`square_pad` 改呼叫它。
+    - 一律轉正的地方：X／Threads 附圖壓縮（`xpost/images.rs`）、剪貼簿點陣（`ui_logic/clipboard_image.rs`）、文字辨識整張與裁切重跑（`retext/ocr.rs`）、換字讀原圖（`retext/files.rs`）、告訴 Claude 的原圖寬高（`translate/image_retext.rs` `image_size`）、送 Claude 的切段（`translate/image_split.rs`）。
+    - 換字流程這幾處必須同一個方向，字框座標才對得上；方向以使用者在瀏覽器看到的（照 EXIF）為準。
+    - 送 Claude 的圖：不用切又沒有轉向標記的照舊原檔送出；**帶轉向標記的轉正後存成 JPEG 再送**，不靠 Claude 那端看不看 EXIF。
+    - 不轉的地方：附圖沒超過上限照原檔送（EXIF 跟著走，X／Threads 自己轉正）；`image_replace.rs` 只驗證檔案解得開；正方形照搬原檔。
+    - 2026-12-22 正式資料 337 張圖全是 Orientation=1，已存的字框、換字圖不受影響，不用重畫。
 
 ## 約束
 
@@ -85,3 +92,4 @@
 | P39 補白邊 | 完成 | r1 PASS | BASE `9c6dd53`；裁示 14：上傳 Shopify 前非正方形圖補白邊成正方形、不放大；`web_fill/square_pad.rs`、`images.rs` `stage_renamed` 回傳 `Staged`；PASS 後 v0.15.18 |
 | P41 等 handle 跟上 | 完成 | r1 PASS | BASE `7c14748`；`tag_patch::{judge_identity,settle_identity}`，`HANDLE_SETTLE_WAIT` 3 分鐘、`HANDLE_POLL` 10 秒；取代 `check_same_product`；v0.15.20 |
 | P42 補白邊轉正 | 完成 | r1 PASS | BASE `f5d5865`；處理 P39 r1 質詢 1：`square_pad::decode_upright` 照 EXIF Orientation 轉正再補；v0.15.21 |
+| P43 其他解碼點轉正 | 完成 | r1 PASS | BASE `cb817ac`；裁示 15：共用 `image_upright`，附圖壓縮、剪貼簿、OCR、換字、圖片寬高、切段都照 EXIF 轉正；v0.15.22 |

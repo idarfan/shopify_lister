@@ -196,7 +196,8 @@ pub fn run(image_path: &Path) -> Result<Vec<OcrLine>> {
     let script = dir.join("ocr.ps1");
     // PowerShell 5 讀 UTF-8 腳本要有 BOM，否則註解中文會亂碼
     std::fs::write(&script, [b"\xEF\xBB\xBF".as_slice(), SCRIPT.as_bytes()].concat()).context("寫入 OCR 腳本失敗")?;
-    let img = image::open(image_path).with_context(|| format!("讀不到圖片 {}", image_path.display()))?;
+    // P43：照 EXIF 轉正後轉存 PNG（不帶 EXIF），字框座標跟換字、Claude 估範圍同一個方向
+    let img = crate::image_upright::open(image_path).with_context(|| format!("讀不到圖片 {}", image_path.display()))?;
     let png = dir.join("input.png");
     img.save(&png).context("轉存 OCR 用 PNG 失敗")?;
     let small_png = dir.join("input_small.png");
@@ -239,7 +240,7 @@ pub fn run(image_path: &Path) -> Result<Vec<OcrLine>> {
 /// 整張圖辨識時規格表常被讀成直的一欄一欄（B0HFJBNHFL 圖 3），單獨一列就讀得出橫的整行
 #[cfg(windows)]
 pub fn run_region(image_path: &Path, rect: &Rect) -> Result<Vec<OcrLine>> {
-    let img = image::open(image_path).with_context(|| format!("讀不到圖片 {}", image_path.display()))?;
+    let img = crate::image_upright::open(image_path).with_context(|| format!("讀不到圖片 {}", image_path.display()))?;
     let pad = rect.height() * REGION_PAD_PERCENT / 100;
     let (w, h) = (img.width() as i32, img.height() as i32);
     let (x0, y0) = ((rect.x0 - pad).max(0), (rect.y0 - pad).max(0));

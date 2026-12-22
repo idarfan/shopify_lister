@@ -491,3 +491,11 @@ fn saved_style_keeps_input_layout_and_takes_results() {
     let saved = saved_style(&input, &built);
     assert_eq!(saved, BlockStyle { color: Some([10, 20, 30]), rendered: Some("蔬".into()), overflow: true, vertical: Some(false), ..input });
 }
+
+/// P43：告訴 Claude 的原圖寬高要跟 OCR 字框同一個方向（轉正後）
+#[test]
+fn image_size_is_upright() {
+    use crate::image_upright::test_exif::jpeg_bytes;
+    assert_eq!(image_size(&jpeg_bytes(400, 100, 6)), Some((100, 400)));
+    assert_eq!(image_size(&jpeg_bytes(400, 100, 1)), Some((400, 100)));
+}
