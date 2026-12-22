@@ -129,6 +129,11 @@ fn yuan_after_digits(norm: &str) -> bool {
     })
 }
 
+/// 裁示 72：這次真的有譯出新段落、而且呼叫沒失敗，才在翻譯後自動寫開場白（快取命中、舊商品不自動補寫）
+pub fn should_write_opener(outcome: &super::text::TextOutcome) -> bool {
+    outcome.drafts > 0 && outcome.cli_error.is_none()
+}
+
 /// 產生開場白的結果（狀態列用）
 #[derive(Debug, PartialEq)]
 pub enum OpenerOutcome {

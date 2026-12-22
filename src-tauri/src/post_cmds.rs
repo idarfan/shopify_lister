@@ -109,6 +109,9 @@ pub struct PostInputDto {
     pub specs: String,
     pub image_text: String,
     pub scenario: String,
+    /// 開場白（裁示 72）；舊前端沒帶時當空白
+    #[serde(default)]
+    pub opener: String,
     pub price_terms: [i32; 4],
     pub shipping: [bool; 3],
 }
@@ -140,6 +143,7 @@ impl From<&PostInputDto> for PostInput {
             specs: d.specs.clone(),
             image_text: d.image_text.clone(),
             scenario: d.scenario.clone(),
+            opener: d.opener.clone(),
             price_terms: d.price_terms.map(term_of),
             shipping: d.shipping,
         }
@@ -157,6 +161,7 @@ impl From<&PostInput> for PostInputDto {
             specs: i.specs.clone(),
             image_text: i.image_text.clone(),
             scenario: i.scenario.clone(),
+            opener: i.opener.clone(),
             price_terms: i.price_terms.map(term_num),
             shipping: i.shipping,
         }
@@ -182,15 +187,18 @@ fn current_config(state: &State<'_, AppState>) -> Result<XPostConfig, String> {
 }
 
 /// 欄位預設：emoji、譯文段落，加上編輯畫面的商品名稱與售價（裁示 68）
-fn initial_input(config: &XPostConfig, sections: &[SectionRow], title: &str, total_twd: f64) -> PostInput {
+/// 預覽欄位的初值，加上開場白的按鈕狀態（裁示 72：預填存好的開場白，X 與 Threads 共用）
+fn initial_input(config: &XPostConfig, sections: &[SectionRow], title: &str, total_twd: f64, product_key: &str) -> (PostInput, Value) {
+    let (opener, opener_state) = crate::opener_cmds::opener_for(product_key);
     let base = PostInput {
         emoji: config.default_emoji.clone(),
         features: section_text(sections, "features"),
         specs: section_text(sections, "specs"),
         image_text: section_text(sections, "image_text"),
+        opener,
         ..PostInput::default()
     };
-    prefill(&base, title, total_twd)
+    (prefill(&base, title, total_twd), opener_state)
 }
 
 fn images_json(images: &[shopify_lister::xpost::gate::PostImage]) -> Value {
@@ -221,12 +229,13 @@ pub fn xpost_open(
             load_product(&url, &image_urls).map_err(|e| format!("讀取商品資料失敗：{e:#}"))?;
         button_gate(&sections, &candidates)?;
         let Candidates { images, stale_notes } = candidates;
-        let input = initial_input(&config, &sections, &title, total_twd);
+        let product_key = normalize_amazon_url(&url);
+        let (input, opener_state) = initial_input(&config, &sections, &title, total_twd, &product_key);
         let preview = render(&input, &config);
         let selected = default_selection(&images, config.x_max_images);
-        let product_key = normalize_amazon_url(&url);
         let prior = load_prior(&product_key)?;
         Ok(json!({
+            "opener": opener_state,
             "product_key": product_key,
             "x_max_images": config.x_max_images,
             "x_image_max_bytes": config.x_image_max_bytes,
@@ -375,11 +384,12 @@ pub fn threads_open(
         // P40：跟 X 一樣列出全部候選、給勾選框；原圖預設不勾，勾選上限 THREADS_MAX_IMAGES
         let images = candidates.images;
         let selected = default_selection(&images, THREADS_MAX_IMAGES);
-        let input = initial_input(&config, &sections, &title, total_twd);
         let product_key = normalize_amazon_url(&url);
+        let (input, opener_state) = initial_input(&config, &sections, &title, total_twd, &product_key);
         let (product_link, link_notice) = threads_product_link(&product_key);
         let chunks = split_threads_with_link(&render(&input, &config), product_link.as_deref());
         Ok(json!({
+            "opener": opener_state,
             "product_link": product_link,
             "link_notice": link_notice,
             "product_key": product_key,

@@ -243,6 +243,21 @@ async fn no_translation_means_no_call() {
 }
 
 #[test]
+fn opener_written_only_after_new_drafts_without_error() {
+    use crate::translate::cli_classify::ErrorKind;
+    use crate::translate::text::TextOutcome;
+    // 有譯出新段落、沒錯誤：寫
+    assert!(should_write_opener(&TextOutcome { called: true, drafts: 2, ..Default::default() }));
+    // 快取命中（沒譯新段落）：不寫，舊商品載入不自動補寫
+    assert!(!should_write_opener(&TextOutcome { reused: 3, ..Default::default() }));
+    // 只補 SEO、段落沿用：不寫
+    assert!(!should_write_opener(&TextOutcome { called: true, seo_only: true, ..Default::default() }));
+    // 呼叫失敗：不寫
+    let failed = TextOutcome { called: true, drafts: 1, cli_error: Some((ErrorKind::Offline, "x".into())), ..Default::default() };
+    assert!(!should_write_opener(&failed));
+}
+
+#[test]
 fn outcome_notes() {
     assert_eq!(OpenerOutcome::Unchanged.note(), None);
     assert_eq!(OpenerOutcome::KeptEdited.note().unwrap(), "ℹ️ 開場白是你改過的，沒有重寫");

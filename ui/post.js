@@ -9,8 +9,101 @@
   const X = { open: false, state: null, filling: false };
   const T = { open: false, state: null, filling: false };
 
+  /* 開場白（裁示 72）：X 與 Threads 共用同一筆；按鈕名稱、提醒由 refreshOpenerUi 依狀態填 */
+  function openerHtml(prefix, input) {
+    return `<div class="field opener-field">
+      <span class="field-label">開場白（放在貼文最上面；清空＝這篇不要開場白）</span>
+      <textarea class="input textarea" id="${prefix}-opener" rows="3" placeholder="還沒有開場白：按右邊按鈕請 Claude 寫，或自己打">${esc(input.opener || "")}</textarea>
+      <div class="opener-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="${prefix}-opener-btn"></button>
+        <span class="muted" id="${prefix}-opener-hint"></span>
+      </div>
+    </div>`;
+  }
+
+  /* 正在寫開場白的商品（關掉預覽再開也要維持停用，P51 r1 問題 1） */
+  const openerPending = new Set();
+
+  function refreshOpenerUi(prefix, state) {
+    const btn = $(`${prefix}-opener-btn`);
+    if (!btn) return;
+    const meta = state.opener || {};
+    const busy = openerPending.has(state.product_key);
+    const hasText = (state.input.opener || "").trim() !== "";
+    btn.textContent = busy ? "⏳ 寫開場白中…" : hasText ? "🔄 重寫開場白" : "✍️ 產生開場白";
+    btn.disabled = busy;
+    // 寫的過程中欄位也停用：避免結果回來時把這段時間打的字蓋掉
+    $(`${prefix}-opener`).disabled = busy;
+    const hint = meta.error ? `⚠ ${meta.error}`
+      : meta.stale ? "⚠ 特色或規格在開場白寫好後改過，要更新請按『🔄 重寫開場白』" : "";
+    $(`${prefix}-opener-hint`).textContent = hint;
+  }
+
+  /* 存使用者改的開場白；存完才把 edited 設好 */
+  async function saveOpener(prefix, state) {
+    const text = state.input.opener || "";
+    const v = await invoke("opener_save", { productKey: state.product_key, text });
+    state.opener = { ...(state.opener || {}), edited: text.trim() !== "", stale: false, error: v.ok ? null : v.error };
+    refreshOpenerUi(prefix, state);
+    return v.ok;
+  }
+
+  function bindOpener(prefix, state, onChange) {
+    let timer = null;
+    let dirty = false; // 打了字、1 秒存檔還沒送出
+    $(`${prefix}-opener`).addEventListener("input", (e) => {
+      state.input.opener = e.target.value;
+      dirty = true;
+      onChange();
+      refreshOpenerUi(prefix, state);
+      clearTimeout(timer);
+      timer = setTimeout(() => { dirty = false; saveOpener(prefix, state); }, 1000);
+    });
+    $(`${prefix}-opener-btn`).addEventListener("click", async () => {
+      if (openerPending.has(state.product_key)) return;
+      // 還沒存的修改先存，並當成「改過」：欄位有字就要確認（P51 r1 問題 1）
+      clearTimeout(timer);
+      const typed = dirty;
+      dirty = false;
+      if (typed) await saveOpener(prefix, state);
+      const edited = typed || !!(state.opener && state.opener.edited);
+      if (edited && (state.input.opener || "").trim() !== "") {
+        const yes = await askConfirm("確認重寫開場白", ["會蓋掉你改過的開場白。", "確定要請 Claude 重寫嗎？"], "🔄 重寫", "取消（保留我的）");
+        if (!yes) return;
+      }
+      openerPending.add(state.product_key);
+      refreshOpenerUi(prefix, state);
+      const v = await invoke("opener_generate", { productKey: state.product_key });
+      if (!v.ok) {
+        openerPending.delete(state.product_key);
+        refreshOpenerUi(prefix, state);
+        setStatus(`❌ ${v.error}`);
+      }
+    });
+    state.onOpenerChange = onChange;
+    refreshOpenerUi(prefix, state);
+  }
+
+  /* 背景寫完開場白：預覽還開著同一件商品就換掉欄位並重新產生貼文 */
+  function onOpenerGenerated(p) {
+    setStatus(p.status);
+    openerPending.delete(p.product_key);
+    for (const [box, prefix] of [[X, "x"], [T, "t"]]) {
+      const s = box.state;
+      if (!box.open || !s || s.product_key !== p.product_key) continue;
+      if (p.ok) {
+        s.input.opener = p.text;
+        s.opener = { edited: false, stale: false, error: null };
+        const el = $(`${prefix}-opener`);
+        if (el) el.value = p.text;
+        if (s.onOpenerChange) s.onOpenerChange();
+      }
+      refreshOpenerUi(prefix, s);
+    }
+  }
+
   function fieldsHtml(prefix, input, priceHint) {
-    return `<div class="post-fields">
+    return `${openerHtml(prefix, input)}<div class="post-fields">
       <label class="field"><span class="field-label">emoji</span>
         <input type="text" class="input" id="${prefix}-emoji" value="${esc(input.emoji)}" placeholder="🎉"></label>
       <label class="field"><span class="field-label">品名規格（標題行）</span>
@@ -35,6 +128,7 @@
     for (const [id, key] of map) {
       $(id).addEventListener("input", (e) => { state.input[key] = e.target.value; onChange(); });
     }
+    bindOpener(prefix, state, onChange);
   }
 
   /* ── X ────────────────────────────────────────────── */
@@ -446,5 +540,5 @@
     }
   }
 
-  window.Post = { openX, openThreads, onXFilled, onThreadsFilled, onUrlChanged };
+  window.Post = { openX, openThreads, onXFilled, onThreadsFilled, onUrlChanged, onOpenerGenerated };
 })();

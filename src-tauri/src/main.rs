@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod dto;
+mod opener_cmds;
 mod post_cmds;
 mod review_cmds;
 
@@ -438,10 +439,23 @@ fn forward_worker_msgs(app: AppHandle, msg_rx: std::sync::mpsc::Receiver<WorkerM
                     "type": "threads_filled", "product_key": product_key,
                     "ok": res.is_ok(), "text": res.unwrap_or_else(|e| e),
                 }),
+                WorkerMsg::OpenerGenerated { product_key, res } => opener_payload(product_key, res),
             };
             let _ = app.emit("worker-msg", payload);
         }
     });
+}
+
+/// 按鈕產生開場白的結果：寫成時帶開場白，前端換掉欄位；其他情況只有狀態列文字（裁示 72）
+fn opener_payload(product_key: String, res: Result<shopify_lister::translate::opener::OpenerOutcome, String>) -> Value {
+    use shopify_lister::translate::opener::OpenerOutcome;
+    let (text, status) = match res {
+        Ok(OpenerOutcome::Saved(t)) => (Some(t), "✍️ 已寫好開場白".to_owned()),
+        Ok(OpenerOutcome::NoInput) => (None, "⚠️ 這件商品還沒有譯好的特色與規格，寫不了開場白".to_owned()),
+        Ok(other) => (None, other.note().unwrap_or_else(|| "ℹ️ 開場白沒有變".to_owned())),
+        Err(e) => (None, format!("⚠️ 開場白沒寫成：{}", e.trim_start_matches(['❌', ' ']))),
+    };
+    json!({ "type": "opener_generated", "product_key": product_key, "ok": text.is_some(), "text": text, "status": status })
 }
 
 fn created_payload(kind: &str, res: Result<(ListedProduct, String), String>) -> Value {
@@ -543,6 +557,8 @@ fn main() {
             post_cmds::threads_open,
             post_cmds::threads_render,
             post_cmds::threads_check,
+            opener_cmds::opener_save,
+            opener_cmds::opener_generate,
             post_cmds::threads_confirm,
             post_cmds::fill_threads,
             post_cmds::post_filled_status,

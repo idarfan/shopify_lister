@@ -36,6 +36,8 @@ pub struct PostInput {
     pub image_text: String,
     /// {適用情境}：使用者在預覽填，空白就刪掉那一行
     pub scenario: String,
+    /// {開場白}（裁示 72）：空白時那一行連同下面的空白行一起拿掉
+    pub opener: String,
     /// 價格 4 鍵（國際運費、稅金、全家店到店運費、郵局寄送費用）
     pub price_terms: PriceTerms,
     /// 寄送 3 鍵（全家店到店、郵局、EZ WAY）
@@ -84,9 +86,18 @@ pub fn render(input: &PostInput, config: &XPostConfig) -> String {
     let last_line = lines.iter().rposition(|l| !l.trim().is_empty());
     let note = if no_price { None } else { price_note(&input.price_terms) };
     let mut out: Vec<String> = Vec::new();
+    let mut skip_blank = false;
     for (i, line) in lines.iter().enumerate() {
         if Some(i) == last_line {
             out.extend(shipping_lines(&input.shipping).into_iter().map(str::to_owned));
+        }
+        // 開場白空白：那一行和緊接的空白行都不出現，貼文和沒有 {開場白} 時逐字相同（裁示 72）
+        if line.contains(OPENER) && input.opener.trim().is_empty() {
+            skip_blank = true;
+            continue;
+        }
+        if std::mem::take(&mut skip_blank) && line.trim().is_empty() {
+            continue;
         }
         // 固定的價格說明行與寄送行改由按鍵決定（舊設定檔的範本也適用）
         if is_price_note(line, config) || is_fixed_shipping_line(line) {
@@ -140,11 +151,13 @@ fn render_line(line: &str, input: &PostInput, points: &str, no_price: bool, out:
             .replace("{品名}", input.name.trim())
             .replace("{台幣售價}", input.price_twd.trim())
             .replace("{賣點}", points)
-            .replace("{適用情境}", input.scenario.trim()),
+            .replace("{適用情境}", input.scenario.trim())
+            .replace(OPENER, input.opener.trim()),
     );
 }
 
 const PRICE: &str = "{台幣售價}";
+pub const OPENER: &str = "{開場白}";
 
 /// 範本裡固定的價格說明行（含設定檔 `price_note_lines` 任一段文字）：
 /// 一律拿掉，改由價格 3 鍵產生（使用者裁示 14；P5 時只在沒填售價時拿掉）

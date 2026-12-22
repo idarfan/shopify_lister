@@ -19,6 +19,7 @@ fn input() -> PostInput {
         specs: SPECS.into(),
         image_text: IMAGE_TEXT.into(),
         scenario: String::new(),
+        opener: String::new(),
         price_terms: [Term::Include, Term::Include, Term::Exclude, Term::Unset],
         shipping: [false, true, true],
     }
@@ -239,4 +240,91 @@ fn leftover_price_words_are_noted_without_blocking() {
     let clean = finalize(&render(&inp, &XPostConfig::default()));
     assert!(evaluate(&clean, &inp, &XPostConfig::default()).notes.is_empty(), "預設範本不會有殘字");
     assert!(evaluate(&text, &input(), &custom).notes.is_empty(), "有填售價不提醒");
+}
+
+// ---- P51：開場白（裁示 72） ----
+
+/// 真實商品：開場白空白時，新預設範本與 P50 以前的預設範本輸出逐字相同（X 與 Threads 都比）。
+/// `P51_DIR=… cargo test --lib e2e_blank_opener_same_as_before -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn e2e_blank_opener_same_as_before() {
+    use super::config::OLD_DEFAULT_TEMPLATES;
+    use crate::db::translation_store::load_sections;
+    let dir = std::path::PathBuf::from(std::env::var("P51_DIR").expect("P51_DIR"));
+    let conn = crate::db::open_db(&dir.join("products.db")).unwrap();
+    let mut stmt = conn.prepare("SELECT amazon_url, title, final_price_twd FROM listed_products").unwrap();
+    let rows: Vec<(String, String, f64)> =
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+    let (new, old) = (XPostConfig::default(), with_template(OLD_DEFAULT_TEMPLATES[2]));
+    for (url, title, twd) in rows {
+        let key = crate::models::normalize_amazon_url(&url);
+        let sections = load_sections(&conn, &key).unwrap();
+        let text = |n: &str| sections.iter().find(|s| s.section == n).map(|s| s.effective().to_owned()).unwrap_or_default();
+        let base = PostInput { emoji: "🎉".into(), features: text("features"), specs: text("specs"), image_text: text("image_text"), ..PostInput::default() };
+        let i = crate::xpost::prefill::prefill(&base, &title, twd);
+        let (a, b) = (render(&i, &new), render(&i, &old));
+        assert_eq!(a, b, "{key}");
+        assert_eq!(crate::xpost::threads::split_threads(&a), crate::xpost::threads::split_threads(&b), "{key}");
+        println!("{key}：相同（{} 字元）", a.chars().count());
+    }
+}
+
+const OPENER_TEXT: &str = "停電時最怕手電筒剛好沒電。你家防災包裡現在放的是幾號電池？";
+
+fn with_template(template: &str) -> XPostConfig {
+    XPostConfig { template: template.to_owned(), ..XPostConfig::default() }
+}
+
+#[test]
+fn new_default_is_old_default_plus_opener_line() {
+    use super::config::{DEFAULT_TEMPLATE, OLD_DEFAULT_TEMPLATES};
+    assert_eq!(DEFAULT_TEMPLATE.strip_prefix("{開場白}\n\n"), Some(OLD_DEFAULT_TEMPLATES[2]));
+}
+
+#[test]
+fn blank_opener_renders_exactly_like_template_without_it() {
+    use super::config::OLD_DEFAULT_TEMPLATES;
+    let old = with_template(OLD_DEFAULT_TEMPLATES[2]);
+    for opener in ["", "  ", "\n"] {
+        let i = PostInput { opener: opener.into(), ..input() };
+        assert_eq!(render(&i, &XPostConfig::default()), render(&i, &old), "開場白「{opener:?}」");
+    }
+}
+
+#[test]
+fn opener_is_first_line_then_blank_then_title() {
+    let i = PostInput { opener: format!("  {OPENER_TEXT} "), ..input() };
+    let text = finalize(&render(&i, &XPostConfig::default()));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], OPENER_TEXT);
+    assert_eq!(lines[1], "");
+    assert_eq!(lines[2], "🎉 可果美 蔬菜湯 160g×16袋｜團購預購");
+}
+
+#[test]
+fn multi_line_opener_kept_as_is() {
+    let i = PostInput { opener: "第一句。\n第二句？".into(), ..input() };
+    let text = finalize(&render(&i, &XPostConfig::default()));
+    assert!(text.starts_with("第一句。\n第二句？\n\n🎉 "), "{text}");
+}
+
+#[test]
+fn opener_starts_threads_post_one() {
+    let i = PostInput { opener: OPENER_TEXT.into(), ..input() };
+    let chunks = crate::xpost::threads::split_threads(&render(&i, &XPostConfig::default()));
+    assert!(chunks[0].starts_with(OPENER_TEXT), "{}", chunks[0]);
+}
+
+#[test]
+fn opener_stays_first_when_price_line_is_moved() {
+    // 改過的範本：售價行在清單後面，price_first 會把它搬到第一個清單前面（P50spec r1 審查官附帶要求）
+    let custom = "{開場白}\n\n{emoji} {品名規格}\n{賣點}\n\n📌 商品特色\n・{特色}\n\n🔆 {品名}｜售價: NT${台幣售價}\n\n✋ 要跟團的請在下方留言＋1";
+    let i = PostInput { opener: OPENER_TEXT.into(), ..input() };
+    let text = finalize(&render(&i, &with_template(custom)));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], OPENER_TEXT, "{text}");
+    let price = lines.iter().position(|l| l.contains("售價")).unwrap();
+    let feature = lines.iter().position(|l| l.contains("商品特色")).unwrap();
+    assert!(price < feature, "售價行有被搬到特色前面：{text}");
 }

@@ -1150,6 +1150,9 @@ async function onWorkerMsg(p) {
     case "threads_filled":
       window.Post.onThreadsFilled(p);
       break;
+    case "opener_generated":
+      window.Post.onOpenerGenerated(p);
+      break;
   }
 }
 

@@ -6,7 +6,7 @@ use crate::image_store::{store_product_images, IMAGE_STORE_DIR};
 use crate::models::{ProductIds, ScrapedProduct};
 use crate::translate::cli::CliConfig;
 use crate::translate::image_text::{translate_images, ImageJob};
-use crate::translate::opener::{generate_opener, OpenerOutcome};
+use crate::translate::opener::{generate_opener, should_write_opener, OpenerOutcome};
 use crate::translate::text::{translate_text, TextJob};
 use crate::bridge::WorkerMsg;
 use std::future::Future;
@@ -59,14 +59,24 @@ async fn store_and_translate_text(job: TextJob, image_urls: Vec<String>, msg_tx:
     let config = CliConfig::wsl_default();
     let outcome = translate_text(db, &config, &job, status).await?;
     let text = with_store_warnings(outcome.status_line(), &store_warnings);
-    // 裁示 72：這次真的有譯出新段落才自動寫開場白（快取命中、舊商品不自動補寫）
-    if outcome.drafts == 0 || outcome.cli_error.is_some() {
+    if !should_write_opener(&outcome) {
         return Ok(text);
     }
     status("⏳ 文字翻好了，正在請 Claude 寫開場白...".to_owned());
     let key = crate::models::normalize_amazon_url(&job.source_url);
     let opener = generate_opener(db, &config, &key, &forbidden_words(), false).await;
     Ok(with_opener_note(text, &opener))
+}
+
+/// 預覽的「✍️ 產生開場白」「🔄 重寫開場白」按鈕（裁示 72）：照寫，不看自動規則；確認框由前端處理
+pub fn generate_opener_now(product_key: String, msg_tx: &Sender<WorkerMsg>) {
+    let tx = msg_tx.clone();
+    tokio::spawn(async move {
+        let status = send_status(&tx);
+        status("⏳ 正在請 Claude 寫開場白...".to_owned());
+        let res = generate_opener(Path::new(DB_PATH), &CliConfig::wsl_default(), &product_key, &forbidden_words(), true).await;
+        let _ = tx.send(WorkerMsg::OpenerGenerated { product_key, res });
+    });
 }
 
 /// 設定檔的禁用詞（讀不到就只用固定的禁用字串，開場白照寫）

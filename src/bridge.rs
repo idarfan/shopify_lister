@@ -38,6 +38,8 @@ pub enum WorkerCmd {
     FillThreadsPost { product_key: String, chunks: Vec<String>, images: Vec<String>, max_image_bytes: u64 },
     /// 訪客分析分頁：在 9222 Chrome 開新分頁看報表（SEO-5；只開分頁，不讀內容）
     OpenAnalyticsLink { url: String },
+    /// 預覽按「✍️ 產生開場白」「🔄 重寫開場白」（x-post-spec 裁示 72）
+    GenerateOpener { product_key: String },
 }
 
 pub enum WorkerMsg {
@@ -65,6 +67,8 @@ pub enum WorkerMsg {
     XFilled { product_key: String, res: Result<String, String> },
     /// 填入 Threads 串文結束（狀態列文字；threads-post-spec 第二階段）
     ThreadsFilled { product_key: String, res: Result<String, String> },
+    /// 按鈕產生開場白結束（裁示 72）
+    OpenerGenerated { product_key: String, res: Result<crate::translate::opener::OpenerOutcome, String> },
 }
 
 /// 匯出 CSV（備用，或「重新上架」覆寫同 Handle 商品）；回傳商品與狀態列文字
@@ -158,6 +162,7 @@ pub fn spawn_worker(cmd_rx: Receiver<WorkerCmd>, msg_tx: Sender<WorkerMsg>) {
                     WorkerCmd::ScrapeResume => worker_scrape::resume(&mut paused, &msg_tx).await,
                     WorkerCmd::ScrapeAbandon => worker_scrape::abandon(&mut paused, &msg_tx).await,
                     WorkerCmd::Retranslate { url } => worker_translate::retranslate(url, &msg_tx),
+                    WorkerCmd::GenerateOpener { product_key } => worker_translate::generate_opener_now(product_key, &msg_tx),
                     WorkerCmd::TranslateImages { url, image_urls, force, only } => {
                         worker_translate::translate_product_images(url, image_urls, force, only, &msg_tx)
                     }
