@@ -167,6 +167,34 @@ fn split_long_line(line: &str, limit: usize) -> Vec<String> {
     pieces
 }
 
+/// 一則裡的不同連結數（P49，Threads 一則最多 [`THREADS_MAX_LINKS`] 個不同連結）。
+/// 只認 `http://`／`https://` 開頭的網址：網址遇到空白或非 ASCII 字（全形標點、中文）就結束，
+/// 結尾的半形標點 `.,;:!?)]}'"` 不算進網址；同一個網址出現多次只算一次。
+/// 沒有 http 開頭的裸網域（例如 `example.com`）不算：Threads 是否把它當連結未實測。
+pub fn link_count(text: &str) -> usize {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut rest = text;
+    while let Some(start) = find_scheme(rest) {
+        let tail = &rest[start..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || !c.is_ascii())
+            .unwrap_or(tail.len());
+        let url = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"']);
+        if !seen.contains(&url) {
+            seen.push(url);
+        }
+        rest = &tail[end.max(1)..];
+    }
+    seen.len()
+}
+
+fn find_scheme(text: &str) -> Option<usize> {
+    match (text.find("http://"), text.find("https://")) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 #[cfg(test)]
 #[path = "threads_tests.rs"]
 mod tests;

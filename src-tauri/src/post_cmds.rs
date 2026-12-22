@@ -28,8 +28,8 @@ use shopify_lister::xpost::gate::{
 };
 use shopify_lister::xpost::prefill::prefill;
 use shopify_lister::xpost::template::{evaluate, finalize, render, PostInput};
-use shopify_lister::xpost::threads::{threads_len, THREADS_LIMIT, THREADS_MAX_IMAGES, THREADS_MAX_LINKS};
-use shopify_lister::xpost::threads_fill::over_limit;
+use shopify_lister::xpost::threads::{link_count, threads_len, THREADS_LIMIT, THREADS_MAX_IMAGES, THREADS_MAX_LINKS};
+use shopify_lister::xpost::threads_fill::{links_over, over_limit};
 use shopify_lister::xpost::threads_link::{product_url, split_threads_with_link, NO_LINK_NOTICE};
 use std::path::{Path, PathBuf};
 use tauri::State;
@@ -386,6 +386,7 @@ pub fn threads_open(
             "x_image_max_bytes": config.x_image_max_bytes,
             "input": PostInputDto::from(&input),
             "chunks": chunks_json(&chunks),
+            "links_over_index": links_over(&chunks),
             "price_options": price_options_json(&input),
             "shipping_options": shipping_options_json(&input),
             "images": images_json(&images),
@@ -424,7 +425,7 @@ fn threads_product_link(product_key: &str) -> (Option<String>, Option<String>) {
 fn chunks_json(chunks: &[String]) -> Value {
     json!(chunks
         .iter()
-        .map(|c| json!({ "text": c, "len": threads_len(c) }))
+        .map(|c| json!({ "text": c, "len": threads_len(c), "links": link_count(c) }))
         .collect::<Vec<_>>())
 }
 
@@ -442,15 +443,20 @@ pub fn threads_render(
     Ok(json!({
         "chunks": chunks_json(&chunks),
         "over_index": over_limit(&chunks),
+        "links_over_index": links_over(&chunks),
         "price_options": price_options_json(&post_input),
         "shipping_options": shipping_options_json(&post_input),
     }))
 }
 
-/// 手改串文後檢查每則字數（任一則超標就擋下填入）
+/// 手改串文後檢查每則字數與連結數（任一則超標就擋下填入）
 #[tauri::command]
 pub fn threads_check(chunks: Vec<String>) -> Value {
-    json!({ "chunks": chunks_json(&chunks), "over_index": over_limit(&chunks) })
+    json!({
+        "chunks": chunks_json(&chunks),
+        "over_index": over_limit(&chunks),
+        "links_over_index": links_over(&chunks),
+    })
 }
 
 /// 按「填入 Threads 分頁」：產生確認訊息
@@ -476,7 +482,14 @@ pub fn fill_threads(
         return json!({ "filling": false, "status": format!("❌ {why}") });
     }
     // 與 threads_confirm 同一道防線：實際填入的文字也先整理，提示行不進發文框
-    let chunks = chunks.iter().map(|c| finalize(c)).collect();
+    let chunks: Vec<String> = chunks.iter().map(|c| finalize(c)).collect();
+    // P49：按鈕停用之外的最後一道防線，任一則超過 5 個連結不送出
+    if let Some(i) = links_over(&chunks) {
+        return json!({
+            "filling": false,
+            "status": format!("❌ 第 {} 則超過 {THREADS_MAX_LINKS} 個連結，請刪減後再填入", i + 1),
+        });
+    }
     let cmd = WorkerCmd::FillThreadsPost { product_key, chunks, images, max_image_bytes };
     let (filling, status) = dispatch_threads_fill(&state.cmd_tx, cmd);
     json!({ "filling": filling, "status": status })

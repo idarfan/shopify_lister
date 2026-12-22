@@ -245,7 +245,7 @@
       url: S.url.trim(), imageUrls: S.imageUrls, title: S.title, totalTwd: S.totalTwd,
     });
     if (!v.ok) { setStatus(`❌ ${v.error}`); return; }
-    T.state = { ...v.data, copied: null, overIndex: null };
+    T.state = { ...v.data, copied: null, overIndex: null, linksOverIndex: v.data.links_over_index ?? null };
     T.open = true;
     $("threads-modal").hidden = false;
     renderThreadsShell();
@@ -322,6 +322,7 @@
     if (!T.open || T.state !== s) return;
     s.chunks = v.chunks;
     s.overIndex = v.over_index;
+    s.linksOverIndex = v.links_over_index ?? null;
     s.price_options = v.price_options;
     s.shipping_options = v.shipping_options;
     s.copied = null;
@@ -343,12 +344,15 @@
     let html = `<div class="field-label">串文共 ${total} 則（圖片只放第 1 則，已勾 ${picked} 張，上限 ${s.limits.max_images} 張）</div>`;
     s.chunks.forEach((chunk, i) => {
       const over = chunk.len > s.limits.limit;
+      const linksOver = chunk.links > s.limits.max_links;
       html += `<div class="chunk-card">
         <div class="chunk-head">
           <strong>第 ${i + 1} 則（共 ${total} 則）</strong>
           <span style="color:${over ? "#b91c1c" : "#15803d"};font-weight:700">Threads 計數 ${chunk.len} / ${s.limits.limit}</span>
           ${i === 0 && picked > 0 ? `<span class="muted">📷 附圖 ${picked} 張（第一則）</span>` : ""}
+          ${chunk.links > 0 ? `<span style="color:${linksOver ? "#b91c1c" : "#15803d"};font-weight:700">🔗 連結 ${chunk.links} / ${s.limits.max_links}</span>` : ""}
           ${over ? `<span class="post-blockers">❌ 超過 500 字，請縮短後再複製</span>` : ""}
+          ${linksOver ? `<span class="post-blockers">❌ 超過 ${s.limits.max_links} 個連結，請刪減後再複製</span>` : ""}
           <button type="button" class="btn btn-ghost btn-sm" data-copy-chunk="${i}">📋 複製這則</button>
           ${s.copied === i ? `<span class="note-ok">已複製</span>` : ""}
         </div>
@@ -361,12 +365,15 @@
     if (s.overIndex != null) {
       html += `<div class="post-blockers" style="margin-top:12px">❌ 第 ${s.overIndex + 1} 則超過 500 字，請縮短後再填入</div>`;
     }
+    if (s.linksOverIndex != null) {
+      html += `<div class="post-blockers" style="margin-top:12px">❌ 第 ${s.linksOverIndex + 1} 則超過 ${s.limits.max_links} 個連結，請刪減後再填入</div>`;
+    }
     if (picked === 0) {
       html += `<div class="post-blockers" style="margin-top:12px">❌ 至少要勾 1 張圖</div>`;
     }
     html += `<div style="margin-top:16px">
       <button type="button" class="btn btn-post-threads btn-big" id="t-fill"
-        ${s.overIndex == null && total > 0 && picked > 0 && !T.filling ? "" : "disabled"}>
+        ${s.overIndex == null && s.linksOverIndex == null && total > 0 && picked > 0 && !T.filling ? "" : "disabled"}>
         🧵 填入 Threads 分頁（開新分頁逐則填好就停，發佈請自己按）</button>
     </div>`;
     $("t-chunks").innerHTML = html;
@@ -380,6 +387,7 @@
           const v = await invoke("threads_check", { chunks: s.chunks.map((c) => c.text) });
           s.chunks = v.chunks;
           s.overIndex = v.over_index;
+          s.linksOverIndex = v.links_over_index ?? null;
           const active = document.activeElement;
           renderChunks();
           if (active && active.id) {

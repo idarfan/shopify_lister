@@ -65,6 +65,11 @@ pub fn over_limit(chunks: &[String]) -> Option<usize> {
     chunks.iter().position(|c| super::threads::threads_len(c) > super::threads::THREADS_LIMIT)
 }
 
+/// 任一則超過 5 個不同連結就擋下填入（P49；Threads 2025-12-22 起拒絕超過 5 個連結的貼文）
+pub fn links_over(chunks: &[String]) -> Option<usize> {
+    chunks.iter().position(|c| super::threads::link_count(c) > super::threads::THREADS_MAX_LINKS)
+}
+
 /// 開分頁、逐則填字、第一則附圖；`progress` 回報狀態列文字
 pub async fn fill_threads_post(
     browser: &Browser,
@@ -77,6 +82,9 @@ pub async fn fill_threads_post(
     }
     if let Some(i) = over_limit(chunks) {
         bail!("第 {} 則超過 500 字，請縮短後再填入", i + 1);
+    }
+    if let Some(i) = links_over(chunks) {
+        bail!("第 {} 則超過 5 個連結，請刪減後再填入", i + 1);
     }
     let page = timeout(NEW_TAB_TIMEOUT, browser.new_page(CreateTargetParams::new(COMPOSE_URL)))
         .await

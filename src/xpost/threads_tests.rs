@@ -70,3 +70,33 @@ fn scenario_placeholder_line_is_removed_before_splitting() {
     assert!(!out[0].contains("適用情境"), "提示行漏出：{}", out[0]);
     assert!(out[0].contains("團購開始") && out[0].contains("第二行"));
 }
+
+// ---- P49：每則連結數（Threads 一則最多 5 個不同連結） ----
+
+#[test]
+fn link_count_plain_text_has_none() {
+    assert_eq!(link_count("團購開始，沒有網址"), 0);
+    assert_eq!(link_count(""), 0);
+}
+
+#[test]
+fn link_count_counts_distinct_urls_only() {
+    let u = "https://shop.example.com/products/a-b07wpddkgt";
+    assert_eq!(link_count(u), 1);
+    assert_eq!(link_count(&format!("{u}\n再看一次 {u}")), 1, "同一個網址只算一次");
+    assert_eq!(link_count("http://a.com/x https://a.com/x"), 2, "http 與 https 算不同連結");
+}
+
+#[test]
+fn link_count_stops_at_fullwidth_and_trailing_punctuation() {
+    // 網址後面緊接全形標點或句點，不能把標點算進網址而變成「不同連結」
+    assert_eq!(link_count("看這裡https://a.com/x，或這裡https://a.com/x。"), 1);
+    assert_eq!(link_count("（https://a.com/x）與 https://a.com/x."), 1);
+    assert_eq!(link_count("(https://a.com/x), https://a.com/x;"), 1);
+}
+
+#[test]
+fn link_count_six_distinct_urls() {
+    let text: String = (1..=6).map(|i| format!("https://a.com/p{i}\n")).collect();
+    assert_eq!(link_count(&text), 6);
+}

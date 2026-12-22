@@ -43,3 +43,11 @@ fn selectors_do_not_include_a_publish_button() {
     assert!(src.contains(ADD_TO_THREAD_TEXT));
     assert!(src.contains(COMPOSE_ENTRY_TEXT));
 }
+
+#[test]
+fn links_over_finds_the_chunk_with_more_than_five_links() {
+    let links = |n: usize| -> String { (1..=n).map(|i| format!("https://a.com/p{i}\n")).collect() };
+    assert_eq!(links_over(&[links(5)]), None, "剛好 5 個不擋");
+    assert_eq!(links_over(&["短".to_owned(), links(6)]), Some(1));
+    assert_eq!(links_over(&[]), None);
+}

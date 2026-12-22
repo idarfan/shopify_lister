@@ -126,8 +126,12 @@ fn e2e_real_products_threads_link() {
         println!("===== {key}｜連結：{}｜共 {} 則", link.as_deref().unwrap_or("（沒有，不附）"), out.len());
         for (i, c) in out.iter().enumerate() {
             assert!(threads_len(c) <= THREADS_LIMIT, "{key} 第 {} 則超標", i + 1);
-            println!("--- 第 {} 則（{} 字）\n{c}", i + 1, threads_len(c));
+            // P49：真實商品每則連結數（連結段那則 1 個，其餘 0 個）
+            let links = crate::xpost::threads::link_count(c);
+            assert!(links <= crate::xpost::threads::THREADS_MAX_LINKS, "{key} 第 {} 則連結 {links} 個", i + 1);
+            println!("--- 第 {} 則（{} 字，連結 {links} 個）\n{c}", i + 1, threads_len(c));
         }
+        assert_eq!(out.iter().map(|c| crate::xpost::threads::link_count(c)).sum::<usize>(), usize::from(link.is_some()));
         if let Some(l) = &link {
             let at = if out.len() >= 2 { 1 } else { 0 };
             assert!(strip_number(&out[at]).ends_with(&link_block(l)), "{key} 連結段不在第 {} 則最後", at + 1);
