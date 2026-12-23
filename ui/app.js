@@ -30,6 +30,8 @@ const NO_URL_HINT = "先輸入商品網址";
 const URL_CHANGED_NOTE = "⚠ 網址已改，畫面上還是原本那件商品：按 Enter 抓新網址，或把網址改回去";
 const SCRAPING_LOCK_NOTE = "⏳ 抓取中：網址欄與商品欄位已鎖定，抓完、暫停或放棄後才能修改";
 const ABANDONED_STATUS = "⚠ 已放棄抓取，保留的分頁已關閉";
+/** 61 欄 #03：Body (HTML 描述) */
+const OVERRIDE_BODY_INDEX = 3;
 
 const S = {
   tab: "editor",
@@ -504,7 +506,8 @@ async function refreshShopOpener() {
     try { v = await invoke("opener_shop_preview", { url: S.url }); } catch (e) { v = { ok: false, error: String(e) }; }
   }
   if (seq !== shopOpenerSeq) return;
-  const overridden = (S.overrides[3] || "").trim() !== "";
+  // 和 CSV（contains_key）、網頁填寫（override_of 有鍵就走覆寫）同一個判斷；空白已在存的時候拿掉（P53）
+  const overridden = Object.prototype.hasOwnProperty.call(S.overrides, OVERRIDE_BODY_INDEX);
   let msg = "";
   if (v && !v.ok) msg = `⚠️ ${v.error}`;
   else if (v && v.text && overridden) msg = "🗣 產品描述已手動覆寫，不會加開場白";
@@ -561,7 +564,10 @@ function renderFields61() {
       const idx = Number(input.dataset.index);
       const row = S.fields61.rows.find((r) => r.index === idx);
       if (!row) return;
-      if (input.value === row.default_value) delete S.overrides[idx];
+      // P53（P52 r1 質詢 2，使用者 12-23 同意）：#03 描述只填空白＝還原為自動帶入值，不存成覆寫
+      // （否則 CSV／網頁填寫會用空白當描述、商品頁變空的；其他欄位清空可能是刻意的，照舊存）
+      const blankBody = idx === OVERRIDE_BODY_INDEX && input.value.trim() === "";
+      if (input.value === row.default_value || blankBody) delete S.overrides[idx];
       else S.overrides[idx] = input.value;
       refreshFields61();
     });
