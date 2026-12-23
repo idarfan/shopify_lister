@@ -22,6 +22,7 @@ pub mod source_site;
 mod test_http;
 pub mod translate;
 pub mod ui_logic;
+pub mod vendor;
 pub mod worker_scrape;
 pub mod worker_threads;
 pub mod worker_translate;

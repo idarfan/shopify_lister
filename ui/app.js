@@ -127,6 +127,12 @@ function rememberSaved(item) {
   };
   S.loadedUrl = item.amazon_url.trim();
 }
+/* P1：重抓同一件商品（上次載入的網址正規化後相同）時留下使用者改過的廠商 #04，其餘覆寫照舊清掉 */
+function keptVendorOverride() {
+  const same = S.loadedUrl !== null && normalizeAmazonUrl(S.loadedUrl) === normalizeAmazonUrl(S.url);
+  const v = S.overrides[VENDOR_INDEX];
+  return same && v !== undefined ? { [VENDOR_INDEX]: v } : {};
+}
 function forgetLoaded() {
   S.loadedSnapshot = null;
   S.loadedUrl = null;
@@ -545,7 +551,7 @@ function renderFields61() {
       <td class="col-idx">${String(r.index).padStart(2, "0")}</td>
       <td class="col-group">${esc(r.group)}</td>
       <td class="col-name">${esc(r.field_name)}</td>
-      <td><input type="text" class="input field61-input" data-index="${r.index}" value="${esc(r.value)}" placeholder="（留空，點擊可輸入自訂內容）">${charHint(r)}</td>
+      <td><input type="text" class="input field61-input" data-index="${r.index}" value="${esc(r.value)}" placeholder="（留空，點擊可輸入自訂內容）">${charHint(r)}${r.index === VENDOR_INDEX ? vendorExtras(data, r) : ""}</td>
       <td class="col-state">${state}</td>
     </tr>`;
   }).join("");
@@ -574,6 +580,35 @@ function renderFields61() {
   });
   $("fields61-body").querySelectorAll("[data-restore]").forEach((b) =>
     b.addEventListener("click", () => { delete S.overrides[Number(b.dataset.restore)]; refreshFields61(); }));
+  $("fields61-body").querySelectorAll("[data-vendor-choice]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const row = S.fields61.rows.find((r) => r.index === VENDOR_INDEX);
+      const v = b.dataset.vendorChoice;
+      if (row && v === row.default_value) delete S.overrides[VENDOR_INDEX];
+      else S.overrides[VENDOR_INDEX] = v;
+      refreshFields61();
+    }));
+  // 「確認廠商」：漢字假名混合的預填值，使用者確認後存成手動值才放行（值和預設一樣也要存）
+  $("fields61-body").querySelectorAll("[data-vendor-confirm]").forEach((b) =>
+    b.addEventListener("click", () => { S.overrides[VENDOR_INDEX] = b.dataset.vendorConfirm; refreshFields61(); }));
+}
+
+/* P1：#04 廠商——選項（品牌／品牌英文／製造商）、套用規則、擋下與提醒（後端同一份規則，建立／匯出 CSV 時照此擋下） */
+const VENDOR_INDEX = 4;
+function vendorExtras(data, r) {
+  const info = data.vendor || {};
+  const v = r.value.trim();
+  const button = (attr, value, text, on) =>
+    `<button type="button" class="btn btn-sm ${on ? "btn-primary" : "btn-ghost"}" ${attr}="${esc(value)}">${esc(text)}</button>`;
+  const choices = (info.choices || []).map((c) => button("data-vendor-choice", c.value, `${c.label}：${c.value}`, c.value === v));
+  if (info.suggest) choices.push(button("data-vendor-choice", info.suggest, `套用品牌：${info.suggest}`, false));
+  if (info.needs_confirm && v) choices.push(button("data-vendor-confirm", v, `確認廠商：${v}`, false));
+  const lines = [
+    ...(info.blocks || []).map((t) => `<div class="vendor-warn">⛔ ${esc(t)}（建立／匯出 CSV 時會擋下）</div>`),
+    ...(info.warnings || []).map((t) => `<div class="vendor-note">⚠ ${esc(t)}</div>`),
+  ];
+  const rule = info.rule && !r.is_overridden ? `<div class="vendor-note">自動帶入依據：規則 ${esc(info.rule)}</div>` : "";
+  return (choices.length ? `<div class="vendor-choices">${choices.join(" ")}</div>` : "") + lines.join("") + rule;
 }
 
 /* 圖片清單 */
@@ -1047,7 +1082,8 @@ async function onWorkerMsg(p) {
         S.weightKg = p.product.weight_kg;
         S.originalImageUrls = [...p.product.image_urls];
         S.imageUrls = [...p.product.image_urls];
-        S.overrides = {};
+        // P1：同一件商品重抓時，使用者改過的廠商（#04）不被覆蓋；換商品才清掉
+        S.overrides = keptVendorOverride();
         S.editingId = null;
         S.editingTitle = null;
         rememberLoaded();

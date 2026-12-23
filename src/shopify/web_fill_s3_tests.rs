@@ -166,3 +166,45 @@ fn index_lag_grace_only_for_recent_uploads() {
     assert!(!uploaded_recently("", now, INDEX_LAG_GRACE), "讀不懂的舊紀錄");
     assert!(!uploaded_recently("2026-12-03T21:20:00+08:00", now, INDEX_LAG_GRACE), "時間在未來（時鐘不準）不算剛上傳");
 }
+
+#[test]
+fn vendor_from_translated_label_after_translation() {
+    // P1：翻譯後描述的標籤變成「品牌」，廠商照樣帶得出來（舊版只認「ブランド」，留空→Shopify 帶入店名）
+    let product = ListedProduct {
+        description_text: "- **品牌**：Vireon\n- **製造商**：Vireon".to_owned(),
+        ..sample_product()
+    };
+    let (p, _) = build_fill_payload(&product);
+    assert_eq!(p.vendor.as_deref(), Some("Vireon"));
+}
+
+#[test]
+fn payload_vendor_equals_review_screen_value() {
+    // P1：送進網頁的 vendor＝61 欄 #04（審閱畫面顯示的值），預設與覆寫都一樣
+    // （描述還沒翻譯，原文標籤ブランド；P1 決定 1：漢字和英文都有 → 漢字）
+    let product = ListedProduct {
+        description_text: "- **ブランド**：三菱電機(MITSUBISHI ELECTRIC)".to_owned(),
+        ..sample_product()
+    };
+    let screen = |p: &ListedProduct| field_61_value(p, FIELD_VENDOR);
+    let (p, _) = build_fill_payload(&product);
+    assert_eq!(p.vendor.as_deref(), Some("三菱電機"));
+    assert_eq!(p.vendor.as_deref(), Some(screen(&product).as_str()));
+
+    let chosen = ListedProduct {
+        shopify_field_overrides: [(FIELD_VENDOR, "晃祐堂".to_owned())].into_iter().collect(),
+        ..product
+    };
+    let (p, _) = build_fill_payload(&chosen);
+    assert_eq!(p.vendor.as_deref(), Some("晃祐堂"));
+    assert_eq!(p.vendor.as_deref(), Some(screen(&chosen).as_str()));
+}
+
+#[test]
+fn shop_name_parsed_from_api_response() {
+    use super::admin_api::parse_shop_name;
+    let ok = serde_json::json!({ "data": { "shop": { "name": " 測試小店 " } } });
+    assert_eq!(parse_shop_name(&ok).unwrap(), "測試小店");
+    assert!(parse_shop_name(&serde_json::json!({ "data": { "shop": { "name": "" } } })).is_err());
+    assert!(parse_shop_name(&serde_json::json!({ "errors": [{ "message": "x" }] })).is_err());
+}

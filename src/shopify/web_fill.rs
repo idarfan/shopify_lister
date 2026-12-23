@@ -15,6 +15,11 @@ pub(crate) async fn store_product(handle: &str) -> anyhow::Result<Option<StorePr
     admin_api::AdminApi::from_env().await?.product_by_handle(handle).await
 }
 
+/// 目前商店名稱（P1 廠商檢查用；只讀）
+pub(crate) async fn current_shop_name() -> anyhow::Result<String> {
+    admin_api::AdminApi::from_env().await?.shop_name().await
+}
+
 /// 重新上架：把商品改成上架中（只改狀態）
 pub(crate) async fn activate_store_product(product_gid: &str) -> anyhow::Result<()> {
     admin_api::AdminApi::from_env().await?.activate_product(product_gid).await
@@ -374,6 +379,8 @@ fn step(name: &str) -> FillProgress {
 
 /// 「圖片清理」欄名（S2b：未儲存時刪除檔案庫裡這次上傳的圖）
 const CLEANUP_FIELD: &str = "圖片清理";
+/// 廠商提醒（不擋）列在結果裡的欄名（P1：尚未核對店名、手動值含假名等）
+const VENDOR_CHECK_FIELD: &str = "廠商檢查";
 
 /// 上傳圖片的清理設定：待清理清單放哪、等多久
 struct CleanupConfig {
@@ -417,6 +424,11 @@ pub async fn fill_new_product_page(
     product: &ListedProduct,
     progress: Progress<'_>,
 ) -> Result<FillDone> {
+    // P1：廠商檢查沒通過就不開網頁（留空時 Shopify 會自動帶入店名）；和 61 欄 #04 用同一份值
+    progress(step("檢查廠商"));
+    let vendor_warnings = super::vendor_gate(product, &seo_inputs(product), &product.shopify_field_overrides)
+        .await
+        .map_err(|why| anyhow!(why))?;
     progress(step("準備圖片（有快取就不重新下載）"));
     // P6：使用者上傳的翻譯圖取代原圖，順序不變
     let replacements = crate::image_replace::replacements_for(&product.amazon_url).context("讀取上傳的翻譯圖失敗")?;
@@ -432,7 +444,10 @@ pub async fn fill_new_product_page(
         timing: cleanup::DEFAULT_TIMING,
         new_product_url: new_url,
     };
-    let outcome = fill_page(&page, product, &images, &config, progress).await?;
+    let mut outcome = fill_page(&page, product, &images, &config, progress).await?;
+    for note in vendor_warnings {
+        outcome.report.fields.push(failed_field(VENDOR_CHECK_FIELD, &note));
+    }
     // 不等背景清理：放掉 JoinHandle 不會中止它，清理在分頁儲存／離開後自行完成，
     // 結果寫進 image_cache/upload_cleanup.log，筆數由 pending_cleanup_count 顯示
     drop(outcome.cleanup);

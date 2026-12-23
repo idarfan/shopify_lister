@@ -225,7 +225,19 @@ fn fields61(
     let overrides = shopify_lister::db::listed_handle_store::overrides_with_stored_handle(&overrides, stored.as_deref());
     let rows = build_shopify_61_fields_with_seo(&title, &description, total_twd, weight_kg, &image_urls, &amazon_url, &overrides, &seo);
     let from_store = |index: usize| stored_applied && index == 1;
+    // P1：#04 廠商的選項、套用規則、擋下／提醒（和建立、匯出 CSV 同一份規則；店名用本機存的）
+    let vendor_value = rows.iter().find(|r| r.index == 4).map(|r| r.value.clone()).unwrap_or_default();
+    let review = shopify_lister::shopify::vendor_review(&vendor_value, overrides.contains_key(&4), &description, &seo);
     json!({
+        "vendor": {
+            "choices": review.decision.choices.iter().map(|c| json!({ "label": c.label, "value": c.value })).collect::<Vec<_>>(),
+            "rule": review.decision.rule.label(),
+            "auto": review.decision.value,
+            "needs_confirm": review.decision.rule == shopify_lister::vendor::Rule::NeedsConfirm && !review.overridden,
+            "blocks": review.check.blocks,
+            "warnings": review.check.warnings,
+            "suggest": review.check.suggest,
+        },
         "rows": rows.iter().map(|r| json!({
             "index": r.index,
             "group": r.group,

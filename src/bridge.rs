@@ -77,11 +77,12 @@ async fn export_csv(
     product: ListedProduct,
     relist: bool,
 ) -> Result<(ListedProduct, String), String> {
-    let csv_path = export_shopify_csv_and_open_import(browser, &product)
+    let (csv_path, vendor_note) = export_shopify_csv_and_open_import(browser, &product)
         .await
         .map_err(|e| format!("{:#}", e))?;
     let raw = csv_path.to_string_lossy();
     let clean_path = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
+    let note = vendor_note.map(|n| format!("　⚠️ {}", n)).unwrap_or_default();
     let msg = if relist {
         format!(
             "✅ 已匯出新版 Shopify CSV：{}！匯入時勾選「覆寫目前擁有相同識別碼的產品」即可更新。",
@@ -93,7 +94,7 @@ async fn export_csv(
             clean_path
         )
     };
-    Ok((product, msg))
+    Ok((product, msg + &note))
 }
 
 async fn connect_browser(msg_tx: &Sender<WorkerMsg>) -> Option<Arc<Browser>> {

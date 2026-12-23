@@ -75,6 +75,8 @@ pub fn seo_inputs(conn: &Connection, source_url: &str, image_urls: &[String]) ->
         .ok()
         .flatten()
         .and_then(|row| crate::translate::opener_shop::shop_opener(row.effective()));
+    let vendor_sources = crate::db::vendor_store::raw_vendor_sources(conn, &key);
+    let vendor_aliases = crate::db::vendor_store::vendor_aliases(conn);
     match seo {
         Some(s) => crate::models::SeoInputs {
             title_zh: Some(s.title_zh),
@@ -84,8 +86,10 @@ pub fn seo_inputs(conn: &Connection, source_url: &str, image_urls: &[String]) ->
             tags: s.tags,
             image_titles,
             opener,
+            vendor_sources,
+            vendor_aliases,
         },
-        None => crate::models::SeoInputs { image_titles, opener, ..Default::default() },
+        None => crate::models::SeoInputs { image_titles, opener, vendor_sources, vendor_aliases, ..Default::default() },
     }
 }
 

@@ -250,12 +250,26 @@ impl AdminApi {
         parse_activate(&body, product_gid)
     }
 
+    /// 目前商店名稱（P1：廠商不得等於店名；只讀）
+    pub async fn shop_name(&self) -> Result<String> {
+        let body = self.graphql("query { shop { name } }", json!({})).await?;
+        parse_shop_name(&body)
+    }
+
     /// 讀回商品標籤（驗證 tagsAdd 真的加上）
     pub async fn product_tags(&self, product_gid: &str) -> Result<Vec<String>> {
         let q = "query($id: ID!) { product(id: $id) { tags } }";
         let body = self.graphql(q, json!({ "id": product_gid })).await?;
         parse_product_tags(&body)
     }
+}
+
+pub(crate) fn parse_shop_name(body: &Value) -> Result<String> {
+    body.pointer("/data/shop/name")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("shop.name 回應格式不符：{}", body))
 }
 
 pub(crate) fn parse_tags_add(body: &Value) -> Result<()> {

@@ -446,3 +446,8 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
   background: #eef8ee; border-left: 4px solid #2e9d2e; border-radius: var(--radius-sm);
   padding: 8px 12px; margin-bottom: 10px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere;
 }
+
+/* P1：61 欄 #04 廠商的品牌／製造商選項與提醒 */
+.vendor-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.vendor-warn { color: var(--warn, #b45309); font-size: 0.85em; font-weight: 700; margin-top: 4px; }
+.vendor-note { color: var(--muted, #6b7280); font-size: 0.85em; margin-top: 4px; }

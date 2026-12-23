@@ -211,6 +211,10 @@ pub struct SeoInputs {
     pub image_titles: Vec<Option<String>>,
     /// 商品頁開場白（裁示 73）：`product_opener` 的開場白拿掉結尾問句後的結果；沒有就 None
     pub opener: Option<String>,
+    /// 廠商取值用的翻譯前原始資料（P1：`db::vendor_store::raw_vendor_sources`）；沒有就空的
+    pub vendor_sources: Vec<String>,
+    /// 使用者確認過的假名品牌 → 英文名（P1 決定 1 規則 5：`db::vendor_store::vendor_aliases`）
+    pub vendor_aliases: std::collections::BTreeMap<String, String>,
 }
 
 fn slug_parts(text: &str) -> Vec<String> {
@@ -559,7 +563,9 @@ pub fn build_shopify_61_fields_with_seo(
     let first_img = image_urls.first().cloned().unwrap_or_default();
     let grams = (weight_kg * 1000.0).round() as i64;
     let price_str = format!("{:.0}", price_twd);
-    let brand = brand_from_description(description_md);
+    // P1：廠商＝品牌 → 製造商 → 空白，先看翻譯前原始資料（譯文標籤只當備援）；
+    // Handle 的品牌備援（brand0）照舊，不動既有網址代碼
+    let brand = crate::vendor::default_vendor(&seo.vendor_sources, description_md, &seo.vendor_aliases);
 
     let raw_items: Vec<(&'static str, &'static str, String, bool)> = vec![
         ("1. 基本識別與內容", "Handle (網址代稱)", handle, true),
@@ -1063,6 +1069,8 @@ mod seo_tests {
             tags: vec!["鈦杯".into(), "露營".into()],
             image_titles: vec![],
             opener: None,
+            vendor_sources: vec![],
+            vendor_aliases: Default::default(),
         };
         let fields = build_shopify_61_fields_with_seo(
             "鈦杯", "", 1000.0, 0.3, &[], "https://example.com/item/1", &BTreeMap::new(), &seo,

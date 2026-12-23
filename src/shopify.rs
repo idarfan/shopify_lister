@@ -33,6 +33,21 @@ fn csv_inputs(product: &ListedProduct) -> (crate::models::SeoInputs, BTreeMap<us
 }
 
 fn handle_of(product: &ListedProduct, seo: &crate::models::SeoInputs, overrides: &BTreeMap<usize, String>) -> String {
+    // #01 一定在 61 欄裡；和舊版一樣照值回傳（空白也照回）
+    field_value(product, seo, overrides, 1)
+}
+
+// P1：開始填網頁／匯出 CSV 前的廠商檢查，以及審閱畫面用的同一份結果
+mod vendor_gate;
+pub use vendor_gate::{vendor_review, VendorReview};
+pub(crate) use vendor_gate::vendor_gate;
+
+/// 61 欄 #04 廠商目前的值（含覆寫值與存下的網址代碼，和 CSV 同一份）
+fn vendor_of(product: &ListedProduct, seo: &crate::models::SeoInputs, overrides: &BTreeMap<usize, String>) -> String {
+    field_value(product, seo, overrides, 4).trim().to_owned()
+}
+
+fn field_value(product: &ListedProduct, seo: &crate::models::SeoInputs, overrides: &BTreeMap<usize, String>, idx: usize) -> String {
     build_shopify_61_fields_with_seo(
         &product.title,
         &product.description_text,
@@ -44,9 +59,9 @@ fn handle_of(product: &ListedProduct, seo: &crate::models::SeoInputs, overrides:
         seo,
     )
     .into_iter()
-    .find(|r| r.index == 1)
+    .find(|r| r.index == idx)
     .map(|r| r.value)
-    .unwrap_or_else(|| "jp-item".to_owned())
+    .unwrap_or_default()
 }
 
 /// 重新上架用哪個網址代碼：使用者覆寫 #01 → 存下來的 → 都沒有就擋（不重算，避免變成重複商品）
@@ -162,11 +177,15 @@ pub fn remember_listed_handle(product: &ListedProduct) -> Result<String> {
     Ok(crate::db::listed_handle_store::listed_handle(&conn, &product.id)?.unwrap_or(handle))
 }
 
-/// 產生 Shopify 官方標準商品匯入 CSV（內含全部高畫質圖片網址與 61 欄資料），並開啟產品頁面方便直接按「匯入」
+/// 產生 Shopify 官方標準商品匯入 CSV（內含全部高畫質圖片網址與 61 欄資料），並開啟產品頁面方便直接按「匯入」。
+/// P1：廠商空白或是禁止值就不匯出；回傳 CSV 路徑與（讀不到店名時的）提醒
 pub async fn export_shopify_csv_and_open_import(
     browser_opt: Option<&Browser>,
     product: &ListedProduct,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, Option<String>)> {
+    let (seo, overrides) = csv_inputs(product);
+    let warnings = vendor_gate(product, &seo, &overrides).await.map_err(|why| anyhow::anyhow!(why))?;
+    let vendor_note = (!warnings.is_empty()).then(|| format!("廠商提醒：{}", warnings.join("；")));
     let title = product.title.as_str();
     let export_dir = PathBuf::from("shopify_csv_exports");
     if !export_dir.exists() {
@@ -175,7 +194,6 @@ pub async fn export_shopify_csv_and_open_import(
             .context("建立 shopify_csv_exports 資料夾失敗")?;
     }
 
-    let (seo, overrides) = csv_inputs(product);
     let handle = handle_of(product, &seo, &overrides);
     let ts = Local::now().format("%Y%m%d_%H%M%S");
     let file_name = format!("{}_{}.csv", handle, ts);
@@ -208,9 +226,10 @@ pub async fn export_shopify_csv_and_open_import(
         .await;
     }
 
-    Ok(abs_path)
+    Ok((abs_path, vendor_note))
 }
 
 #[cfg(test)]
 #[path = "shopify/relist_tests.rs"]
 mod relist_tests;
+
