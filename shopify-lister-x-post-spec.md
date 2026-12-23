@@ -64,7 +64,7 @@
 | P49 | Threads 每則超過 5 個不同連結就擋下填入，卡片顯示連結數（裁示 71）；v0.15.25 | 完成 | r1 PASS |
 | P50 | 開場白（後端）：`product_opener` 表、產生函式（提示詞／schema／檢查）、文字翻譯成功後自動產生（裁示 72） | 完成 | 規格 r2 PASS；r1 PASS |
 | P51 | 開場白（前端）：範本 `{開場白}`、X／Threads 預覽欄位、存修改、產生／重寫按鈕（裁示 72）；做完升版安裝 | 完成 | r2 PASS（r1 FAIL）；v0.15.26 |
-| P52 | Shopify 商品頁描述最上面加開場白（拿掉最後的問句），放在 SEO 摘要前面；主畫面描述預覽卡顯示會加的內容（裁示 73）；做完升版安裝 | 實作中 | 規格 r1 PASS |
+| P52 | Shopify 商品頁描述最上面加開場白（拿掉最後的問句），放在 SEO 摘要前面；主畫面描述預覽卡顯示會加的內容（裁示 73）；做完升版安裝 | 完成 | 規格 r1 PASS；r1 PASS；v0.15.27 |
 
 每一階段做完先自驗（`cargo build`、`cargo test`、`cargo clippy -- -D warnings`），再照審查協定送審，檔名 `request-shopify-lister-x-post-P<n>-r<k>.md`。
 

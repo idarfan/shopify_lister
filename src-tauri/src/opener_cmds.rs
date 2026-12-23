@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use shopify_lister::bridge::WorkerCmd;
 use shopify_lister::db::opener_store::{load_opener, save_opener_edit};
 use shopify_lister::db::{open_db, DB_PATH};
+use shopify_lister::translate::opener_shop::shop_opener;
 use shopify_lister::translate::opener::load_input;
 use std::path::Path;
 use tauri::State;
@@ -42,5 +43,26 @@ pub fn opener_generate(state: State<'_, AppState>, product_key: String) -> Value
     match state.cmd_tx.send(WorkerCmd::GenerateOpener { product_key }) {
         Ok(()) => json!({ "ok": true }),
         Err(_) => json!({ "ok": false, "error": "背景工作已停止，請重新開啟程式" }),
+    }
+}
+
+/// 主畫面描述預覽卡的提示行（裁示 73）：寫入 Shopify 時描述最上面會加的開場白（已拿掉結尾問句）。
+/// `text` 為 null＝不會加（沒有開場白、清空、或只剩問句）；`stale`＝特色或規格在開場白寫好後改過
+#[tauri::command]
+pub fn opener_shop_preview(url: String) -> Value {
+    let key = shopify_lister::models::normalize_amazon_url(&url);
+    let found = open_db(Path::new(DB_PATH)).and_then(|conn| {
+        let row = load_opener(&conn, &key)?;
+        let hash = load_input(&conn, &key)?.hash();
+        Ok((row, hash))
+    });
+    match found {
+        Ok((Some(row), hash)) => json!({
+            "ok": true,
+            "text": shop_opener(row.effective()),
+            "stale": row.is_stale(&hash),
+        }),
+        Ok((None, _)) => json!({ "ok": true, "text": null, "stale": false }),
+        Err(e) => json!({ "ok": false, "error": format!("讀取開場白失敗：{e:#}") }),
     }
 }

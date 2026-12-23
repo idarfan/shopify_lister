@@ -440,3 +440,9 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
 /* SEO 字數提示（DESIGN.md 語意色：超標用 warn） */
 .char-hint { color: var(--muted, #6b7280); font-size: 0.85em; white-space: nowrap; }
 .char-over { color: var(--warn, #b45309); font-size: 0.85em; font-weight: 700; white-space: nowrap; }
+
+/* 裁示 73：描述預覽卡上方的商品頁開場白提示 */
+.shop-opener-hint {
+  background: #eef8ee; border-left: 4px solid #2e9d2e; border-radius: var(--radius-sm);
+  padding: 8px 12px; margin-bottom: 10px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere;
+}

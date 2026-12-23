@@ -559,6 +559,7 @@ fn main() {
             post_cmds::threads_check,
             opener_cmds::opener_save,
             opener_cmds::opener_generate,
+            opener_cmds::opener_shop_preview,
             post_cmds::threads_confirm,
             post_cmds::fill_threads,
             post_cmds::post_filled_status,

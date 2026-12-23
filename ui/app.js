@@ -491,6 +491,29 @@ async function refreshFields61() {
     S.fields61 = v;
     renderFields61();
   } catch (_) { /* 忽略 */ }
+  refreshShopOpener();
+}
+
+/* 裁示 73：描述預覽卡最上面提示寫入 Shopify 時會先加的開場白（拿掉問句由後端做） */
+let shopOpenerSeq = 0;
+async function refreshShopOpener() {
+  const seq = ++shopOpenerSeq;
+  const el = $("shop-opener-hint");
+  let v = null;
+  if (S.url) {
+    try { v = await invoke("opener_shop_preview", { url: S.url }); } catch (e) { v = { ok: false, error: String(e) }; }
+  }
+  if (seq !== shopOpenerSeq) return;
+  const overridden = (S.overrides[3] || "").trim() !== "";
+  let msg = "";
+  if (v && !v.ok) msg = `⚠️ ${v.error}`;
+  else if (v && v.text && overridden) msg = "🗣 產品描述已手動覆寫，不會加開場白";
+  else if (v && v.text) {
+    msg = `🗣 寫入 Shopify 時，描述最上面會先加開場白：『${v.text}』（要改請到 X／Threads 預覽）`;
+    if (v.stale) msg += "　⚠ 特色或規格改過，可到預覽按『🔄 重寫開場白』";
+  }
+  el.textContent = msg;
+  el.hidden = msg === "";
 }
 
 /* SEO 字數提示（#44 n/60、#45 n/160，超標標色不擋存檔） */
@@ -1198,7 +1221,7 @@ window.App = {
   S, $, esc, invoke, convertFileSrc, askConfirm, setStatus,
   switchTab, renderButtons, refreshTranslateButtons, refreshGate,
   productBlockReason, urlChanged, normalizeAmazonUrl, renderMarkdown, mdInline,
-  syncEditorInputs, refreshPricing,
+  syncEditorInputs, refreshPricing, refreshShopOpener,
   markDescriptionSaved() {
     if (S.loadedSnapshot) S.loadedSnapshot.description = S.description;
   },

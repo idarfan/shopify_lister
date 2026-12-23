@@ -70,6 +70,11 @@ pub fn seo_inputs(conn: &Connection, source_url: &str, image_urls: &[String]) ->
     let key = crate::models::normalize_amazon_url(source_url);
     let seo = load_product_seo(conn, &key).ok().flatten();
     let image_titles = crate::db::image_text_store::image_titles(conn, &key, image_urls).unwrap_or_default();
+    // 裁示 73：商品頁開場白，product_seo 沒資料也要讀；讀取失敗當成沒有（描述照舊）
+    let opener = crate::db::opener_store::load_opener(conn, &key)
+        .ok()
+        .flatten()
+        .and_then(|row| crate::translate::opener_shop::shop_opener(row.effective()));
     match seo {
         Some(s) => crate::models::SeoInputs {
             title_zh: Some(s.title_zh),
@@ -78,8 +83,9 @@ pub fn seo_inputs(conn: &Connection, source_url: &str, image_urls: &[String]) ->
             handle_keywords: Some(s.handle_keywords),
             tags: s.tags,
             image_titles,
+            opener,
         },
-        None => crate::models::SeoInputs { image_titles, ..Default::default() },
+        None => crate::models::SeoInputs { image_titles, opener, ..Default::default() },
     }
 }
 
@@ -119,5 +125,38 @@ mod tests {
         // migration 冪等：再開一次不報錯
         let conn2 = crate::db::open_db(&dir.join("t.db")).unwrap();
         assert_eq!(load_product_seo(&conn2, "k").unwrap(), None);
+    }
+
+    /// 裁示 73：seo_inputs 帶出商品頁開場白（拿掉結尾問句）
+    #[test]
+    fn seo_inputs_carries_shop_opener() {
+        use crate::db::opener_store::{save_generated, save_opener_edit};
+        let dir = std::env::temp_dir().join(format!("seo_opener_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = crate::db::open_db(&dir.join("t.db")).unwrap();
+        let key = "https://www.amazon.co.jp/dp/B0HFJBNHFL";
+        let raw_url = "https://www.amazon.co.jp/gp/product/B0HFJBNHFL/ref=ox_sc_act_title_1?smid=A1&th=1";
+        assert_eq!(seo_inputs(&conn, raw_url, &[]).opener, None, "沒有開場白");
+        // product_seo 沒資料、只有開場白：照樣帶出；原始網址正規化後找得到
+        save_generated(&conn, key, "h", "情境句。賣點句。你有嗎？", "m").unwrap();
+        let got = seo_inputs(&conn, raw_url, &[]);
+        assert_eq!(got.opener.as_deref(), Some("情境句。賣點句。"));
+        assert_eq!(got.seo_description, None, "SEO 仍走備援");
+        // 有 product_seo 也帶出
+        let seo = ProductSeo {
+            title_zh: "t".into(), seo_title: "s".into(), seo_description: "d".into(),
+            handle_keywords: "a-b-c".into(), tags: vec![],
+        };
+        save_product_seo(&conn, key, &seo, "m").unwrap();
+        assert_eq!(seo_inputs(&conn, raw_url, &[]).opener.as_deref(), Some("情境句。賣點句。"));
+        // 使用者改過：用改過的
+        save_opener_edit(&conn, key, "我改的陳述句。").unwrap();
+        assert_eq!(seo_inputs(&conn, raw_url, &[]).opener.as_deref(), Some("我改的陳述句。"));
+        // 清空＝不要開場白
+        save_opener_edit(&conn, key, "").unwrap();
+        assert_eq!(seo_inputs(&conn, raw_url, &[]).opener, None);
+        // 只剩問句
+        save_opener_edit(&conn, key, "你有嗎？").unwrap();
+        assert_eq!(seo_inputs(&conn, raw_url, &[]).opener, None);
     }
 }

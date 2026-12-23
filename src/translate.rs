@@ -13,6 +13,7 @@ mod image_split;
 pub mod image_text;
 mod numbers;
 pub mod opener;
+pub mod opener_shop;
 mod region_ocr;
 pub mod vertical_redraw;
 pub mod prompt;

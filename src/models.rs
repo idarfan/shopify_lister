@@ -209,6 +209,8 @@ pub struct SeoInputs {
     pub tags: Vec<String>,
     /// 每張圖的「標題」role 譯文（沒有就 None），alt 組字用
     pub image_titles: Vec<Option<String>>,
+    /// 商品頁開場白（裁示 73）：`product_opener` 的開場白拿掉結尾問句後的結果；沒有就 None
+    pub opener: Option<String>,
 }
 
 fn slug_parts(text: &str) -> Vec<String> {
@@ -414,25 +416,33 @@ pub fn description_summary(description_md: &str, seo: &SeoInputs) -> Option<Stri
     section_lines(description_md, "商品說明").first().map(|d| first_sentence(d))
 }
 
-/// 描述 HTML（SEO-3）：開頭加一段摘要，61 欄／CSV／網頁填寫共用。
-/// 描述開頭（第一個小標前）已含同一段文字就不重複加（使用者手寫摘要、
-/// 或重跑組裝時不疊兩段）。
+/// 描述 HTML（SEO-3＋裁示 73）：開頭依序加開場白、摘要，61 欄／CSV／網頁填寫共用。
+/// 兩段各自判斷：原描述開頭（第一個小標前）已含同一段文字就不重複加
+/// （使用者手寫摘要、或重跑組裝時不疊兩段）。
 pub fn description_html_with_summary(description_md: &str, seo: &SeoInputs) -> String {
-    let html = markdown_to_shopify_html(description_md);
-    let Some(summary) = description_summary(description_md, seo) else {
-        return html;
-    };
-    let opening: String = description_md
-        .lines()
-        .take_while(|l| !l.trim().starts_with("## "))
-        .map(strip_md)
-        .collect::<Vec<_>>()
-        .join("");
-    let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    if norm(&opening).contains(&norm(&summary)) {
-        return html;
+    let opening = norm_ws(
+        &description_md
+            .lines()
+            .take_while(|l| !l.trim().starts_with("## "))
+            .map(strip_md)
+            .collect::<Vec<_>>()
+            .join(""),
+    );
+    let not_in_opening = |s: &String| !opening.contains(&norm_ws(s));
+    let opener = seo.opener.clone().filter(not_in_opening);
+    let summary = description_summary(description_md, seo).filter(not_in_opening);
+    let mut out = String::new();
+    for line in opener.iter().flat_map(|o| o.lines()).map(str::trim).filter(|l| !l.is_empty()) {
+        out.push_str(&format!("<p>{}</p>\n", escape_html(line)));
     }
-    format!("<p>{}</p>\n{}", escape_html(&summary), html)
+    if let Some(s) = summary {
+        out.push_str(&format!("<p>{}</p>\n", escape_html(&s)));
+    }
+    out + &markdown_to_shopify_html(description_md)
+}
+
+fn norm_ws(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// 純文字摘要：跳過「商品規格」段與小標本身（規格表開頭不是給人點的句子）
@@ -1052,6 +1062,7 @@ mod seo_tests {
             handle_keywords: Some("titanium-cup-300ml".into()),
             tags: vec!["鈦杯".into(), "露營".into()],
             image_titles: vec![],
+            opener: None,
         };
         let fields = build_shopify_61_fields_with_seo(
             "鈦杯", "", 1000.0, 0.3, &[], "https://example.com/item/1", &BTreeMap::new(), &seo,
@@ -1106,6 +1117,62 @@ mod seo_tests {
             "鈦杯", md, 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &ov, &seo,
         );
         assert!(!csv.contains("<p>摘要句。</p>"), "#3 覆寫時 Body 不加摘要（SEO 描述欄仍有）");
+    }
+
+    fn with_opener(opener: &str, summary: Option<&str>) -> SeoInputs {
+        SeoInputs { opener: Some(opener.into()), seo_description: summary.map(Into::into), ..Default::default() }
+    }
+
+    #[test]
+    fn opener_goes_before_summary() {
+        let md = "## 商品特色\n- 輕量好攜帶。";
+        let html = description_html_with_summary(md, &with_opener("情境句。賣點句。", Some("摘要句。")));
+        assert!(html.starts_with("<p>情境句。賣點句。</p>\n<p>摘要句。</p>\n<h3>商品特色</h3>"), "{html}");
+    }
+
+    #[test]
+    fn opener_is_escaped_and_split_by_line() {
+        let html = description_html_with_summary("## 商品特色\n- a", &with_opener("A<b>&C。\n\n第二行。", None));
+        assert!(html.starts_with("<p>A&lt;b&gt;&amp;C。</p>\n<p>第二行。</p>\n"), "{html}");
+    }
+
+    #[test]
+    fn opener_not_repeated_when_description_already_opens_with_it() {
+        let md = "情境句。賣點句。\n\n## 商品特色\n- 輕量好攜帶。";
+        let html = description_html_with_summary(md, &with_opener("情境句。 賣點句。", Some("摘要句。")));
+        assert_eq!(html.matches("情境句。").count(), 1, "{html}");
+        assert!(html.starts_with("<p>摘要句。</p>\n"), "摘要照舊加：{html}");
+    }
+
+    // P52spec r1 質詢 1：開場白和摘要各自判斷
+    #[test]
+    fn opener_added_even_when_summary_is_none() {
+        let md = "## 商品規格\n- **重量**：100g";
+        let html = description_html_with_summary(md, &with_opener("情境句。", None));
+        assert!(html.starts_with("<p>情境句。</p>\n<h3>商品規格</h3>"), "{html}");
+    }
+
+    #[test]
+    fn opener_added_when_description_already_has_summary() {
+        let md = "摘要句。\n\n## 商品特色\n- 輕量好攜帶。";
+        let html = description_html_with_summary(md, &with_opener("情境句。", Some("摘要句。")));
+        assert!(html.starts_with("<p>情境句。</p>\n<p>摘要句。</p>\n<h3>商品特色</h3>"), "{html}");
+        assert_eq!(html.matches("摘要句。").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn override_drops_opener_too() {
+        let md = "## 商品特色\n- 輕量好攜帶。";
+        let mut ov = BTreeMap::new();
+        ov.insert(3, "自訂描述".to_owned());
+        let csv = build_shopify_official_csv_with_seo(
+            "鈦杯", md, 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &ov, &with_opener("情境句。", None),
+        );
+        assert!(!csv.contains("情境句"), "#3 覆寫時不加開場白：{csv}");
+        let csv = build_shopify_official_csv_with_seo(
+            "鈦杯", md, 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &BTreeMap::new(), &with_opener("情境句。", None),
+        );
+        assert!(csv.contains("<p>情境句。</p>"), "沒覆寫時 CSV 有開場白");
     }
 
     #[test]

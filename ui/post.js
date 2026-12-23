@@ -45,6 +45,7 @@
     const v = await invoke("opener_save", { productKey: state.product_key, text });
     state.opener = { ...(state.opener || {}), edited: text.trim() !== "", stale: false, error: v.ok ? null : v.error };
     refreshOpenerUi(prefix, state);
+    window.App.refreshShopOpener();
     return v.ok;
   }
 
@@ -88,6 +89,7 @@
   function onOpenerGenerated(p) {
     setStatus(p.status);
     openerPending.delete(p.product_key);
+    window.App.refreshShopOpener();
     for (const [box, prefix] of [[X, "x"], [T, "t"]]) {
       const s = box.state;
       if (!box.open || !s || s.product_key !== p.product_key) continue;
