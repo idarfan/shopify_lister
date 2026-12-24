@@ -89,7 +89,7 @@ struct TempDb {
 impl TempDb {
     fn new(name: &str) -> Self {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("vendor_gate_{}_{}_{}", name, std::process::id(), nanos));
+        let dir = std::env::temp_dir().join(format!("vendor_gate_{}_{}_{}", name, crate::test_dirs::run_id(), nanos));
         std::fs::create_dir_all(&dir).unwrap();
         let conn = crate::db::open_db(&dir.join("t.db")).unwrap();
         TempDb { dir, conn: Some(conn) }

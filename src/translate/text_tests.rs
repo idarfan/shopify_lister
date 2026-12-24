@@ -203,7 +203,7 @@ async fn force_retranslates_and_keeps_old_draft_when_call_fails() {
 #[tokio::test]
 #[ignore = "真實呼叫 claude（wsl.exe），會用到 Pro 額度"]
 async fn p4_real_call_fixed_texts_all_draft() {
-    let db = std::env::temp_dir().join(format!("shopify_lister_p4_real_{}.db", std::process::id()));
+    let db = std::env::temp_dir().join(format!("shopify_lister_p4_real_{}.db", crate::test_dirs::run_id()));
     let _ = std::fs::remove_file(&db);
     let config = CliConfig::wsl_default();
     let job = job(ids(Some("ALUNA-XL"), Some("KBALCZ1")), false);

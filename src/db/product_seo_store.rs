@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn save_load_delete_roundtrip_and_old_db_without_seo() {
-        let dir = std::env::temp_dir().join(format!("seo_store_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("seo_store_test_{}", crate::test_dirs::run_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let conn = crate::db::open_db(&dir.join("t.db")).unwrap();
         // 舊資料沒有 product_seo 列：讀不到、不報錯
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn seo_inputs_carries_shop_opener() {
         use crate::db::opener_store::{save_generated, save_opener_edit};
-        let dir = std::env::temp_dir().join(format!("seo_opener_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("seo_opener_test_{}", crate::test_dirs::run_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let conn = crate::db::open_db(&dir.join("t.db")).unwrap();
         let key = "https://www.amazon.co.jp/dp/B0HFJBNHFL";

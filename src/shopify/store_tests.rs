@@ -17,7 +17,7 @@ fn empty_or_unsafe_handle_is_rejected_with_what_to_fill() {
 
 #[test]
 fn missing_file_writes_a_blank_template_and_asks_to_fill_it() {
-    let dir = std::env::temp_dir().join(format!("store_cfg_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("store_cfg_{}", crate::test_dirs::run_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let _ = std::fs::remove_file(dir.join(STORE_CONFIG_FILE));
     assert!(products_url_in(&dir).is_err());

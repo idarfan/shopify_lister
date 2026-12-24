@@ -99,7 +99,7 @@ async fn e2e_existing_tag_added_after_save() {
     product.shopify_field_overrides.insert(FIELD_TAGS, "測試標籤乙, 精選團購".to_owned());
     let new_url = new_product_url().expect("要先在 shopify_config.json 填商店代號");
     let config = CleanupConfig {
-        cache_dir: std::env::temp_dir().join(format!("shopify_lister_tags_{}", std::process::id())),
+        cache_dir: std::env::temp_dir().join(format!("shopify_lister_tags_{}", crate::test_dirs::run_id())),
         timing: cleanup::DEFAULT_TIMING,
         new_product_url: new_url.clone(),
     };
@@ -151,7 +151,7 @@ async fn e2e_handle_timing_with_images() {
     product.shopify_field_overrides.insert(FIELD_TAGS, "精選團購".to_owned());
     let new_url = new_product_url().expect("要先在 shopify_config.json 填商店代號");
     let config = CleanupConfig {
-        cache_dir: std::env::temp_dir().join(format!("shopify_lister_p41_{}", std::process::id())),
+        cache_dir: std::env::temp_dir().join(format!("shopify_lister_p41_{}", crate::test_dirs::run_id())),
         timing: cleanup::DEFAULT_TIMING,
         new_product_url: new_url.clone(),
     };
@@ -210,7 +210,7 @@ async fn e2e_existing_product_opened_from_search_is_not_written() {
     product.shopify_field_overrides.insert(FIELD_TAGS, "精選團購".to_owned());
     let new_url = new_product_url().expect("要先在 shopify_config.json 填商店代號");
     let config = CleanupConfig {
-        cache_dir: std::env::temp_dir().join(format!("shopify_lister_l1q1_{}", std::process::id())),
+        cache_dir: std::env::temp_dir().join(format!("shopify_lister_l1q1_{}", crate::test_dirs::run_id())),
         timing: cleanup::DEFAULT_TIMING,
         new_product_url: new_url.clone(),
     };

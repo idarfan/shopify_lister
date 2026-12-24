@@ -17,7 +17,7 @@ fn read_back_comparison_ignores_crlf_and_trailing_newline() {
 }
 
 fn temp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("xpost_img_{}_{}", name, std::process::id()));
+    let d = std::env::temp_dir().join(format!("xpost_img_{}_{}", name, crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

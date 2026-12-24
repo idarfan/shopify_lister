@@ -36,7 +36,7 @@ async fn scrape_e2e_cp518_gallery_aplus_description_weight() {
     assert_eq!(p.image_urls.len(), gallery.len() + aplus, "只有圖庫與 A+ 兩種來源");
     assert!(!p.image_urls.iter().any(|u| u.contains("/images/W/")), "不可留 AVIF 實驗路徑");
     // 下載後確認都是 Shopify 收的格式（不是 AVIF）
-    let dir = std::env::temp_dir().join(format!("shopify_lister_scrape_e2e_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("shopify_lister_scrape_e2e_{}", crate::test_dirs::run_id()));
     let images = download_images_to(&dir, &p.image_urls).await.expect("下載失敗");
     for img in &images {
         let path = img.result.as_ref().expect("單張下載失敗");

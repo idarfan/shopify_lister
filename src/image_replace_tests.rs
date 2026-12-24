@@ -6,7 +6,7 @@ use std::io::Cursor;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("p6_replace_{}_{}", name, std::process::id()));
+        let p = std::env::temp_dir().join(format!("p6_replace_{}_{}", name, crate::test_dirs::run_id()));
         std::fs::create_dir_all(p.join("image_store/B0TEST")).unwrap();
         Self(p)
     }

@@ -37,7 +37,7 @@ fn row(conn: &Connection, section: &str) -> SectionRow {
 struct TempDb(PathBuf);
 impl TempDb {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("p6_{}_{}.db", name, std::process::id()));
+        let path = std::env::temp_dir().join(format!("p6_{}_{}.db", name, crate::test_dirs::run_id()));
         let _ = std::fs::remove_file(&path);
         Self(path)
     }

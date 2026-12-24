@@ -223,7 +223,7 @@ fn p6_source_label_queries() {
 /// 別的連線正在寫入（例如背景翻譯）時，開 DB 要等它寫完，不能立刻回「database is locked」（0.5.2 實測錯誤）
 #[test]
 fn open_db_waits_for_other_writer() {
-    let dir = std::env::temp_dir().join(format!("busy_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("busy_{}", crate::test_dirs::run_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("products.db");
     let _ = std::fs::remove_file(&path);

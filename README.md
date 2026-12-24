@@ -32,6 +32,11 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-24 — 測試隔離：暫存路徑不再只靠 pid（T1，只動測試，不升版）
+
+- 測試的暫存資料夾／資料庫原本用 `<名稱>_<pid>`，沙盒的 PID namespace 會重用 pid，上一次留下的 `t.db` 讓新一次測試讀到舊資料而失敗（P1 r1 質詢 4，例：`seo_inputs_carries_shop_opener`）。
+- 新增測試專用的 `test_dirs::run_id()`（pid＋時間＋計數，每次呼叫都不同），25 個測試檔裡的暫存路徑改用它。程式本身用 pid 的 3 處（上傳暫存、OCR、X 附圖）不動。
+
 ### 2026-12-24 — v0.15.29：上架欄位修正 P1 廠商（審查 PASS，已安裝）
 
 - 包含 P1 廠商的全部改動（12-23 與 12-24 兩則）。安裝版實測：#04 顯示選項按鈕與擋下文字；廠商填「我的商店」或留空時，按建立會在狀態列擋下，不開 Shopify 網頁。

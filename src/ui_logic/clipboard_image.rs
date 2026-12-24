@@ -25,7 +25,7 @@ mod tests {
 
     #[test]
     fn rgba_has_four_bytes_per_pixel() {
-        let dir = std::env::temp_dir().join(format!("clip-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("clip-test-{}", crate::test_dirs::run_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.png");
         image::RgbImage::from_pixel(3, 2, image::Rgb([10, 20, 30])).save(&path).unwrap();
@@ -40,7 +40,7 @@ mod tests {
     #[test]
     fn rotated_photo_is_copied_upright() {
         use crate::image_upright::test_exif::{is_red, save_jpeg};
-        let dir = std::env::temp_dir().join(format!("clip-exif-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("clip-exif-{}", crate::test_dirs::run_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.jpg");
         save_jpeg(&path, 400, 100, 6);
@@ -54,7 +54,7 @@ mod tests {
     #[test]
     #[ignore = "實機：會改寫系統剪貼簿"]
     fn copy_then_read_back_from_system_clipboard() {
-        let dir = std::env::temp_dir().join(format!("clip-live-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("clip-live-{}", crate::test_dirs::run_id()));
         std::fs::create_dir_all(&dir).unwrap();
         // CLIP_FILE＝改用指定的實際圖檔（審查 r2：用商品圖驗證）
         let path = match std::env::var("CLIP_FILE") {

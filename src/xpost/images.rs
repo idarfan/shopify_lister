@@ -66,7 +66,7 @@ mod tests {
     /// P43：壓縮附圖會重新編碼、不帶 EXIF，要先轉正，貼到 X／Threads 才不會躺著
     #[test]
     fn compressed_photo_is_turned_upright() {
-        let root = std::env::temp_dir().join(format!("xpost_images_exif_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("xpost_images_exif_{}", crate::test_dirs::run_id()));
         std::fs::create_dir_all(&root).unwrap();
         let src = root.join("in.jpg");
         save_jpeg(&src, 400, 100, 6);
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn small_file_is_passed_through() {
-        let root = std::env::temp_dir().join(format!("xpost_images_pass_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("xpost_images_pass_{}", crate::test_dirs::run_id()));
         std::fs::create_dir_all(&root).unwrap();
         let src = root.join("in.jpg");
         save_jpeg(&src, 40, 10, 6);

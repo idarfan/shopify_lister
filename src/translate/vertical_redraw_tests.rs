@@ -34,7 +34,7 @@ fn write_original(dir: &Path) -> String {
 }
 
 fn setup(name: &str) -> (Connection, StoredImage, String) {
-    let dir = std::env::temp_dir().join(format!("p11_{}_{}", name, std::process::id()));
+    let dir = std::env::temp_dir().join(format!("p11_{}_{}", name, crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&dir);
     let original = write_original(&dir);
     let conn = open_db(Path::new(":memory:")).unwrap();

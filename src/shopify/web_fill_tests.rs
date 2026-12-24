@@ -212,7 +212,7 @@ async fn serve_numbered_images() -> (crate::test_http::TestServer, Vec<String>) 
 /// 測試用清理設定：待清理清單放暫存目錄，等待時間縮短
 fn test_cleanup_config() -> CleanupConfig {
     CleanupConfig {
-        cache_dir: std::env::temp_dir().join(format!("shopify_lister_s2b_{}", std::process::id())),
+        cache_dir: std::env::temp_dir().join(format!("shopify_lister_s2b_{}", crate::test_dirs::run_id())),
         timing: CleanupTiming {
             settle: Duration::from_secs(3),
             recheck: Duration::from_secs(5),
@@ -377,7 +377,7 @@ fn tab_state_is_editing_only_on_new_product_page() {
 #[tokio::test]
 async fn pending_list_add_replace_remove() {
     use cleanup::{add_pending, keep_pending_only, pending_path, PendingUpload};
-    let dir = std::env::temp_dir().join(format!("shopify_lister_pending_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("shopify_lister_pending_{}", crate::test_dirs::run_id()));
     let path = pending_path(&dir);
     let entry = |t: &str, ids: &[&str]| PendingUpload {
         target_id: t.to_owned(),
@@ -621,7 +621,7 @@ fn payload_vendor_type_tags_from_61_with_override() {
 #[test]
 fn stage_renamed_copies_with_handle_names() {
     use images::stage_renamed;
-    let dir = std::env::temp_dir().join(format!("seo_stage_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("seo_stage_{}", crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let a = dir.join("01_hash.jpg");
@@ -665,7 +665,7 @@ fn e2e_stage_real_images_from_env() {
 #[test]
 fn stage_renamed_pads_non_square_images_and_leaves_originals() {
     use images::stage_renamed;
-    let dir = std::env::temp_dir().join(format!("seo_stage_pad_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("seo_stage_pad_{}", crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let tall = dir.join("07_hash.jpg");

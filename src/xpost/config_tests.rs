@@ -1,7 +1,7 @@
 use super::config::*;
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("xpost_cfg_{}_{}", name, std::process::id()));
+    let d = std::env::temp_dir().join(format!("xpost_cfg_{}_{}", name, crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

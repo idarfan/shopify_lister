@@ -45,7 +45,7 @@ mod tests {
 
     #[tokio::test]
     async fn stores_files_and_rows_once_and_reports_failures() {
-        let root = std::env::temp_dir().join(format!("shopify_lister_p5_store_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("shopify_lister_p5_store_{}", crate::test_dirs::run_id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let routes = HashMap::from([

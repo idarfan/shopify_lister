@@ -94,7 +94,7 @@ fn sha_of(path: &str) -> String {
 
 #[test]
 fn build_edit_rerender_and_listing_replacement() {
-    let dir = std::env::temp_dir().join(format!("p6b_retext_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("p6b_retext_{}", crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (original, original_sha) = write_original(&dir);
     let conn = open_db(Path::new(":memory:")).unwrap();
@@ -168,7 +168,7 @@ fn build_edit_rerender_and_listing_replacement() {
 
 #[test]
 fn overflow_is_an_issue_and_remove_old_only_touches_retext_dir() {
-    let dir = std::env::temp_dir().join(format!("p6b_overflow_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("p6b_overflow_{}", crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (original, _) = write_original(&dir);
     let conn = open_db(Path::new(":memory:")).unwrap();
@@ -213,7 +213,7 @@ fn ocr_real_windows() {
 /// 那段不擋送出、不列提醒、不併入；恢復後重新換上；全部取消就沒有換字圖（上架用原圖）
 #[test]
 fn keep_original_block_leaves_its_region_untouched() {
-    let dir = std::env::temp_dir().join(format!("p6b_keep_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("p6b_keep_{}", crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (original, original_sha) = write_original(&dir);
     let conn = open_db(Path::new(":memory:")).unwrap();
@@ -274,7 +274,7 @@ fn keep_original_block_leaves_its_region_untouched() {
 /// 使用者按「確認」接受譯文：驗證 error 不擋送出；改了譯文就失效；可取消確認
 #[test]
 fn accept_block_clears_validation_issue_until_edited() {
-    let dir = std::env::temp_dir().join(format!("p6b_accept_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("p6b_accept_{}", crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (original, _) = write_original(&dir);
     let conn = open_db(Path::new(":memory:")).unwrap();
@@ -418,7 +418,7 @@ fn unit_after_a_number_that_ocr_missed_is_carried() {
 /// 審查 P21 r1 問題 1：裁切重跑 OCR 失敗時，重畫照舊用大約範圍完成，不標成已跑過（下次再試）
 #[test]
 fn redraw_completes_when_region_ocr_fails() {
-    let dir = std::env::temp_dir().join(format!("p21_region_fail_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("p21_region_fail_{}", crate::test_dirs::run_id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (original, _) = write_original(&dir);
     let conn = open_db(Path::new(":memory:")).unwrap();

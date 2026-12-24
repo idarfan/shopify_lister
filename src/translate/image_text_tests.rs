@@ -215,7 +215,7 @@ async fn auth_error_stops_remaining_images() {
 async fn p5_real_call_long_image() {
     let image = std::path::absolute("p5_long.png").unwrap();
     let mtime = std::fs::metadata(&image).expect("工作目錄要有 p5_long.png").modified().unwrap();
-    let db = std::env::temp_dir().join(format!("shopify_lister_p5_real_{}.db", std::process::id()));
+    let db = std::env::temp_dir().join(format!("shopify_lister_p5_real_{}.db", crate::test_dirs::run_id()));
     let _ = std::fs::remove_file(&db);
     let url = "https://m.media-amazon.com/images/I/p5long.png".to_owned();
     {

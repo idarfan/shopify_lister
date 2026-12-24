@@ -103,7 +103,7 @@ fn status_message_lists_failed_fields() {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("shopify_lister_s3_{}_{}", tag, std::process::id()));
+    let dir = std::env::temp_dir().join(format!("shopify_lister_s3_{}_{}", tag, crate::test_dirs::run_id()));
     std::fs::remove_dir_all(&dir).ok();
     dir
 }

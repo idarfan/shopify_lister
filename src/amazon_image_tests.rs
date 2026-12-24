@@ -7,7 +7,7 @@ fn temp_cache_dir(name: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!("shopify_lister_{}_{}_{}", name, std::process::id(), nanos))
+    std::env::temp_dir().join(format!("shopify_lister_{}_{}_{}", name, crate::test_dirs::run_id(), nanos))
 }
 
 #[test]

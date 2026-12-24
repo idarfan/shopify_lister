@@ -18,7 +18,7 @@ pub(crate) struct Sandbox {
 
 impl Sandbox {
     pub(crate) fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("shopify_lister_p3_{}_{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!("shopify_lister_p3_{}_{}", name, crate::test_dirs::run_id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         Self { root }

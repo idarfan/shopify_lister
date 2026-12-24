@@ -19,6 +19,8 @@ pub mod review;
 pub mod shopify;
 pub mod source_site;
 #[cfg(test)]
+mod test_dirs;
+#[cfg(test)]
 mod test_http;
 pub mod translate;
 pub mod ui_logic;

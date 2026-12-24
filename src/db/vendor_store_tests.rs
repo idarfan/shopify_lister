@@ -1,7 +1,7 @@
 use super::*;
 
 fn fresh_db(name: &str) -> Connection {
-    let dir = std::env::temp_dir().join(format!("vendor_store_{}_{}", name, std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vendor_store_{}_{}", name, crate::test_dirs::run_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("t.db");
     let _ = std::fs::remove_file(&path);
