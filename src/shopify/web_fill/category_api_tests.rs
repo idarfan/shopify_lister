@@ -90,3 +90,15 @@ async fn e2e_delete_p2_draft() {
         println!("file {id}: {:?}", api.file_use(id).await);
     }
 }
+
+#[test]
+fn set_draft_reply_checked_for_errors_product_and_status() {
+    let ok = json!({"data": {"productUpdate": {"product": {"id": PID, "status": "DRAFT"}, "userErrors": []}}});
+    assert!(parse_set_draft(&ok, PID).is_ok());
+    let err = json!({"data": {"productUpdate": {"product": null, "userErrors": [{"field": ["status"], "message": "不可"}]}}});
+    assert!(parse_set_draft(&err, PID).unwrap_err().to_string().contains("不可"));
+    let still_active = json!({"data": {"productUpdate": {"product": {"id": PID, "status": "ACTIVE"}, "userErrors": []}}});
+    assert!(parse_set_draft(&still_active, PID).is_err(), "回傳不是 DRAFT 不算成功");
+    let other = json!({"data": {"productUpdate": {"product": {"id": "gid://shopify/Product/2", "status": "DRAFT"}, "userErrors": []}}});
+    assert!(parse_set_draft(&other, PID).is_err(), "改到別件不算成功");
+}

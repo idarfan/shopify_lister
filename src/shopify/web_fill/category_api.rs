@@ -35,6 +35,39 @@ impl AdminApi {
         let body = self.graphql(q, json!({ "id": product_gid })).await?;
         parse_product_category(&body)
     }
+
+    /// 讀回商品狀態（ACTIVE／DRAFT／ARCHIVED／UNLISTED）
+    pub async fn product_status(&self, product_gid: &str) -> Result<String> {
+        let body = self.graphql("query($id: ID!) { product(id: $id) { status } }", json!({ "id": product_gid })).await?;
+        body.pointer("/data/product/status")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("讀不到商品狀態（商品不存在或回應格式不符）：{}", body))
+    }
+
+    /// P2 審查 r1 質詢 2：頁面狀態沒改成草稿時，存好後改回草稿（只帶 id 與 status）
+    pub async fn set_product_draft(&self, product_gid: &str) -> Result<()> {
+        let q = "mutation($p: ProductUpdateInput!) { productUpdate(product: $p) { product { id status } userErrors { field message } } }";
+        let body = self.graphql(q, json!({ "p": { "id": product_gid, "status": "DRAFT" } })).await?;
+        parse_set_draft(&body, product_gid)
+    }
+}
+
+/// 改回草稿的回應：有 userErrors、改到別件、或回傳狀態不是 DRAFT 都算失敗
+pub(crate) fn parse_set_draft(body: &Value, product_gid: &str) -> Result<()> {
+    let errors: Vec<&str> = body
+        .pointer("/data/productUpdate/userErrors")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|e| e["message"].as_str()).collect())
+        .unwrap_or_default();
+    if !errors.is_empty() {
+        return Err(anyhow!("Shopify 拒絕改成草稿：{}", errors.join("；")));
+    }
+    let p = body.pointer("/data/productUpdate/product");
+    match p.map(|p| (p["id"].as_str(), p["status"].as_str())) {
+        Some((Some(id), Some("DRAFT"))) if id == product_gid => Ok(()),
+        _ => Err(anyhow!("改成草稿沒有成功（回應：{}）", body)),
+    }
 }
 
 /// 搜尋結果；格式不符報錯（不可當成查到 0 筆）

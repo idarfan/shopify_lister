@@ -92,12 +92,13 @@ fn status_message_lists_failed_fields() {
             field("標題", true, ""),
             field("重量", false, "商品重量未知（0 kg），未填寫"),
             field("圖片", true, ""),
+            field("狀態", true, "狀態：草稿"),
             field(CLEANUP_FIELD, false, "缺少環境變數"),
         ],
     };
     assert_eq!(
         report.status_message(),
-        "⚠️ 已填好 2 欄，請到 Chrome 分頁檢查後按儲存；失敗 2 欄：\
+        "⚠️ 已填好 3 欄，請到 Chrome 分頁檢查後按儲存；失敗 2 欄：\
          重量（商品重量未知（0 kg），未填寫）、圖片清理（缺少環境變數）"
     );
 }
@@ -215,4 +216,20 @@ fn payload_always_asks_for_draft_status() {
     let (p, _) = build_fill_payload(&sample_product());
     assert_eq!(p.status.as_deref(), Some("DRAFT"));
     assert_eq!(STATUS_DRAFT, "DRAFT", "和頁面狀態選單的 option value 相同（evidence/listing-fields-P2/status-draft-probe.txt）");
+}
+
+fn status_row(name: &str, ok: bool) -> FieldFillResult {
+    field(name, ok, if ok { "狀態：草稿" } else { "改成「草稿」沒有成功" })
+}
+
+#[test]
+fn status_failure_is_put_first_in_report() {
+    // P2 r1 質詢 2：狀態沒改成草稿，警告放在最前面
+    let failed = FillReport { fields: vec![status_row("標題", true), status_row("狀態", false)] };
+    let msg = failed.status_message();
+    assert!(msg.starts_with(MSG_STATUS_NOT_DRAFT), "{msg}");
+    let ok = FillReport { fields: vec![status_row("狀態", true), FieldFillResult { field: "標籤".into(), ok: false, detail: "x".into() }] };
+    assert!(!ok.status_message().contains("⛔"), "狀態成功就不出現");
+    assert!(status_set_to_draft(&ok.fields));
+    assert!(!status_set_to_draft(&[status_row("標題", true)]), "沒有狀態那一欄也算沒改成");
 }

@@ -575,7 +575,8 @@ pub fn build_shopify_61_fields_with_seo(
         ("1. 基本識別與內容", "Title (商品標題)", title.trim().to_string(), true),
         ("1. 基本識別與內容", "Body (HTML 描述)", if body_html.is_empty() { "（空）".to_string() } else { format!("已轉 HTML（{} 字元）", body_html.len()) }, true),
         ("1. 基本識別與內容", "Vendor (廠商/品牌)", brand.clone(), !brand.is_empty()),
-        // P2：只填使用者確認的類別短 ID（CSV 可填類別 ID）；沒選留空，不再填「一般商品」
+        // P2：只填使用者確認的類別短 ID（CSV 可填類別 ID：help.shopify.com/en/manual/products/details/product-category；
+        // 實際匯入測試排在 P4）；沒選留空，不再填「一般商品」
         ("1. 基本識別與內容", "Product Category (標準類別)", category_id.clone(), !category_id.is_empty()),
         // 類型預設留空（2026-12-03 裁示）；標籤用翻譯產出（SEO-2），無產出留空不自動產
         ("1. 基本識別與內容", "Type (自訂商品類型)", String::new(), false),

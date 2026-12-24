@@ -26,7 +26,8 @@ pub struct Category {
 }
 
 impl Category {
-    /// CSV「產品類別」欄用的短 ID（Shopify 說明：CSV 可填完整路徑或類別 ID）
+    /// CSV「產品類別」欄用的短 ID（Shopify 說明：CSV 可填完整路徑或類別 ID，
+    /// https://help.shopify.com/en/manual/products/details/product-category ；實際匯入測試排在 P4，使用者 12-24 裁示）
     pub fn short_id(&self) -> &str {
         short_id(&self.id).unwrap_or("")
     }

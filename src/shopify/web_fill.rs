@@ -116,7 +116,9 @@ impl FillReport {
             .iter()
             .map(|f| format!("{}（{}）", f.field, f.detail))
             .collect();
-        format!("⚠️ {}；失敗 {} 欄：{}", head, failed.len(), list.join("、"))
+        // P2 r1 質詢 2：狀態沒改成草稿放最前面（照樣按儲存會變成買家看得到的啟用商品）
+        let warn = if status_set_to_draft(&self.fields) { "" } else { MSG_STATUS_NOT_DRAFT };
+        format!("{}⚠️ {}；失敗 {} 欄：{}", warn, head, failed.len(), list.join("、"))
     }
 }
 
@@ -174,6 +176,15 @@ const FIELD_SEO_TITLE: usize = 44;
 const FIELD_SEO_DESC: usize = 45;
 /// 建立時的商品狀態（P2：草稿；值是頁面上狀態選單的 option value）
 const STATUS_DRAFT: &str = "DRAFT";
+/// FILL_JS 回報狀態那一欄的名稱
+const STATUS_FIELD: &str = "狀態";
+/// 狀態沒改成草稿時放在填寫結果最前面
+const MSG_STATUS_NOT_DRAFT: &str = "⛔ 狀態沒改成草稿：按儲存前請先在 Shopify 頁面把狀態改成「草稿」（存好後程式也會用 API 改回草稿）。";
+
+/// 填寫結果裡「狀態」那一欄成功了沒（沒有這一欄也算沒成功）
+fn status_set_to_draft(fields: &[FieldFillResult]) -> bool {
+    fields.iter().any(|f| f.field == STATUS_FIELD && f.ok)
+}
 
 /// 這件商品的 SEO 輸入：product_seo 翻譯產出＋圖片「標題」譯文（讀不到走備援，不擋填寫）
 fn seo_inputs(product: &ListedProduct) -> SeoInputs {
@@ -544,7 +555,9 @@ async fn fill_page(
         Err(e) => fields.push(failed_field("SEO", &format!("SEO 區塊填寫失敗：{:#}", e))),
     }
     // P2：每次都盯儲存（要記商品 ID）；既有標籤與使用者確認的類別也在存好後用 Admin API 補
-    let job = tag_patch::Job { tags: manual_tags, category: seo_in.category.clone(), listed_id: product.id.clone() };
+    // P2 r1 質詢 2：頁面狀態沒改成草稿，存好後用 Admin API 改回草稿
+    let ensure_draft = !status_set_to_draft(&fields);
+    let job = tag_patch::Job { tags: manual_tags, category: seo_in.category.clone(), listed_id: product.id.clone(), ensure_draft };
     let target = tag_patch::Target { handle: handle.clone(), started };
     let tag_patch = Some(tag_patch::spawn(page.clone(), config.new_product_url.clone(), job, target));
     let Some(upload) = upload else {

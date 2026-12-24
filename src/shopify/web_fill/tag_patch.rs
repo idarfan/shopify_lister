@@ -144,17 +144,48 @@ pub(super) struct Job {
     pub category: Option<Category>,
     /// 本機 `listed_products.id`，存商品 ID 用
     pub listed_id: String,
+    /// 頁面上的狀態沒改成草稿（P2 r1 質詢 2）：存好後用 Admin API 改回草稿
+    pub ensure_draft: bool,
 }
 
-/// 類別的狀態列文字（沿用標籤的結果種類；Added＝寫入且讀回 ID 相同）
-pub(super) fn category_message(outcome: &PatchOutcome, cat: &Category) -> String {
-    let name = &cat.full_name;
+/// 沒儲存時商品 ID 那一行（P2 r1 問題 2：不可讓狀態列變成空白）
+pub(super) fn product_id_not_saved(outcome: &PatchOutcome) -> String {
     match outcome {
-        PatchOutcome::Added => format!("✅ 已用 Admin API 寫入類別：{}（讀回 ID 相同）", name),
+        PatchOutcome::TimedOut => "30 分鐘內沒有偵測到儲存，商品 ID 沒記下".to_owned(),
+        PatchOutcome::NotSaved(why) => format!("商品沒有儲存（{}），商品 ID 沒記下", why),
+        PatchOutcome::WrongProduct(why) => format!("分頁上的不是這次填的商品（{}），商品 ID 沒記下", why),
+        PatchOutcome::Failed(e) => format!("⚠️ 存好後的處理失敗（{}），商品 ID 沒記下", e),
+        PatchOutcome::Added => String::new(),
+    }
+}
+
+/// 改回草稿的結果文字
+pub(super) fn draft_message(result: &Result<(), String>) -> String {
+    match result {
+        Ok(()) => "⚠️ 頁面上的狀態沒改成草稿，存好後已用 Admin API 改回草稿（讀回 DRAFT）".to_owned(),
+        Err(e) => format!("⛔ 頁面上的狀態沒改成草稿，用 Admin API 改回草稿也失敗（{}）：商品可能是啟用狀態，請馬上到後台改成草稿", e),
+    }
+}
+
+/// 寫入前 Shopify 上的類別（P2 r1 問題 1：證明類別是被 API 改過去的）
+pub(super) fn before_text(before: Option<&str>) -> String {
+    match before {
+        Some(id) => format!("寫入前商店上是 {}", crate::category::short_id(id).unwrap_or(id)),
+        None => "寫入前商店上沒有類別".to_owned(),
+    }
+}
+
+/// 類別的狀態列文字（沿用標籤的結果種類；Added＝寫入且讀回 ID 相同）。
+/// `before`：寫入前讀到的類別（外層 None＝沒讀到，例如沒儲存）
+pub(super) fn category_message(outcome: &PatchOutcome, cat: &Category, before: Option<Option<&str>>) -> String {
+    let name = &cat.full_name;
+    let was = before.map(|b| format!("；{}", before_text(b))).unwrap_or_default();
+    match outcome {
+        PatchOutcome::Added => format!("✅ 已用 Admin API 寫入類別：{}（{}，讀回 ID 相同{}）", name, cat.short_id(), was),
         PatchOutcome::TimedOut => format!("⚠️ 30 分鐘內沒有偵測到儲存，類別沒有寫入，請到後台手動選：{}", name),
         PatchOutcome::NotSaved(why) => format!("商品沒有儲存（{}），類別（{}）不寫", why, name),
         PatchOutcome::WrongProduct(why) => format!("⚠️ 分頁上的不是這次填的商品（{}），類別不寫，請手動選：{}", why, name),
-        PatchOutcome::Failed(e) => format!("⚠️ 寫入類別失敗（{}），請到後台手動選：{}", e, name),
+        PatchOutcome::Failed(e) => format!("⚠️ 寫入類別失敗（{}{}），請到後台手動選：{}", e, was, name),
     }
 }
 
@@ -187,18 +218,37 @@ async fn add_tags(api: &AdminApi, gid: &str, tags: &[String]) -> PatchOutcome {
     }
 }
 
-async fn set_category(api: &AdminApi, gid: &str, cat: &Category) -> PatchOutcome {
+/// 寫類別：先讀寫入前的類別，寫入，再讀回比對。回傳結果與寫入前的類別（外層 None＝寫入前就讀失敗）
+async fn set_category(api: &AdminApi, gid: &str, cat: &Category) -> (PatchOutcome, Option<Option<String>>) {
+    let before = match api.product_category(gid).await {
+        Ok(v) => v,
+        Err(e) => return (PatchOutcome::Failed(format!("寫入前讀類別失敗：{:#}", e)), None),
+    };
     let written = match api.set_product_category(gid, &cat.id).await {
         Ok(id) => id,
-        Err(e) => return PatchOutcome::Failed(format!("{:#}", e)),
+        Err(e) => return (PatchOutcome::Failed(format!("{:#}", e)), Some(before)),
     };
     let read_back = match api.product_category(gid).await {
         Ok(v) => v,
-        Err(e) => return PatchOutcome::Failed(format!("寫入後讀回失敗：{:#}", e)),
+        Err(e) => return (PatchOutcome::Failed(format!("寫入後讀回失敗：{:#}", e)), Some(before)),
     };
-    match check_category_read_back(&cat.id, &written, read_back.as_deref()) {
+    let outcome = match check_category_read_back(&cat.id, &written, read_back.as_deref()) {
         Ok(()) => PatchOutcome::Added,
         Err(why) => PatchOutcome::Failed(why),
+    };
+    (outcome, Some(before))
+}
+
+/// 頁面狀態沒改成草稿時：讀狀態，不是草稿就改回草稿並讀回確認
+async fn ensure_draft(api: &AdminApi, gid: &str) -> Result<(), String> {
+    let now = api.product_status(gid).await.map_err(|e| format!("讀狀態失敗：{:#}", e))?;
+    if now != "DRAFT" {
+        api.set_product_draft(gid).await.map_err(|e| format!("{:#}", e))?;
+    }
+    match api.product_status(gid).await {
+        Ok(s) if s == "DRAFT" => Ok(()),
+        Ok(s) => Err(format!("讀回狀態是 {}", s)),
+        Err(e) => Err(format!("讀回狀態失敗：{:#}", e)),
     }
 }
 
@@ -213,14 +263,17 @@ fn remember_product_id(listed_id: &str, gid: &str) -> String {
     }
 }
 
-/// 每個部分（標籤、類別）同一個結果時的文字
+/// 沒做成（沒儲存、逾時、不是這件、失敗）時的狀態列各行：商品 ID 一定有一行，標籤、類別有才列
 pub(super) fn part_messages(outcome: &PatchOutcome, job: &Job) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = vec![product_id_not_saved(outcome)];
+    if job.ensure_draft {
+        out.push("⛔ 頁面上的狀態沒改成草稿；若已儲存，請到後台確認商品是草稿".to_owned());
+    }
     if !job.tags.is_empty() {
         out.push(message(outcome, &job.tags));
     }
     if let Some(cat) = &job.category {
-        out.push(category_message(outcome, cat));
+        out.push(category_message(outcome, cat, None));
     }
     out
 }
@@ -232,16 +285,18 @@ async fn after_saved(gid: &str, job: &Job, target: &Target) -> Vec<String> {
     };
     // P41：handle 晚一步才寫入時多等一下（最多 HANDLE_SETTLE_WAIT），早建立的商品照舊不等、不寫
     if let Err(outcome) = settle_identity(|| api.product_identity(gid), target, HANDLE_POLL, HANDLE_SETTLE_WAIT).await {
-        let mut out = part_messages(&outcome, job);
-        out.push(format!("商品 ID 不記（{}）", gid));
-        return out;
+        return part_messages(&outcome, job);
     }
     let mut out = vec![remember_product_id(&job.listed_id, gid)];
+    if job.ensure_draft {
+        out.push(draft_message(&ensure_draft(&api, gid).await));
+    }
     if !job.tags.is_empty() {
         out.push(message(&add_tags(&api, gid, &job.tags).await, &job.tags));
     }
     if let Some(cat) = &job.category {
-        out.push(category_message(&set_category(&api, gid, cat).await, cat));
+        let (outcome, before) = set_category(&api, gid, cat).await;
+        out.push(category_message(&outcome, cat, before.as_ref().map(|b| b.as_deref())));
     }
     out
 }

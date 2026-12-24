@@ -35,9 +35,9 @@ pub async fn create_by_web_fill(
         .await
         .map_err(|e| format!("{:#}", e))?;
     if let Some(later) = done.later {
-        // 既有標籤：使用者存好後由 Admin API 補上，結果另外送到狀態列（使用者裁示 12-17）
+        // 存好後的背景工作（記商品 ID、改回草稿、補既有標籤、寫類別），結果另外送到狀態列（使用者裁示 12-17、P2）
         tokio::spawn(async move {
-            let text = later.await.unwrap_or_else(|e| format!("⚠️ 補既有標籤的背景工作中斷：{}", e));
+            let text = later.await.unwrap_or_else(|e| format!("⚠️ 存好後的背景工作（記商品 ID、補既有標籤、寫類別）中斷：{}", e));
             let _ = later_tx.send(WorkerMsg::Status(text));
         });
     }

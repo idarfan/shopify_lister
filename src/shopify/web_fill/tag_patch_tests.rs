@@ -172,19 +172,58 @@ fn category_messages_name_the_full_path_for_every_outcome() {
         PatchOutcome::WrongProduct("網址代碼是 jp-x".into()),
         PatchOutcome::Failed("HTTP 503".into()),
     ] {
-        let m = category_message(&o, &c);
+        let m = category_message(&o, &c, None);
         assert!(m.contains(&c.full_name), "{m}");
     }
-    assert!(category_message(&PatchOutcome::Added, &c).contains("讀回 ID 相同"));
-    assert!(category_message(&PatchOutcome::Failed("HTTP 503".into()), &c).contains("手動選"));
+    assert!(category_message(&PatchOutcome::Added, &c, None).contains("讀回 ID 相同"));
+    assert!(category_message(&PatchOutcome::Failed("HTTP 503".into()), &c, None).contains("手動選"));
 }
 
 #[test]
 fn part_messages_only_for_parts_that_exist() {
-    let none = Job { tags: vec![], category: None, listed_id: "p1".into() };
-    assert!(part_messages(&PatchOutcome::TimedOut, &none).is_empty(), "沒標籤沒類別就只記商品 ID");
-    let both = Job { tags: tags(&["精選團購"]), category: Some(lamp()), listed_id: "p1".into() };
+    let none = Job { tags: vec![], category: None, listed_id: "p1".into(), ensure_draft: false };
+    // P2 r1 問題 2：沒標籤沒類別也一定有商品 ID 那一行，狀態列不會變空白
+    assert_eq!(part_messages(&PatchOutcome::TimedOut, &none), vec!["30 分鐘內沒有偵測到儲存，商品 ID 沒記下".to_owned()]);
+    let both = Job { tags: tags(&["精選團購"]), category: Some(lamp()), listed_id: "p1".into(), ensure_draft: false };
     let m = part_messages(&PatchOutcome::TimedOut, &both);
-    assert_eq!(m.len(), 2);
-    assert!(m[0].contains("精選團購") && m[1].contains("露營燈具"));
+    assert_eq!(m.len(), 3);
+    assert!(m[0].contains("商品 ID 沒記下") && m[1].contains("精選團購") && m[2].contains("露營燈具"));
+}
+
+#[test]
+fn not_saved_always_says_product_id_not_recorded() {
+    for o in [
+        PatchOutcome::TimedOut,
+        PatchOutcome::NotSaved("回到商品列表（捨棄）".into()),
+        PatchOutcome::WrongProduct("網址代碼是 jp-x".into()),
+        PatchOutcome::Failed("未設定環境變數".into()),
+    ] {
+        let line = product_id_not_saved(&o);
+        assert!(line.contains("商品 ID 沒記下"), "{line}");
+        let job = Job { tags: vec![], category: None, listed_id: "p1".into(), ensure_draft: false };
+        assert!(!part_messages(&o, &job).join("；").is_empty(), "狀態列不可送空字串");
+    }
+    assert!(product_id_not_saved(&PatchOutcome::NotSaved("分頁已關閉".into())).contains("分頁已關閉"));
+}
+
+#[test]
+fn category_message_shows_value_before_write() {
+    let c = lamp();
+    let changed = category_message(&PatchOutcome::Added, &c, Some(Some("gid://shopify/TaxonomyCategory/hb-3-12-17-1")));
+    assert!(changed.contains("寫入前商店上是 hb-3-12-17-1") && changed.contains("sg-4-2-3"), "{changed}");
+    let empty = category_message(&PatchOutcome::Added, &c, Some(None));
+    assert!(empty.contains("寫入前商店上沒有類別"), "{empty}");
+    let failed = category_message(&PatchOutcome::Failed("HTTP 503".into()), &c, Some(Some("gid://shopify/TaxonomyCategory/hb-3-12-17-1")));
+    assert!(failed.contains("HTTP 503") && failed.contains("寫入前"), "{failed}");
+    assert!(!category_message(&PatchOutcome::TimedOut, &c, None).contains("寫入前"), "沒讀到就不提");
+}
+
+#[test]
+fn draft_messages_and_unsaved_warning_when_page_status_failed() {
+    assert!(draft_message(&Ok(())).contains("已用 Admin API 改回草稿"));
+    let bad = draft_message(&Err("HTTP 503".into()));
+    assert!(bad.starts_with("⛔") && bad.contains("HTTP 503") && bad.contains("改成草稿"), "{bad}");
+    let job = Job { tags: vec![], category: None, listed_id: "p1".into(), ensure_draft: true };
+    let m = part_messages(&PatchOutcome::NotSaved("分頁已關閉".into()), &job);
+    assert!(m.iter().any(|l| l.starts_with("⛔") && l.contains("草稿")), "{m:?}");
 }
