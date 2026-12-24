@@ -33,6 +33,7 @@ mod category_api;
 mod cleanup;
 mod file_ids;
 mod images;
+mod media_order;
 mod square_pad;
 mod tag_patch;
 

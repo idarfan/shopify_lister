@@ -402,9 +402,12 @@ async (payload) => {
     ) || null;
   // 2026-12-17 版面：每欄的搜尋框各在自己的 s-internal-single-picker／multi-picker 裡；
   // 選項只在這個範圍找（「精選團購」同時是類型的選項，不限範圍會點到類型那邊）
+  // U1（12-24 實測）：標籤搜尋框到 s-internal-multi-picker 要爬 7 層，原本只爬 6 層找不到，
+  // 退回整頁找就點到類別欄的「電動牙刷」按鈕；放寬到 PICKER_CLIMB_MAX，找不到就直接回報失敗
+  const PICKER_CLIMB_MAX = 20;
   const pickerOf = (host) => {
     let node = host;
-    for (let i = 0; node && i < 6; i++) {
+    for (let i = 0; node && i < PICKER_CLIMB_MAX; i++) {
       if (/^S-INTERNAL-(SINGLE|MULTI)-PICKER$/.test(node.tagName)) return node;
       node = node.parentElement || (node.getRootNode && node.getRootNode().host);
     }
@@ -476,8 +479,14 @@ async (payload) => {
         return { ok: false, detail: "點了「" + label + "」但搜尋框未出現" };
       }
     }
+    const picker = pickerOf(box);
+    if (!picker) {
+      // 不在整頁找：會點到別欄（類別、類型）同名的按鈕或選項
+      pressEscape(box);
+      return { ok: false, detail: "找不到「" + label + "」的選項清單，沒有點選任何東西，請手動加「" + value + "」" };
+    }
     setSearchValue(box, value);
-    const option = await waitFor(() => findOption(value, pickerOf(box)), 2500);
+    const option = await waitFor(() => findOption(value, picker), 2500);
     if (!option) {
       pressEscape(box);
       return {

@@ -66,10 +66,18 @@ pub(super) fn chrome_visible_path(path: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// 媒體區狀態；從 MEDIA_JS 的 { tiles, previews } 轉來，uploaded 已排好畫面順序、不含疊放縮圖（U1）
 #[derive(Debug, Deserialize)]
+#[serde(from = "super::media_order::RawMedia")]
 pub(super) struct MediaState {
     pub uploaded: Vec<String>,
     pub previews: usize,
+}
+
+impl From<super::media_order::RawMedia> for MediaState {
+    fn from(raw: super::media_order::RawMedia) -> Self {
+        MediaState { uploaded: super::media_order::ordered_sources(&raw.tiles), previews: raw.previews }
+    }
 }
 
 #[derive(Debug, PartialEq)]

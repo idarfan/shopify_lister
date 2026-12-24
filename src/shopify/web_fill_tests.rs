@@ -736,3 +736,16 @@ fn modal_js_only_clicks_upload_button_checkboxes_and_done() {
     assert!(text_matches[0].starts_with(".trim() === \"完成\""), "唯一比對的按鈕文字是「完成」");
     assert_eq!(js.matches(".click(").count(), 4, "上傳按鈕、取消勾選、勾選、完成");
 }
+
+#[test]
+fn fill_js_picks_options_only_inside_the_fields_own_picker() {
+    // U1：標籤搜尋框到 multi-picker 要爬 7 層；爬不到時不可退回整頁找（會點到類別欄同名按鈕）
+    assert!(FILL_JS.contains("const PICKER_CLIMB_MAX = 20;"));
+    assert!(FILL_JS.contains("i < PICKER_CLIMB_MAX"));
+    let pick = FILL_JS.split("const pickSearchField").nth(1).expect("pickSearchField");
+    let guard = pick.find("if (!picker)").expect("找不到 picker 時要先擋下");
+    let first_option = pick.find("findOption(").expect("findOption");
+    assert!(guard < first_option, "先確認有 picker 才找選項");
+    assert!(pick.contains("findOption(value, picker)"), "只在這欄的 picker 裡找");
+    assert!(!pick.contains("findOption(value, pickerOf(box))"));
+}
