@@ -208,3 +208,11 @@ fn shop_name_parsed_from_api_response() {
     assert!(parse_shop_name(&serde_json::json!({ "data": { "shop": { "name": "" } } })).is_err());
     assert!(parse_shop_name(&serde_json::json!({ "errors": [{ "message": "x" }] })).is_err());
 }
+
+#[test]
+fn payload_always_asks_for_draft_status() {
+    // P2（P0 決定）：建立一律存成草稿
+    let (p, _) = build_fill_payload(&sample_product());
+    assert_eq!(p.status.as_deref(), Some("DRAFT"));
+    assert_eq!(STATUS_DRAFT, "DRAFT", "和頁面狀態選單的 option value 相同（evidence/listing-fields-P2/status-draft-probe.txt）");
+}

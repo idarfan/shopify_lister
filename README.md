@@ -32,6 +32,13 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-24 — 上架欄位修正 P2：類別（Shopify 標準分類）、建立存草稿、記下商品 ID
+
+- 61 欄 #05 改成類別選擇器：中文搜尋或「依標題建議」（最多 3 個，要自己點選才套用），顯示完整路徑，只能選最末端；不能手打。查詢帶 `Accept-Language: zh-TW`，名稱照 Shopify 原樣；搜過的詞存本機快取（`app_kv_cache`）。
+- 選定的類別存在新表 `product_category`；CSV「產品類別」改填類別 ID，沒選留空（不再填「一般商品」）。
+- 「建立」時新增商品頁狀態改成「草稿」。使用者按儲存後，背景確認是這次建的商品，把商品 ID 存進 `listed_products.shopify_product_id`（新欄位），再用 Admin API 寫入類別並讀回確認 ID 相同；原本補既有標籤照舊。
+- 實機：1 件草稿測試商品驗證後已刪除（使用者同意），證據在 `evidence/listing-fields-P2/`。
+
 ### 2026-12-24 — 測試隔離：暫存路徑不再只靠 pid（T1，只動測試，不升版）
 
 - 測試的暫存資料夾／資料庫原本用 `<名稱>_<pid>`，沙盒的 PID namespace 會重用 pid，上一次留下的 `t.db` 讓新一次測試讀到舊資料而失敗（P1 r1 質詢 4，例：`seo_inputs_carries_shop_opener`）。

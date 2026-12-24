@@ -130,11 +130,20 @@ impl AdminApi {
         })
     }
 
-    async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
-        let resp = self
+    pub(super) async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        self.graphql_lang(query, variables, None).await
+    }
+
+    /// 帶 `Accept-Language` 的查詢（P2：類別名稱要繁中，實測 `zh-TW` 會回繁中名稱與路徑）
+    pub(super) async fn graphql_lang(&self, query: &str, variables: Value, lang: Option<&str>) -> Result<Value> {
+        let mut req = self
             .http
             .post(&self.endpoint)
-            .header("X-Shopify-Access-Token", &self.token)
+            .header("X-Shopify-Access-Token", &self.token);
+        if let Some(lang) = lang {
+            req = req.header("Accept-Language", lang);
+        }
+        let resp = req
             .json(&json!({ "query": query, "variables": variables }))
             .send()
             .await

@@ -7,6 +7,7 @@
 pub mod amazon;
 pub mod analytics;
 pub mod bridge;
+pub mod category;
 pub mod cdp;
 pub mod db;
 pub mod desc_format;

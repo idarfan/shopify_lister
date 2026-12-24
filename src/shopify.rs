@@ -10,6 +10,7 @@ use tokio::fs;
 use tokio::time::timeout;
 
 // 商店代號從設定檔 shopify_config.json 讀（公開原始碼前從程式裡拿掉）
+pub mod category_lookup;
 mod store;
 pub use store::{store_config, StoreConfig};
 pub(crate) use store::store_products_url;

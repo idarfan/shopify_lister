@@ -24,6 +24,12 @@ pub(crate) async fn current_shop_name() -> anyhow::Result<String> {
 pub(crate) async fn activate_store_product(product_gid: &str) -> anyhow::Result<()> {
     admin_api::AdminApi::from_env().await?.activate_product(product_gid).await
 }
+
+/// P2：搜尋 Shopify 標準分類（繁中，只讀；快取由呼叫端處理）
+pub(crate) async fn search_store_categories(term: &str) -> anyhow::Result<Vec<crate::category::Category>> {
+    admin_api::AdminApi::from_env().await?.search_categories(term).await
+}
+mod category_api;
 mod cleanup;
 mod file_ids;
 mod images;
@@ -131,6 +137,8 @@ struct FillPayload {
     vendor: Option<String>,
     product_type: Option<String>,
     tags: Vec<String>,
+    /// P2（P0 決定）：商品狀態，建立一律填 `DRAFT`（草稿），使用者確認無誤後自己在後台改成啟用
+    status: Option<String>,
 }
 
 fn failed_field(field: &str, detail: &str) -> FieldFillResult {
@@ -164,6 +172,8 @@ const FIELD_TYPE: usize = 6;
 const FIELD_TAGS: usize = 7;
 const FIELD_SEO_TITLE: usize = 44;
 const FIELD_SEO_DESC: usize = 45;
+/// 建立時的商品狀態（P2：草稿；值是頁面上狀態選單的 option value）
+const STATUS_DRAFT: &str = "DRAFT";
 
 /// 這件商品的 SEO 輸入：product_seo 翻譯產出＋圖片「標題」譯文（讀不到走備援，不擋填寫）
 fn seo_inputs(product: &ListedProduct) -> SeoInputs {
@@ -288,6 +298,7 @@ fn build_fill_payload(product: &ListedProduct) -> (FillPayload, Vec<FieldFillRes
         vendor: seo(FIELD_VENDOR),
         product_type: seo(FIELD_TYPE),
         tags: split_tags(&field_61_value(product, FIELD_TAGS)),
+        status: Some(STATUS_DRAFT.to_owned()),
     };
     (payload, precheck_failed)
 }
@@ -520,6 +531,7 @@ async fn fill_page(
         vendor: payload.vendor.clone(),
         product_type: payload.product_type.clone(),
         tags: payload.tags.clone(),
+        status: None,
     };
     let mut manual_tags = Vec::new();
     match eval_json::<Vec<RawFieldResult>>(page, &call_js(FILL_JS, &seo_only)?).await {
@@ -531,11 +543,10 @@ async fn fill_page(
         }
         Err(e) => fields.push(failed_field("SEO", &format!("SEO 區塊填寫失敗：{:#}", e))),
     }
-    let tag_patch = (!manual_tags.is_empty())
-        .then(|| {
-            let target = tag_patch::Target { handle: handle.clone(), started };
-            tag_patch::spawn(page.clone(), config.new_product_url.clone(), manual_tags, target)
-        });
+    // P2：每次都盯儲存（要記商品 ID）；既有標籤與使用者確認的類別也在存好後用 Admin API 補
+    let job = tag_patch::Job { tags: manual_tags, category: seo_in.category.clone(), listed_id: product.id.clone() };
+    let target = tag_patch::Target { handle: handle.clone(), started };
+    let tag_patch = Some(tag_patch::spawn(page.clone(), config.new_product_url.clone(), job, target));
     let Some(upload) = upload else {
         return Ok(FillOutcome { report: FillReport { fields }, cleanup: None, tag_patch });
     };

@@ -44,6 +44,7 @@ async fn fill_fixture(html: &'static [u8]) -> Result<Vec<FieldFillResult>> {
             vendor: None,
             product_type: None,
             tags: vec![],
+            status: None,
         };
         eval_json::<Vec<FieldFillResult>>(&page, &call_js(FILL_JS, &payload)?).await
     }

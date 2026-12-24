@@ -3,8 +3,11 @@
 //! - 頁面上只加新標籤，既有標籤先記下來；
 //! - 背景盯住自開分頁，使用者按儲存（網址變 `/products/<id>`）後，用 Admin API `tagsAdd` 補上，再讀回確認；
 //! - 最多等 30 分鐘；沒存（捨棄、關分頁、導到別頁）就不補。結果送到狀態列。
+//!
+//! P2（使用者 2026-12-24）：同一個背景工作也記下商品 ID（每次建立都盯），並用 Admin API 寫入使用者確認的類別、讀回確認 ID 相同。
 
 use super::admin_api::AdminApi;
+use crate::category::Category;
 use super::cleanup::{wait_tab_done, TabOutcome};
 use chromiumoxide::page::Page;
 use std::time::Duration;
@@ -132,15 +135,42 @@ pub(super) struct Target {
     pub started: chrono::DateTime<chrono::FixedOffset>,
 }
 
-async fn add_and_verify(gid: &str, tags: &[String], target: &Target) -> PatchOutcome {
-    let api = match AdminApi::from_env().await {
-        Ok(api) => api,
-        Err(e) => return PatchOutcome::Failed(format!("{:#}", e)),
-    };
-    // P41：handle 晚一步才寫入時多等一下（最多 HANDLE_SETTLE_WAIT），早建立的商品照舊不等、不寫
-    if let Err(outcome) = settle_identity(|| api.product_identity(gid), target, HANDLE_POLL, HANDLE_SETTLE_WAIT).await {
-        return outcome;
+/// 儲存後要做的事（P2 起每次「建立」都會盯：至少要記下商品 ID）
+#[derive(Debug, Clone)]
+pub(super) struct Job {
+    /// 頁面加不進去的既有標籤（空的就不補）
+    pub tags: Vec<String>,
+    /// 使用者確認的類別（沒選就不寫）
+    pub category: Option<Category>,
+    /// 本機 `listed_products.id`，存商品 ID 用
+    pub listed_id: String,
+}
+
+/// 類別的狀態列文字（沿用標籤的結果種類；Added＝寫入且讀回 ID 相同）
+pub(super) fn category_message(outcome: &PatchOutcome, cat: &Category) -> String {
+    let name = &cat.full_name;
+    match outcome {
+        PatchOutcome::Added => format!("✅ 已用 Admin API 寫入類別：{}（讀回 ID 相同）", name),
+        PatchOutcome::TimedOut => format!("⚠️ 30 分鐘內沒有偵測到儲存，類別沒有寫入，請到後台手動選：{}", name),
+        PatchOutcome::NotSaved(why) => format!("商品沒有儲存（{}），類別（{}）不寫", why, name),
+        PatchOutcome::WrongProduct(why) => format!("⚠️ 分頁上的不是這次填的商品（{}），類別不寫，請手動選：{}", why, name),
+        PatchOutcome::Failed(e) => format!("⚠️ 寫入類別失敗（{}），請到後台手動選：{}", e, name),
     }
+}
+
+/// 讀回的類別 ID 要等於要寫的（規格 P2：payload 的類別 ID 等於 DB 儲存值、讀回確認）
+pub(super) fn check_category_read_back(want: &str, written: &str, read_back: Option<&str>) -> Result<(), String> {
+    if written != want {
+        return Err(format!("Shopify 回的類別是 {}，要寫的是 {}", written, want));
+    }
+    match read_back {
+        Some(got) if got == want => Ok(()),
+        Some(got) => Err(format!("讀回的類別是 {}，要寫的是 {}", got, want)),
+        None => Err("讀回時商品沒有類別".to_owned()),
+    }
+}
+
+async fn add_tags(api: &AdminApi, gid: &str, tags: &[String]) -> PatchOutcome {
     let run = async {
         api.add_product_tags(gid, tags).await?;
         let got = api.product_tags(gid).await?;
@@ -157,18 +187,77 @@ async fn add_and_verify(gid: &str, tags: &[String], target: &Target) -> PatchOut
     }
 }
 
-pub(super) async fn run(page: Page, new_product_url: String, tags: Vec<String>, target: Target, wait: Duration) -> String {
-    let outcome = match timeout(wait, wait_tab_done(&page, &new_product_url)).await {
-        Err(_) => PatchOutcome::TimedOut,
-        Ok(TabOutcome::Saved(gid)) => add_and_verify(&gid, &tags, &target).await,
-        Ok(other) => PatchOutcome::NotSaved(other.describe()),
+async fn set_category(api: &AdminApi, gid: &str, cat: &Category) -> PatchOutcome {
+    let written = match api.set_product_category(gid, &cat.id).await {
+        Ok(id) => id,
+        Err(e) => return PatchOutcome::Failed(format!("{:#}", e)),
     };
-    message(&outcome, &tags)
+    let read_back = match api.product_category(gid).await {
+        Ok(v) => v,
+        Err(e) => return PatchOutcome::Failed(format!("寫入後讀回失敗：{:#}", e)),
+    };
+    match check_category_read_back(&cat.id, &written, read_back.as_deref()) {
+        Ok(()) => PatchOutcome::Added,
+        Err(why) => PatchOutcome::Failed(why),
+    }
 }
 
-/// 背景盯分頁、存好後補標籤；JoinHandle 完成時回傳狀態列文字
-pub(super) fn spawn(page: Page, new_product_url: String, tags: Vec<String>, target: Target) -> JoinHandle<String> {
-    tokio::spawn(run(page, new_product_url, tags, target, TAG_PATCH_WAIT))
+/// 把商品 ID 存進本機；回傳狀態列文字
+fn remember_product_id(listed_id: &str, gid: &str) -> String {
+    let saved = crate::db::open_db(std::path::Path::new(crate::db::DB_PATH))
+        .and_then(|conn| crate::db::category_store::save_product_id(&conn, listed_id, gid));
+    match saved {
+        Ok(true) => format!("已記下 Shopify 商品 ID（{}）", gid),
+        Ok(false) => format!("⚠️ 本機找不到這件商品的紀錄，商品 ID（{}）沒有存下", gid),
+        Err(e) => format!("⚠️ 商品 ID（{}）沒存進本機：{:#}", gid, e),
+    }
+}
+
+/// 每個部分（標籤、類別）同一個結果時的文字
+pub(super) fn part_messages(outcome: &PatchOutcome, job: &Job) -> Vec<String> {
+    let mut out = Vec::new();
+    if !job.tags.is_empty() {
+        out.push(message(outcome, &job.tags));
+    }
+    if let Some(cat) = &job.category {
+        out.push(category_message(outcome, cat));
+    }
+    out
+}
+
+async fn after_saved(gid: &str, job: &Job, target: &Target) -> Vec<String> {
+    let api = match AdminApi::from_env().await {
+        Ok(api) => api,
+        Err(e) => return part_messages(&PatchOutcome::Failed(format!("{:#}", e)), job),
+    };
+    // P41：handle 晚一步才寫入時多等一下（最多 HANDLE_SETTLE_WAIT），早建立的商品照舊不等、不寫
+    if let Err(outcome) = settle_identity(|| api.product_identity(gid), target, HANDLE_POLL, HANDLE_SETTLE_WAIT).await {
+        let mut out = part_messages(&outcome, job);
+        out.push(format!("商品 ID 不記（{}）", gid));
+        return out;
+    }
+    let mut out = vec![remember_product_id(&job.listed_id, gid)];
+    if !job.tags.is_empty() {
+        out.push(message(&add_tags(&api, gid, &job.tags).await, &job.tags));
+    }
+    if let Some(cat) = &job.category {
+        out.push(category_message(&set_category(&api, gid, cat).await, cat));
+    }
+    out
+}
+
+pub(super) async fn run(page: Page, new_product_url: String, job: Job, target: Target, wait: Duration) -> String {
+    let lines = match timeout(wait, wait_tab_done(&page, &new_product_url)).await {
+        Err(_) => part_messages(&PatchOutcome::TimedOut, &job),
+        Ok(TabOutcome::Saved(gid)) => after_saved(&gid, &job, &target).await,
+        Ok(other) => part_messages(&PatchOutcome::NotSaved(other.describe()), &job),
+    };
+    lines.join("；")
+}
+
+/// 背景盯分頁、存好後記商品 ID、補標籤、寫類別；JoinHandle 完成時回傳狀態列文字
+pub(super) fn spawn(page: Page, new_product_url: String, job: Job, target: Target) -> JoinHandle<String> {
+    tokio::spawn(run(page, new_product_url, job, target, TAG_PATCH_WAIT))
 }
 
 #[cfg(test)]

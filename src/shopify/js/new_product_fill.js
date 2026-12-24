@@ -1,7 +1,7 @@
 // web-fill S1／S3／SEO-1／SEO-3：在 Shopify 新增商品頁填入標題、描述、售價、重量、
 // 庫存、SEO 三欄、廠商／類型／標籤。
 // 呼叫方式：`(<本檔內容>)(payload)`；payload = { title, html, price, weight, inventory,
-// seo_title, seo_description, handle, vendor, product_type, tags }，
+// seo_title, seo_description, handle, vendor, product_type, tags, status }，
 // 欄位值為 null（tags 為空陣列）表示該欄不填。
 // 回傳 JSON 字串：[{ field, ok, detail }]。
 // 只填不存：不點儲存／發佈（使用者裁示 1）；例外是點開「搜尋引擎產品資訊」
@@ -209,6 +209,34 @@ async (payload) => {
         document.querySelector('input[type="number"][name^="inventoryLevels["]');
       if (!el) return { ok: false, detail: "找不到庫存數量欄位" };
       return setInputValue(el, payload.inventory);
+    });
+  }
+
+  // P2（P0 決定）：狀態改「草稿」。右側欄 s-internal-quick-activator（accessibilitylabel「狀態：啟用」），
+  // 點 shadow root 的按鈕打開選單，再點 value=DRAFT 選項 shadow root 裡的列；讀回標籤確認（2026-12-24 實測）
+  if (payload.status) {
+    await record("狀態", async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const qa = document.querySelector('s-internal-quick-activator[accessibilitylabel^="狀態"]');
+      if (!qa) return { ok: false, detail: "找不到狀態欄位" };
+      const picker = qa.querySelector("s-internal-single-picker");
+      const opt = picker && picker.querySelector('s-internal-picker-option[value="' + payload.status + '"]');
+      if (!opt) return { ok: false, detail: "狀態選單沒有 " + payload.status + " 選項" };
+      const want = (opt.lastChild && opt.lastChild.textContent || "").trim();
+      if (picker.value !== payload.status) {
+        const btn = qa.shadowRoot && qa.shadowRoot.querySelector("button");
+        if (!btn) return { ok: false, detail: "找不到狀態按鈕" };
+        btn.click();
+        await sleep(800);
+        const row = opt.shadowRoot && opt.shadowRoot.querySelector("[role=row],div");
+        (row || opt).click();
+        await sleep(800);
+      }
+      const label = qa.getAttribute("accessibilitylabel") || "";
+      if (picker.value === payload.status && label.endsWith(want)) {
+        return { ok: true, detail: label };
+      }
+      return { ok: false, detail: "改成「" + want + "」沒有成功（目前：" + label + "），請手動改成草稿再儲存" };
     });
   }
 

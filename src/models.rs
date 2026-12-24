@@ -215,6 +215,8 @@ pub struct SeoInputs {
     pub vendor_sources: Vec<String>,
     /// 使用者確認過的假名品牌 → 英文名（P1 決定 1 規則 5：`db::vendor_store::vendor_aliases`）
     pub vendor_aliases: std::collections::BTreeMap<String, String>,
+    /// P2：使用者確認的 Shopify 標準類別（`db::category_store::load_category`）；沒選就 None
+    pub category: Option<crate::category::Category>,
 }
 
 fn slug_parts(text: &str) -> Vec<String> {
@@ -566,13 +568,15 @@ pub fn build_shopify_61_fields_with_seo(
     // P1：廠商＝品牌 → 製造商 → 空白，先看翻譯前原始資料（譯文標籤只當備援）；
     // Handle 的品牌備援（brand0）照舊，不動既有網址代碼
     let brand = crate::vendor::default_vendor(&seo.vendor_sources, description_md, &seo.vendor_aliases);
+    let category_id = seo.category.as_ref().map(|c| c.short_id().to_owned()).unwrap_or_default();
 
     let raw_items: Vec<(&'static str, &'static str, String, bool)> = vec![
         ("1. 基本識別與內容", "Handle (網址代稱)", handle, true),
         ("1. 基本識別與內容", "Title (商品標題)", title.trim().to_string(), true),
         ("1. 基本識別與內容", "Body (HTML 描述)", if body_html.is_empty() { "（空）".to_string() } else { format!("已轉 HTML（{} 字元）", body_html.len()) }, true),
         ("1. 基本識別與內容", "Vendor (廠商/品牌)", brand.clone(), !brand.is_empty()),
-        ("1. 基本識別與內容", "Product Category (標準類別)", "一般商品".to_string(), false),
+        // P2：只填使用者確認的類別短 ID（CSV 可填類別 ID）；沒選留空，不再填「一般商品」
+        ("1. 基本識別與內容", "Product Category (標準類別)", category_id.clone(), !category_id.is_empty()),
         // 類型預設留空（2026-12-03 裁示）；標籤用翻譯產出（SEO-2），無產出留空不自動產
         ("1. 基本識別與內容", "Type (自訂商品類型)", String::new(), false),
         ("1. 基本識別與內容", "Tags (商品標籤)", tags.clone(), !tags.is_empty()),
@@ -637,7 +641,8 @@ pub fn build_shopify_61_fields_with_seo(
         .enumerate()
         .map(|(i, (group, field_name, default_val, is_custom))| {
             let idx = i + 1;
-            let (value, is_overridden) = if let Some(ov) = overrides.get(&idx) {
+            // P2：#05 類別只能從類別選擇器選（ID 要和寫入 Shopify 的同一份），手打的覆寫不採用
+            let (value, is_overridden) = if let Some(ov) = overrides.get(&idx).filter(|_| idx != FIELD_CATEGORY) {
                 (ov.clone(), true)
             } else {
                 (default_val.clone(), false)
@@ -663,6 +668,9 @@ fn csv_escape(field: &str) -> String {
         field.to_string()
     }
 }
+
+/// 61 欄 #05 Product Category（P2）
+pub const FIELD_CATEGORY: usize = 5;
 
 /// 產生完全符合 Shopify 後台「匯入商品 (Import products by CSV)」規格的標準 CSV 內容
 pub fn build_shopify_official_csv(
@@ -1071,6 +1079,7 @@ mod seo_tests {
             opener: None,
             vendor_sources: vec![],
             vendor_aliases: Default::default(),
+            category: None,
         };
         let fields = build_shopify_61_fields_with_seo(
             "鈦杯", "", 1000.0, 0.3, &[], "https://example.com/item/1", &BTreeMap::new(), &seo,

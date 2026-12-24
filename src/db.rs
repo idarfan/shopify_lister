@@ -1,3 +1,4 @@
+pub mod category_store;
 pub mod image_text_store;
 pub mod listed_handle_store;
 pub mod opener_store;
@@ -90,6 +91,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
 
     translation_schema::ensure_translation_schema(conn)?;
     x_posts_store::ensure_x_posts_schema(conn)?;
+    category_store::ensure_category_schema(conn)?;
     Ok(())
 }
 

@@ -143,3 +143,48 @@ async fn read_error_is_a_failure_not_a_retry() {
     let e = settle_identity(read, &target(), FAST, std::time::Duration::from_secs(5)).await.unwrap_err();
     assert!(matches!(e, PatchOutcome::Failed(ref why) if why.contains("HTTP 500")), "{:?}", e);
 }
+
+fn lamp() -> crate::category::Category {
+    crate::category::Category {
+        id: "gid://shopify/TaxonomyCategory/sg-4-2-3".into(),
+        name: "露營燈具".into(),
+        full_name: "體育用品 > 室外休閒 > 露營和健行 > 露營燈具".into(),
+        is_leaf: true,
+    }
+}
+
+#[test]
+fn category_read_back_must_equal_wanted_id() {
+    let want = "gid://shopify/TaxonomyCategory/sg-4-2-3";
+    assert!(check_category_read_back(want, want, Some(want)).is_ok());
+    assert!(check_category_read_back(want, "gid://shopify/TaxonomyCategory/sg-4-2", Some(want)).unwrap_err().contains("Shopify 回的"));
+    assert!(check_category_read_back(want, want, Some("gid://shopify/TaxonomyCategory/sg-4-2")).unwrap_err().contains("讀回"));
+    assert!(check_category_read_back(want, want, None).unwrap_err().contains("沒有類別"));
+}
+
+#[test]
+fn category_messages_name_the_full_path_for_every_outcome() {
+    let c = lamp();
+    for o in [
+        PatchOutcome::Added,
+        PatchOutcome::TimedOut,
+        PatchOutcome::NotSaved("分頁已關閉".into()),
+        PatchOutcome::WrongProduct("網址代碼是 jp-x".into()),
+        PatchOutcome::Failed("HTTP 503".into()),
+    ] {
+        let m = category_message(&o, &c);
+        assert!(m.contains(&c.full_name), "{m}");
+    }
+    assert!(category_message(&PatchOutcome::Added, &c).contains("讀回 ID 相同"));
+    assert!(category_message(&PatchOutcome::Failed("HTTP 503".into()), &c).contains("手動選"));
+}
+
+#[test]
+fn part_messages_only_for_parts_that_exist() {
+    let none = Job { tags: vec![], category: None, listed_id: "p1".into() };
+    assert!(part_messages(&PatchOutcome::TimedOut, &none).is_empty(), "沒標籤沒類別就只記商品 ID");
+    let both = Job { tags: tags(&["精選團購"]), category: Some(lamp()), listed_id: "p1".into() };
+    let m = part_messages(&PatchOutcome::TimedOut, &both);
+    assert_eq!(m.len(), 2);
+    assert!(m[0].contains("精選團購") && m[1].contains("露營燈具"));
+}

@@ -540,7 +540,8 @@ function renderFields61() {
   $("fields61-title").textContent =
     `📋 Shopify 商品完整 ${data.rows.length} 欄位預填 / 編輯總覽（已賦值 ${data.populated} 欄 / 已自訂 ${overridden} 欄）`;
   $("fields61-restore-all").hidden = overridden === 0;
-  const rows = data.rows.filter((r) => !S.showOnlyFilled || r.value !== "");
+  // P2：#05 類別留空時也要顯示（選擇器在這一列）
+  const rows = data.rows.filter((r) => !S.showOnlyFilled || r.value !== "" || r.index === CATEGORY_INDEX);
   $("fields61-body").innerHTML = rows.map((r) => {
     const state = r.is_overridden
       ? `<span class="state-overridden">已自訂</span> <button type="button" class="btn btn-ghost btn-sm" data-restore="${r.index}">還原</button>`
@@ -551,7 +552,7 @@ function renderFields61() {
       <td class="col-idx">${String(r.index).padStart(2, "0")}</td>
       <td class="col-group">${esc(r.group)}</td>
       <td class="col-name">${esc(r.field_name)}</td>
-      <td><input type="text" class="input field61-input" data-index="${r.index}" value="${esc(r.value)}" placeholder="（留空，點擊可輸入自訂內容）">${charHint(r)}${r.index === VENDOR_INDEX ? vendorExtras(data, r) : ""}</td>
+      <td><input type="text" class="input field61-input" data-index="${r.index}" value="${esc(r.value)}" ${r.index === CATEGORY_INDEX ? "readonly title=\"類別只能用下面的搜尋或建議選\"" : ""} placeholder="${r.index === CATEGORY_INDEX ? "（用下面的搜尋或建議選類別）" : "（留空，點擊可輸入自訂內容）"}">${charHint(r)}${r.index === VENDOR_INDEX ? vendorExtras(data, r) : ""}${r.index === CATEGORY_INDEX ? categoryExtras(data) : ""}</td>
       <td class="col-state">${state}</td>
     </tr>`;
   }).join("");
@@ -591,6 +592,7 @@ function renderFields61() {
   // 「確認廠商」：漢字假名混合的預填值，使用者確認後存成手動值才放行（值和預設一樣也要存）
   $("fields61-body").querySelectorAll("[data-vendor-confirm]").forEach((b) =>
     b.addEventListener("click", () => { S.overrides[VENDOR_INDEX] = b.dataset.vendorConfirm; refreshFields61(); }));
+  bindCategory($("fields61-body"));
 }
 
 /* P1：#04 廠商——選項（品牌／品牌英文／製造商）、套用規則、擋下與提醒（後端同一份規則，建立／匯出 CSV 時照此擋下） */

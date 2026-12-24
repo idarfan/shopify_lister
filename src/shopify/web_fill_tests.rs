@@ -87,7 +87,11 @@ fn fill_js_never_clicks_anything() {
     // 使用者裁示 1：只填不存。例外（2026-12-13 裁示）：SEO-1 點開
     // 「搜尋引擎產品資訊」編輯區、SEO-3 廠商/類型/標籤 popover 的觸發與選取，
     // 共三個 click；不得點儲存／發佈／submit。
-    assert_eq!(FILL_JS.matches(".click(").count(), 3, "只准 SEO 編輯區＋popover 觸發＋選項三個 click");
+    // P2（P0 決定：狀態填草稿）：另加狀態選單的「打開」與「選草稿」兩個 click，只在狀態區塊內
+    assert_eq!(FILL_JS.matches(".click(").count(), 5, "只准 SEO 編輯區＋popover 觸發＋選項＋狀態選單兩個 click");
+    let status_block = FILL_JS.split("await record(\"狀態\"").nth(1).and_then(|s| s.split("// SEO-1").next()).unwrap();
+    assert_eq!(status_block.matches(".click(").count(), 2, "狀態區塊只點選單與選項");
+    assert!(status_block.contains("s-internal-quick-activator[accessibilitylabel^=\\\"狀態\\\"]") || status_block.contains(r#"accessibilitylabel^="狀態""#));
     assert!(FILL_JS.contains("搜尋引擎產品資訊"));
     assert!(FILL_JS.contains("搜尋或新增廠商") && FILL_JS.contains("搜尋或新增標籤"));
     assert!(FILL_JS.contains("新增「"), "新值走「新增「值」」按鈕");

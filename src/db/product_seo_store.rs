@@ -77,6 +77,8 @@ pub fn seo_inputs(conn: &Connection, source_url: &str, image_urls: &[String]) ->
         .and_then(|row| crate::translate::opener_shop::shop_opener(row.effective()));
     let vendor_sources = crate::db::vendor_store::raw_vendor_sources(conn, &key);
     let vendor_aliases = crate::db::vendor_store::vendor_aliases(conn);
+    // P2：讀取失敗當成沒選（#05 留空），選擇器那邊會顯示錯誤
+    let category = crate::db::category_store::load_category(conn, &key).ok().flatten();
     match seo {
         Some(s) => crate::models::SeoInputs {
             title_zh: Some(s.title_zh),
@@ -88,8 +90,9 @@ pub fn seo_inputs(conn: &Connection, source_url: &str, image_urls: &[String]) ->
             opener,
             vendor_sources,
             vendor_aliases,
+            category,
         },
-        None => crate::models::SeoInputs { image_titles, opener, vendor_sources, vendor_aliases, ..Default::default() },
+        None => crate::models::SeoInputs { image_titles, opener, vendor_sources, vendor_aliases, category, ..Default::default() },
     }
 }
 

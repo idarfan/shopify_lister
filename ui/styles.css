@@ -451,3 +451,10 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
 .vendor-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .vendor-warn { color: var(--warn, #b45309); font-size: 0.85em; font-weight: 700; margin-top: 4px; }
 .vendor-note { color: var(--muted, #6b7280); font-size: 0.85em; margin-top: 4px; }
+/* P2：#05 類別選擇器 */
+.cat-chosen { margin-top: 4px; font-size: 0.9em; }
+.cat-search { display: flex; gap: 6px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+.cat-search .cat-term { flex: 1 1 200px; min-width: 160px; }
+.cat-list { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; font-size: 0.9em; }
+.cat-item { display: flex; gap: 6px; align-items: center; }
+.cat-parent { color: var(--muted, #6b7280); padding-left: 4px; }

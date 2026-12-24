@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod category_cmds;
 mod dto;
 mod opener_cmds;
 mod post_cmds;
@@ -228,6 +229,8 @@ fn fields61(
     // P1：#04 廠商的選項、套用規則、擋下／提醒（和建立、匯出 CSV 同一份規則；店名用本機存的）
     let vendor_value = rows.iter().find(|r| r.index == 4).map(|r| r.value.clone()).unwrap_or_default();
     let review = shopify_lister::shopify::vendor_review(&vendor_value, overrides.contains_key(&4), &description, &seo);
+    // P2：#05 類別選擇器（顯示完整路徑；值只能從選擇器選）
+    let category = category_cmds::category_view(&amazon_url);
     json!({
         "vendor": {
             "choices": review.decision.choices.iter().map(|c| json!({ "label": c.label, "value": c.value })).collect::<Vec<_>>(),
@@ -238,6 +241,7 @@ fn fields61(
             "warnings": review.check.warnings,
             "suggest": review.check.suggest,
         },
+        "category": category,
         "rows": rows.iter().map(|r| json!({
             "index": r.index,
             "group": r.group,
@@ -569,6 +573,9 @@ fn main() {
             post_cmds::threads_open,
             post_cmds::threads_render,
             post_cmds::threads_check,
+            category_cmds::category_search,
+            category_cmds::category_suggest,
+            category_cmds::category_set,
             opener_cmds::opener_save,
             opener_cmds::opener_generate,
             opener_cmds::opener_shop_preview,
