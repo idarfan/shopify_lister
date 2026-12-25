@@ -32,6 +32,10 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-25 — .gitignore 排除資料庫備份檔
+
+- 加上 `/products.db.bak*`，避免 `sync_listed` 指到 repo 根目錄 DB 時產生的備份被 commit（P3.5 審查 r1 質詢 2，使用者同意）。
+
 ### 2026-12-25 — v0.15.33：上架欄位修正 P3.5（審查 PASS）
 
 - 升版 v0.15.33，內容為 P3.5（d3fdb24）：sync_listed 同步工具。
