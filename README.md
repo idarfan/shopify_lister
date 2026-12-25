@@ -32,6 +32,10 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-25 — v0.15.32：上架欄位修正 P3（審查 PASS）
+
+- 升版 v0.15.32，內容為 P3（e2b0e96）：Amazon 編號不送 Shopify、條碼檢查碼、建立前防重複。
+
 ### 2026-12-25 — 上架欄位修正 P3：不再把 Amazon 編號送到 Shopify、防重複建立
 
 - 網址代碼不再接 ASIN（關鍵字 → 品牌＋型號 → 標題英數字 → 網址雜湊），上傳圖片檔名跟著不含編號。
