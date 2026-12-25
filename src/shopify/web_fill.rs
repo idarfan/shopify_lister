@@ -30,10 +30,12 @@ pub(crate) async fn search_store_categories(term: &str) -> anyhow::Result<Vec<cr
     admin_api::AdminApi::from_env().await?.search_categories(term).await
 }
 mod category_api;
+mod dup_guard;
 mod cleanup;
 mod file_ids;
 mod images;
 mod media_order;
+mod scrub_payload;
 mod square_pad;
 mod tag_patch;
 
@@ -106,12 +108,19 @@ impl FillReport {
         let filled = self
             .fields
             .iter()
-            .filter(|f| f.ok && f.field != CLEANUP_FIELD)
+            .filter(|f| f.ok && f.field != CLEANUP_FIELD && f.field != scrub_payload::SCRUB_FIELD && f.field != GUARD_FIELD)
             .count();
+        // P3：刪了哪些來源字樣接在最後（不算填好的欄位）
+        let scrubbed = self
+            .fields
+            .iter()
+            .filter(|f| f.field == scrub_payload::SCRUB_FIELD || f.field == GUARD_FIELD)
+            .map(|f| format!("；{}", f.detail))
+            .collect::<String>();
         let head = format!("已填好 {} 欄，請到 Chrome 分頁檢查後按儲存", filled);
         let failed = self.failed();
         if failed.is_empty() {
-            return format!("✅ {}", head);
+            return format!("✅ {}{}", head, scrubbed);
         }
         let list: Vec<String> = failed
             .iter()
@@ -119,7 +128,7 @@ impl FillReport {
             .collect();
         // P2 r1 質詢 2：狀態沒改成草稿放最前面（照樣按儲存會變成買家看得到的啟用商品）
         let warn = if status_set_to_draft(&self.fields) { "" } else { MSG_STATUS_NOT_DRAFT };
-        format!("{}⚠️ {}；失敗 {} 欄：{}", warn, head, failed.len(), list.join("、"))
+        format!("{}⚠️ {}；失敗 {} 欄：{}{}", warn, head, failed.len(), list.join("、"), scrubbed)
     }
 }
 
@@ -402,6 +411,8 @@ fn step(name: &str) -> FillProgress {
 
 /// 「圖片清理」欄名（S2b：未儲存時刪除檔案庫裡這次上傳的圖）
 const CLEANUP_FIELD: &str = "圖片清理";
+/// P3：建立前檢查的說明（改了網址代碼、舊商品 ID 已不在）
+const GUARD_FIELD: &str = "建立前檢查";
 /// 廠商提醒（不擋）列在結果裡的欄名（P1：尚未核對店名、手動值含假名等）
 const VENDOR_CHECK_FIELD: &str = "廠商檢查";
 
@@ -436,6 +447,36 @@ struct RawFieldResult {
 pub struct FillDone {
     pub report: FillReport,
     pub later: Option<JoinHandle<String>>,
+    /// P3：網址代碼撞名改成 -2、-3（或去掉了編號）時的新值；呼叫端要寫回 #01 覆寫，存檔時才會記到正確的網址代碼
+    pub handle_override: Option<String>,
+}
+
+/// P3 建立前檢查的結果：調整過網址代碼的商品（撞名 -2、去掉編號時寫進 #01 覆寫）與說明
+pub struct ListingChecked {
+    pub product: ListedProduct,
+    pub handle_override: Option<String>,
+    pub note: Option<String>,
+}
+
+/// 「建立」與新匯出 CSV 前的檢查（P3；P0 決定 5）：建立過就擋，網址代碼撞名改 -2、-3，不含編號
+pub async fn guard_new_listing(product: &ListedProduct) -> std::result::Result<ListingChecked, String> {
+    let asin = crate::models::asin_from_url(&product.amazon_url);
+    let current = field_61_value(product, FIELD_HANDLE);
+    let base_handle = crate::models::source_free_handle(&current, asin.as_deref());
+    let (handle, note) = match dup_guard::check_before_create(product, &base_handle).await {
+        dup_guard::Gate::Allow { handle, note } => (handle, note),
+        dup_guard::Gate::Block(why) => return Err(why),
+    };
+    let handle_override = (handle != current).then(|| handle.clone());
+    let product = match &handle_override {
+        Some(h) => {
+            let mut overrides = product.shopify_field_overrides.clone();
+            overrides.insert(FIELD_HANDLE, h.clone());
+            ListedProduct { shopify_field_overrides: overrides, ..product.clone() }
+        }
+        None => product.clone(),
+    };
+    Ok(ListingChecked { product, handle_override, note })
 }
 
 /// web-fill：先把商品圖片存進 `image_cache/`，再開新分頁到 Shopify「新增商品」頁，
@@ -452,6 +493,12 @@ pub async fn fill_new_product_page(
     let vendor_warnings = super::vendor_gate(product, &seo_inputs(product), &product.shopify_field_overrides)
         .await
         .map_err(|why| anyhow!(why))?;
+    // P3：建立前先查有沒有建立過、網址代碼有沒有撞名（撞名改 -2、-3）；網址代碼不含編號
+    progress(step("檢查是否建立過"));
+    let checked = guard_new_listing(product).await.map_err(|why| anyhow!(why))?;
+    let guard_note = checked.note.clone();
+    let handle_override = checked.handle_override.clone();
+    let product = &checked.product;
     progress(step("準備圖片（有快取就不重新下載）"));
     // P6：使用者上傳的翻譯圖取代原圖，順序不變
     let replacements = crate::image_replace::replacements_for(&product.amazon_url).context("讀取上傳的翻譯圖失敗")?;
@@ -471,10 +518,13 @@ pub async fn fill_new_product_page(
     for note in vendor_warnings {
         outcome.report.fields.push(failed_field(VENDOR_CHECK_FIELD, &note));
     }
+    if let Some(note) = guard_note {
+        outcome.report.fields.push(FieldFillResult { field: GUARD_FIELD.to_owned(), ok: true, detail: note });
+    }
     // 不等背景清理：放掉 JoinHandle 不會中止它，清理在分頁儲存／離開後自行完成，
     // 結果寫進 image_cache/upload_cleanup.log，筆數由 pending_cleanup_count 顯示
     drop(outcome.cleanup);
-    Ok(FillDone { report: outcome.report, later: outcome.tag_patch })
+    Ok(FillDone { report: outcome.report, later: outcome.tag_patch, handle_override })
 }
 
 async fn open_tab(browser: &Browser, params: CreateTargetParams) -> Result<Page> {
@@ -497,17 +547,9 @@ async fn fill_page(
     wait_new_product_page_ready(page, &config.new_product_url).await?;
     progress(step("填寫標題、描述、售價、重量、庫存"));
 
-    let (payload, mut fields) = build_fill_payload(product);
-    // 填寫順序（SEO 規格第 6 節）：基本欄位 → 圖片 → SEO 區塊，SEO 失敗不影響前面
-    let basic = FillPayload {
-        seo_title: None, seo_description: None, handle: None,
-        vendor: None, product_type: None, tags: vec![], ..payload.clone()
-    };
-    let filled: Vec<FieldFillResult> = eval_json(page, &call_js(FILL_JS, &basic)?).await?;
-    fields.extend(filled);
-    let handle = payload.handle.clone().unwrap_or_else(|| "jp-item".to_owned());
+    let (raw_payload, mut fields) = build_fill_payload(product);
     let seo_in = seo_inputs(product);
-    let alts: Vec<String> = match images {
+    let raw_alts: Vec<String> = match images {
         Ok(imgs) => imgs
             .iter()
             .filter(|img| img.result.is_ok())
@@ -526,6 +568,18 @@ async fn fill_page(
             .collect(),
         Err(_) => vec![],
     };
+    // P3 決定 3：送到 Shopify 的文字去掉編號與 Amazon 字樣（本機資料不改）
+    let asin = crate::models::asin_from_url(&product.amazon_url);
+    let (payload, alts, scrub_note) = scrub_payload::scrub_payload(raw_payload, raw_alts, asin.as_deref());
+    fields.extend(scrub_note);
+    // 填寫順序（SEO 規格第 6 節）：基本欄位 → 圖片 → SEO 區塊，SEO 失敗不影響前面
+    let basic = FillPayload {
+        seo_title: None, seo_description: None, handle: None,
+        vendor: None, product_type: None, tags: vec![], ..payload.clone()
+    };
+    let filled: Vec<FieldFillResult> = eval_json(page, &call_js(FILL_JS, &basic)?).await?;
+    fields.extend(filled);
+    let handle = payload.handle.clone().unwrap_or_else(|| "jp-item".to_owned());
     let upload = match images {
         Ok(images) => Some(images::upload_images(page, images, &handle, &alts, progress).await),
         Err(e) => {

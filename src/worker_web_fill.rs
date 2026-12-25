@@ -41,6 +41,15 @@ pub async fn create_by_web_fill(
             let _ = later_tx.send(WorkerMsg::Status(text));
         });
     }
+    // P3：網址代碼撞名改成 -2、-3（或去掉了編號）時寫回 #01，存檔記下的網址代碼才和網頁上一致
+    let product = match done.handle_override {
+        Some(h) => {
+            let mut overrides = product.shopify_field_overrides.clone();
+            overrides.insert(crate::db::listed_handle_store::FIELD_HANDLE, h);
+            ListedProduct { shopify_field_overrides: overrides, ..product }
+        }
+        None => product,
+    };
     Ok((product, done.report.status_message()))
 }
 

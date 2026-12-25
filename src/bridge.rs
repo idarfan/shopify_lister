@@ -77,12 +77,20 @@ async fn export_csv(
     product: ListedProduct,
     relist: bool,
 ) -> Result<(ListedProduct, String), String> {
+    // P3：新匯出的 CSV 與「建立」同一套檢查（建立過就擋、撞名 -2）；重新上架用的 CSV 照舊（對象就是既有商品）
+    let (product, guard_note) = if relist {
+        (product, None)
+    } else {
+        let checked = crate::shopify::guard_new_listing(&product).await?;
+        (checked.product, checked.note)
+    };
     let (csv_path, vendor_note) = export_shopify_csv_and_open_import(browser, &product)
         .await
         .map_err(|e| format!("{:#}", e))?;
     let raw = csv_path.to_string_lossy();
     let clean_path = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
-    let note = vendor_note.map(|n| format!("　⚠️ {}", n)).unwrap_or_default();
+    let note = vendor_note.map(|n| format!("　⚠️ {}", n)).unwrap_or_default()
+        + &guard_note.map(|n| format!("　ℹ️ {}", n)).unwrap_or_default();
     let msg = if relist {
         format!(
             "✅ 已匯出新版 Shopify CSV：{}！匯入時勾選「覆寫目前擁有相同識別碼的產品」即可更新。",

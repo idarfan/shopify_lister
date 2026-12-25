@@ -18,7 +18,7 @@ pub(crate) use store::store_products_url;
 // web-fill：直接開 Shopify 新增商品頁填寫（SPEC-web-fill.md）。對外只提供下列項目（使用者裁示 6）。
 mod web_fill;
 pub use web_fill::{
-    cleanup_pending_on_startup, fill_new_product_page, pending_cleanup_count, FillProgress,
+    cleanup_pending_on_startup, fill_new_product_page, guard_new_listing, pending_cleanup_count, FillProgress, ListingChecked,
 };
 
 /// CSV／重新上架用的 SEO 與覆寫值：存下來的網址代碼放進 #01（使用者 2026-12-17 裁示，避免變成重複商品）

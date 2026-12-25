@@ -6,6 +6,7 @@
 
 pub mod amazon;
 pub mod analytics;
+pub mod barcode;
 pub mod bridge;
 pub mod category;
 pub mod cdp;
@@ -18,6 +19,7 @@ pub mod models;
 pub mod retext;
 pub mod review;
 pub mod shopify;
+pub mod source_scrub;
 pub mod source_site;
 #[cfg(test)]
 mod test_dirs;

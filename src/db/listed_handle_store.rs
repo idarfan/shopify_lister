@@ -69,6 +69,28 @@ pub fn overrides_with_stored_handle(overrides: &BTreeMap<usize, String>, stored:
     out
 }
 
+/// 同一個來源的上架紀錄：(listed_products.id, Shopify 商品 ID, 網址代碼)
+pub type SourceRecord = (String, Option<String>, Option<String>);
+
+/// 同一個 Amazon 網址（比對 `normalize_amazon_url`）的其他上架紀錄：(id, Shopify 商品 ID, 網址代碼)。
+/// 上架欄位 P3 防重複建立用；`exclude_id` 是這次按「建立」的那筆
+pub fn same_source_records(conn: &Connection, amazon_url: &str, exclude_id: &str) -> Result<Vec<SourceRecord>> {
+    let key = crate::models::normalize_amazon_url(amazon_url);
+    let mut stmt = conn.prepare("SELECT id, amazon_url, shopify_product_id, shopify_handle FROM listed_products WHERE id <> ?1")?;
+    let rows = stmt.query_map(params![exclude_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, url, gid, handle) = row?;
+        if crate::models::normalize_amazon_url(&url) == key {
+            let blank_none = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+            out.push((id, blank_none(gid), blank_none(handle)));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +167,21 @@ mod tests {
         assert_eq!(out.get(&1).map(String::as_str), Some("my-own"));
         assert_eq!(out.get(&44).map(String::as_str), Some("t"));
         assert_eq!(user.len(), 2, "原本的 map 不變");
+    }
+
+    #[test]
+    fn same_source_records_match_normalized_url_and_skip_this_one() {
+        let conn = open_db(Path::new(":memory:")).unwrap();
+        seed(&conn, "old");
+        seed(&conn, "now");
+        seed(&conn, "other");
+        conn.execute("UPDATE listed_products SET amazon_url = 'https://www.amazon.co.jp/dp/B0OTHER001' WHERE id = 'other'", []).unwrap();
+        conn.execute("UPDATE listed_products SET shopify_product_id = 'gid://shopify/Product/1', shopify_handle = 'cup' WHERE id = 'old'", []).unwrap();
+        // 查詢參數不同也算同一件（normalize_amazon_url）；這次這筆（now）不算
+        let got = same_source_records(&conn, "https://www.amazon.co.jp/dp/B0TEST0001?th=1&psc=1", "now").unwrap();
+        assert_eq!(got, vec![("old".to_owned(), Some("gid://shopify/Product/1".to_owned()), Some("cup".to_owned()))]);
+        conn.execute("UPDATE listed_products SET shopify_product_id = '  ' WHERE id = 'old'", []).unwrap();
+        let blank = same_source_records(&conn, "https://www.amazon.co.jp/dp/B0TEST0001", "now").unwrap();
+        assert_eq!(blank[0].1, None, "空白當成沒有");
     }
 }

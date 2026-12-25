@@ -884,7 +884,16 @@ function buildProduct(id) {
 function newProductId() {
   return String(Math.floor(Date.now() / 1000));
 }
+// P3（P0 決定 5）：按下立即停用「建立」與「匯出 CSV」，忙碌中再按不送第二次
+function lockSubmitButtons() {
+  for (const id of ["btn-create", "btn-csv"]) {
+    const b = $(id);
+    if (b) b.disabled = true;
+  }
+}
 function createShopify() {
+  if (S.isBusy) return;
+  lockSubmitButtons();
   S.isBusy = true;
   const item = buildProduct(newProductId());
   S.fillProgress = null;
@@ -893,6 +902,8 @@ function createShopify() {
   invoke("create_shopify", { product: item });
 }
 function exportCsv() {
+  if (S.isBusy) return;
+  lockSubmitButtons();
   S.isBusy = true;
   setStatus("⏳ 正在生成 Shopify 官方標準 CSV 檔案...");
   renderEditorMeta();

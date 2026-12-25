@@ -595,7 +595,8 @@ fn payload_seo_fields_from_61_with_override() {
     let mut product = sample_product();
     product.amazon_url = "https://www.amazon.co.jp/dp/B0ABC12345".to_owned();
     let (payload, _) = build_fill_payload(&product);
-    assert_eq!(payload.handle.as_deref(), Some("jp-b0abc12345"));
+    let handle = payload.handle.clone().unwrap();
+    assert!(!handle.is_empty() && !handle.contains("b0abc12345"), "P3：handle 不含編號 {}", handle);
     assert!(payload.seo_title.is_some() && payload.seo_description.is_some());
     product.shopify_field_overrides.insert(1, "custom-handle".to_owned());
     product.shopify_field_overrides.insert(44, "自訂標題".to_owned());
@@ -632,9 +633,9 @@ fn stage_renamed_copies_with_handle_names() {
     let b = dir.join("img02_x.png");
     std::fs::write(&a, b"a").unwrap();
     std::fs::write(&b, b"b").unwrap();
-    let out = stage_renamed(&[a.as_path(), b.as_path()], "jp-b0abc12345", &dir.join("tmp")).unwrap();
-    assert_eq!(out.paths[0].file_name().unwrap(), "jp-b0abc12345-01.jpg");
-    assert_eq!(out.paths[1].file_name().unwrap(), "jp-b0abc12345-02.png");
+    let out = stage_renamed(&[a.as_path(), b.as_path()], "titanium-cup", &dir.join("tmp")).unwrap();
+    assert_eq!(out.paths[0].file_name().unwrap(), "titanium-cup-01.jpg");
+    assert_eq!(out.paths[1].file_name().unwrap(), "titanium-cup-02.png");
     assert!(a.exists() && b.exists(), "原圖不動");
     // 不是圖片的內容：補白邊失敗就用原檔、記下來，不擋上傳（P39）
     assert_eq!(std::fs::read(&out.paths[0]).unwrap(), b"a");

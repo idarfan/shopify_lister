@@ -204,7 +204,7 @@ pub struct SeoInputs {
     pub title_zh: Option<String>,
     pub seo_title: Option<String>,
     pub seo_description: Option<String>,
-    /// 翻譯產出的英文 Handle 關鍵字（無 ASIN 時接入 Handle 產生）
+    /// 翻譯產出的英文 Handle 關鍵字（Handle 第一順位；P3 起不接 ASIN）
     pub handle_keywords: Option<String>,
     pub tags: Vec<String>,
     /// 每張圖的「標題」role 譯文（沒有就 None），alt 組字用
@@ -253,26 +253,20 @@ fn stable_hash(text: &str) -> String {
     format!("{:012x}", h & 0xffff_ffff_ffff)
 }
 
-/// 英文關鍵字截到能接上 `-<asin>` 且總長 ≤60（不切半個字）
-fn keywords_with_asin(keywords: &[String], asin: &[String]) -> String {
-    let suffix = asin.join("-");
-    let room = 60usize.saturating_sub(suffix.len() + 1);
-    let mut head = String::new();
-    for part in keywords {
-        let next = if head.is_empty() { part.len() } else { head.len() + 1 + part.len() };
-        if next > room {
-            break;
-        }
-        if !head.is_empty() {
-            head.push('-');
-        }
-        head.push_str(part);
-    }
-    if head.is_empty() { format!("jp-{}", suffix) } else { format!("{}-{}", head, suffix) }
+/// P3：handle 零件去掉來源（這件的 ASIN、B0 開頭 10 碼、amazon／amzn）
+fn source_free_parts(parts: Vec<String>, asin: Option<&str>) -> Vec<String> {
+    let own = asin.map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty());
+    parts
+        .into_iter()
+        .filter(|p| Some(p) != own.as_ref())
+        .filter(|p| !(p.len() == 10 && p.starts_with("b0")))
+        .filter(|p| p != "amazon" && p != "amzn")
+        .collect()
 }
 
-/// Handle 穩定產生（SEO 規格第 3 節；2026-12-17 使用者裁示）：
-/// ASIN＋handle_keywords → jp-ASIN → handle_keywords → 品牌+型號 → 標題英數字 → 來源網址雜湊
+/// Handle 穩定產生（SEO 規格第 3 節；上架欄位 P3：不含 Amazon 編號）：
+/// handle_keywords → 品牌+型號 → 標題英數字 → 來源網址雜湊（雜湊看不出編號）。
+/// `asin` 只用來把混進關鍵字、品牌、型號、標題的編號去掉；撞名加 -2、-3 在建立前另外查（`dup_guard`）
 pub fn generate_handle_with(
     title: &str,
     asin: Option<&str>,
@@ -281,35 +275,35 @@ pub fn generate_handle_with(
     handle_keywords: Option<&str>,
     source_url: &str,
 ) -> String {
-    let keyword_parts = handle_keywords.map(slug_parts).unwrap_or_default();
-    if let Some(asin) = asin.map(str::trim).filter(|a| !a.is_empty()) {
-        let parts = slug_parts(asin);
-        if !parts.is_empty() && !keyword_parts.is_empty() {
-            return keywords_with_asin(&keyword_parts, &parts);
-        }
-        if !parts.is_empty() {
-            return join_handle_parts(&[vec!["jp".to_owned()], parts].concat());
-        }
+    let clean = |text: &str| source_free_parts(slug_parts(text), asin);
+    let keyword_parts = handle_keywords.map(clean).unwrap_or_default();
+    if !keyword_parts.is_empty() {
+        return join_handle_parts(&keyword_parts);
     }
-    if let Some(kw) = handle_keywords {
-        let parts = slug_parts(kw);
-        if !parts.is_empty() {
-            return join_handle_parts(&parts);
-        }
-    }
-    let mut parts = slug_parts(brand);
+    let mut parts = clean(brand);
     if let Some(m) = model {
-        parts.extend(slug_parts(m));
+        parts.extend(clean(m));
     }
     if parts.len() >= 2 || (parts.len() == 1 && parts[0].len() >= 3) {
         return join_handle_parts(&parts);
     }
-    let title_parts = slug_parts(title);
+    let title_parts = clean(title);
     if !title_parts.is_empty() {
         return join_handle_parts(&title_parts);
     }
     let seed = if source_url.trim().is_empty() { title } else { source_url.trim() };
     format!("jp-item-{}", stable_hash(seed))
+}
+
+
+/// P3：已經產生（或使用者覆寫）的 handle 去掉編號與 amazon 零件；沒有要去的就原樣回傳
+pub fn source_free_handle(handle: &str, asin: Option<&str>) -> String {
+    let parts = slug_parts(handle);
+    let kept = source_free_parts(parts.clone(), asin);
+    if kept.len() == parts.len() {
+        return handle.to_owned();
+    }
+    join_handle_parts(&kept)
 }
 
 /// 相容舊呼叫端：只有標題時仍穩定（純中文標題用標題雜湊，不再用時間戳）
@@ -670,6 +664,9 @@ fn csv_escape(field: &str) -> String {
     }
 }
 
+/// CSV 主列的圖片網址欄（Image Src、Variant Image）：不做來源字樣清理
+const CSV_URL_COLUMNS: [usize; 2] = [32, 49];
+
 /// 61 欄 #05 Product Category（P2）
 pub const FIELD_CATEGORY: usize = 5;
 
@@ -759,7 +756,8 @@ pub fn build_shopify_official_csv_with_seo(
     let unit_base_unit = get_val(27);
 
     let variant_sku = get_val(28);
-    let variant_barcode = get_val(29);
+    // P3 決定 2：只輸出檢查碼正確的手填條碼，否則留空
+    let variant_barcode = crate::barcode::barcode_or_blank(&get_val(29));
     let variant_inv_tracker = get_val(30);
     let variant_inv_qty = get_val(31);
     let variant_inv_policy = get_val(32);
@@ -812,7 +810,6 @@ pub fn build_shopify_official_csv_with_seo(
     let gs_label3 = get_val(55);
     let gs_label4 = get_val(56);
 
-    let mf_source_url = get_val(59);
     let mf_material = get_val(60);
     let mf_shipping_note = get_val(61);
 
@@ -873,7 +870,6 @@ pub fn build_shopify_official_csv_with_seo(
         "Status",
         "Country/Region of Origin",
         "Harmonized System Code",
-        "Metafield: custom.source_url [url]",
         "Metafield: custom.material_spec [single_line_text_field]",
         "Metafield: custom.shipping_note [single_line_text_field]",
     ];
@@ -889,6 +885,10 @@ pub fn build_shopify_official_csv_with_seo(
         "1".to_string()
     };
 
+    // P3 決定 3：送出的文字去掉編號與 Amazon 字樣（圖片網址欄除外：Shopify 要靠它下載圖片）
+    let asin = asin_from_url(amazon_url);
+    let clean = |c: &str| crate::source_scrub::scrub(c, asin.as_deref()).text;
+    let handle = source_free_handle(&handle, asin.as_deref());
     let main_row: Vec<String> = vec![
         handle.clone(),
         effective_title,
@@ -946,7 +946,6 @@ pub fn build_shopify_official_csv_with_seo(
         status,
         origin_country,
         hs_code,
-        mf_source_url,
         mf_material,
         mf_shipping_note,
     ];
@@ -954,7 +953,8 @@ pub fn build_shopify_official_csv_with_seo(
     lines.push(
         main_row
             .iter()
-            .map(|c| csv_escape(c))
+            .enumerate()
+            .map(|(i, c)| if CSV_URL_COLUMNS.contains(&i) { csv_escape(c) } else { csv_escape(&clean(c)) })
             .collect::<Vec<_>>()
             .join(","),
     );
@@ -965,7 +965,7 @@ pub fn build_shopify_official_csv_with_seo(
         extra_row[0] = handle.clone(); // Handle
         extra_row[32] = img_url.clone(); // Image Src
         extra_row[33] = format!("{}", idx + 1); // Image Position
-        extra_row[34] = image_alt_text(title, seo.image_titles.get(idx).and_then(|t| t.as_deref()), idx + 1); // Image Alt Text（每張不同）
+        extra_row[34] = clean(&image_alt_text(title, seo.image_titles.get(idx).and_then(|t| t.as_deref()), idx + 1)); // Image Alt Text（每張不同）
         lines.push(
             extra_row
                 .iter()
@@ -983,24 +983,26 @@ mod seo_tests {
     use super::*;
 
     #[test]
-    fn handle_asin_stable() {
-        let h = generate_handle_with("純中文標題", Some("B0ABC12345"), "", None, None, "https://www.amazon.co.jp/dp/B0ABC12345");
-        assert_eq!(h, "jp-b0abc12345");
-        assert_eq!(h, generate_handle_with("改了標題", Some("B0ABC12345"), "", None, None, ""));
+    fn handle_never_contains_asin() {
+        // 上架欄位 P3：handle 不含編號；純中文標題、沒有關鍵字時用來源網址雜湊（同網址同結果、看不出編號）
+        let url = "https://www.amazon.co.jp/dp/B0ABC12345";
+        let h = generate_handle_with("純中文標題", Some("B0ABC12345"), "", None, None, url);
+        assert!(h.starts_with("jp-item-") && !h.contains("b0abc12345"), "{}", h);
+        assert_eq!(h, generate_handle_with("改了標題", Some("B0ABC12345"), "", None, None, url));
     }
 
     #[test]
-    fn handle_keywords_plus_asin_when_both_exist() {
-        // 使用者 2026-12-17：英文關鍵字＋ASIN（有利搜尋、網址仍固定）；沒有關鍵字才 jp-ASIN
+    fn handle_keywords_only_and_source_parts_dropped() {
         let h = generate_handle_with("標題", Some("B0HFJBNHFL"), "", None, Some("bear-spray-repellent-outdoor-hiking"), "");
-        assert_eq!(h, "bear-spray-repellent-outdoor-hiking-b0hfjbnhfl");
-        // 太長時截關鍵字、ASIN 一定保留，總長 ≤60、不切半個字
+        assert_eq!(h, "bear-spray-repellent-outdoor-hiking");
         let long = generate_handle_with("", Some("B0G2HHNF2D"), "", None, Some("sensereo-bastion-carbon-monoxide-detector-camping-outdoor"), "");
-        assert!(long.len() <= 60 && long.ends_with("-b0g2hhnf2d"), "{}", long);
-        assert_eq!(long, "sensereo-bastion-carbon-monoxide-detector-camping-b0g2hhnf2d");
-        // 關鍵字是空的或沒有英數字 → 退回 jp-ASIN
-        assert_eq!(generate_handle_with("", Some("B0HFJBNHFL"), "", None, Some("  "), ""), "jp-b0hfjbnhfl");
-        assert_eq!(generate_handle_with("", Some("B0HFJBNHFL"), "", None, Some("防熊"), ""), "jp-b0hfjbnhfl");
+        assert_eq!(long, "sensereo-bastion-carbon-monoxide-detector-camping-outdoor");
+        // 關鍵字、品牌、標題裡混進的編號與 amazon 也去掉
+        let kw = generate_handle_with("", Some("B07WPDDKGT"), "", None, Some("mitsubishi led lantern B07WPDDKGT"), "");
+        assert_eq!(kw, "mitsubishi-led-lantern");
+        assert_eq!(generate_handle_with("Lamp B0CW1S7JL9 Amazon", None, "", None, None, ""), "lamp");
+        // 關鍵字沒有英數字 → 往下走品牌＋型號
+        assert_eq!(generate_handle_with("", Some("B0HFJBNHFL"), "Vireon", Some("BS-300"), Some("防熊"), ""), "vireon-bs-300");
     }
 
     #[test]
@@ -1055,7 +1057,8 @@ mod seo_tests {
             "https://www.amazon.co.jp/dp/B0ABC12345", &BTreeMap::new(), &seo,
         );
         let get = |i: usize| fields.iter().find(|r| r.index == i).unwrap().value.clone();
-        assert_eq!(get(1), "jp-b0abc12345");
+        let handle = get(1);
+        assert!(handle.starts_with("jp-item-") && !handle.contains("b0abc12345"), "{}", handle);
         assert_eq!(get(41), "鈦杯－主圖");
         assert_eq!(get(44), "鈦杯");
         assert!(get(45).contains("輕量好攜帶"));
@@ -1063,7 +1066,7 @@ mod seo_tests {
             "鈦杯", "## 商品特色\n- 輕量好攜帶", 1000.0, 0.3, &urls,
             "https://www.amazon.co.jp/dp/B0ABC12345", &BTreeMap::new(), &seo,
         );
-        assert!(csv.contains("jp-b0abc12345"));
+        assert!(csv.contains(&handle));
         assert!(csv.contains("鈦杯－主圖") && csv.contains("鈦杯（第 2 張）"), "CSV 每列 alt 不同");
     }
 
@@ -1090,13 +1093,13 @@ mod seo_tests {
         assert_eq!(get(7), "鈦杯, 露營");
         assert_eq!(get(44), "鈦杯 300ml 露營推薦");
         assert_eq!(get(45), "翻譯產出的 SEO 描述。");
-        // 有 ASIN 時是關鍵字＋ASIN（2026-12-17 使用者裁示）；覆寫仍優先於翻譯產出
+        // 上架欄位 P3：有 ASIN 也只用關鍵字；覆寫仍優先於翻譯產出
         let mut ov = BTreeMap::new();
         ov.insert(44, "覆寫標題".to_owned());
         let fields = build_shopify_61_fields_with_seo(
             "鈦杯", "", 1000.0, 0.3, &[], "https://www.amazon.co.jp/dp/B0ABC12345", &ov, &seo,
         );
-        assert_eq!(fields[0].value, "titanium-cup-300ml-b0abc12345");
+        assert_eq!(fields[0].value, "titanium-cup-300ml");
         assert_eq!(fields[43].value, "覆寫標題");
     }
 

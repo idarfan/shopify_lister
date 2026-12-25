@@ -32,6 +32,13 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-25 — 上架欄位修正 P3：不再把 Amazon 編號送到 Shopify、防重複建立
+
+- 網址代碼不再接 ASIN（關鍵字 → 品牌＋型號 → 標題英數字 → 網址雜湊），上傳圖片檔名跟著不含編號。
+- 送到 Shopify 的文字（網頁填寫與 CSV）自動刪掉這件的編號、B0 開頭 10 碼、amazon／アマゾン／亞馬遜、Amazon 網址，狀態列說明刪了什麼；本機資料不改（source_scrub.rs）。
+- CSV 拿掉 `custom.source_url` 欄；#29 條碼只輸出檢查碼正確的 GTIN（barcode.rs）。
+- 「建立」與新匯出 CSV 前檢查（dup_guard.rs）：已建立過就擋、上次填過沒記到 ID 就查商店、網址代碼撞名改 -2、-3；查不到 Shopify 也擋。按下按鈕立即停用。
+
 ### 2026-12-24 — v0.15.31：填頁修正 U1（審查 PASS）
 
 - 升版 v0.15.31，內容為 U1（835de13）：圖片順序誤報、標籤點到類別欄。
