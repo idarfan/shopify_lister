@@ -2,7 +2,7 @@
 //! 使用者可能在網頁上改過廠商，所以看的是商店裡的值，不是程式填的值。
 //! - 空白、固定禁止值、等於店名 → ⛔，商品維持草稿。
 //! - 店名沒核對過（讀不到、本機也沒有紀錄）或讀不到廠商 → 不顯示「可上架」，商品維持草稿。
-//! - 其餘 → 可上架（商品仍是草稿，由使用者自己到後台改成上架中）。
+//! - 其餘 → 通過。「可上架」不在這裡說：P4 審查 r1 裁示 1，要等儲存後全部步驟都成功才由 `tag_patch` 顯示。
 
 use super::check::{ShopName, FORBIDDEN_VENDORS, MSG_SHOP_UNVERIFIED};
 use super::script::compare_key;
@@ -52,7 +52,7 @@ pub fn after_save(vendor: Result<&str, &str>, shop: &ShopName) -> AfterSave {
     match shop {
         ShopName::Fresh(name) | ShopName::Cached(name) if same(v, name) => block(v, "和商店名稱相同，不是品牌"),
         ShopName::Fresh(_) | ShopName::Cached(_) => {
-            AfterSave::Ok(format!("✅ 儲存後核對：廠商「{}」通過，可上架（目前是草稿，確認後到後台改成上架中）", v))
+            AfterSave::Ok(format!("✅ 儲存後核對：廠商「{}」通過", v))
         }
         ShopName::Unknown | ShopName::Skip => {
             AfterSave::Unverified(format!("⚠️ 儲存後核對：{}（目前是「{}」）；商品維持草稿", MSG_SHOP_UNVERIFIED, v))

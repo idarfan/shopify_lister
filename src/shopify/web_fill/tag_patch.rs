@@ -278,14 +278,37 @@ async fn ensure_draft(api: &AdminApi, gid: &str) -> Result<(), String> {
     }
 }
 
-/// 把商品 ID 存進本機；回傳狀態列文字
-fn remember_product_id(listed_id: &str, gid: &str) -> String {
+/// 把商品 ID 存進本機；回傳有沒有存下與狀態列文字
+fn remember_product_id(listed_id: &str, gid: &str) -> (bool, String) {
     let saved = crate::db::open_db(std::path::Path::new(crate::db::DB_PATH))
         .and_then(|conn| crate::db::category_store::save_product_id(&conn, listed_id, gid));
     match saved {
-        Ok(true) => format!("已記下 Shopify 商品 ID（{}）", gid),
-        Ok(false) => format!("⚠️ 本機找不到這件商品的紀錄，商品 ID（{}）沒有存下", gid),
-        Err(e) => format!("⚠️ 商品 ID（{}）沒存進本機：{:#}", gid, e),
+        Ok(true) => (true, format!("已記下 Shopify 商品 ID（{}）", gid)),
+        Ok(false) => (false, format!("⚠️ 本機找不到這件商品的紀錄，商品 ID（{}）沒有存下", gid)),
+        Err(e) => (false, format!("⚠️ 商品 ID（{}）沒存進本機：{:#}", gid, e)),
+    }
+}
+
+/// 儲存後各步驟有沒有做成（P4 審查 r1 裁示 1：全部做成才可上架；標籤不算）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct SavedSteps {
+    pub id_saved: bool,
+    pub vendor_ok: bool,
+    /// 類別寫入並讀回相同；沒有要寫的類別算沒做成（P4 起建立前一定要選類別）
+    pub category_ok: bool,
+    /// 需要確認草稿時確認成功；不需要時為 true
+    pub draft_ok: bool,
+}
+
+pub(crate) const MSG_MAY_GO_LIVE: &str = "✅ 儲存後全部通過，可上架（目前是草稿，確認後到後台改成上架中）";
+pub(crate) const MSG_NOT_READY: &str = "⚠️ 儲存後還有項目沒做成（見上面），商品維持草稿，先不要改成上架中";
+
+/// 狀態列最後一行：全部做成才說「可上架」
+pub(super) fn go_live_line(s: SavedSteps) -> &'static str {
+    if s.id_saved && s.vendor_ok && s.category_ok && s.draft_ok {
+        MSG_MAY_GO_LIVE
+    } else {
+        MSG_NOT_READY
     }
 }
 
@@ -313,22 +336,33 @@ async fn after_saved(gid: &str, job: &Job, target: &Target) -> Vec<String> {
     if let Err(outcome) = settle_identity(|| api.product_identity(gid), target, HANDLE_POLL, HANDLE_SETTLE_WAIT).await {
         return part_messages(&outcome, job);
     }
-    let mut out = vec![remember_product_id(&job.listed_id, gid)];
+    let (id_saved, id_line) = remember_product_id(&job.listed_id, gid);
+    let mut out = vec![id_line];
     // P4 決定 3：讀回商店裡的廠商再核對一次（使用者可能在網頁上改過）；沒通過或沒核對到一律維持草稿
     let vendor = super::vendor_after_save::store_vendor_verdict(&api, gid).await;
     out.push(vendor.message().to_owned());
-    match draft_step(job.ensure_draft, vendor.may_go_live()) {
-        DraftStep::PageNotDraft => out.push(draft_message(&ensure_draft(&api, gid).await)),
-        DraftStep::KeepDraft => out.push(kept_draft_message(&ensure_draft(&api, gid).await)),
-        DraftStep::None => {}
+    let draft = match draft_step(job.ensure_draft, vendor.may_go_live()) {
+        DraftStep::PageNotDraft => Some((ensure_draft(&api, gid).await, true)),
+        DraftStep::KeepDraft => Some((ensure_draft(&api, gid).await, false)),
+        DraftStep::None => None,
+    };
+    if let Some((result, page_not_draft)) = &draft {
+        out.push(if *page_not_draft { draft_message(result) } else { kept_draft_message(result) });
     }
     if !job.tags.is_empty() {
+        // 標籤補寫失敗只列出，不影響「可上架」（使用者 12-25 裁示）
         out.push(message(&add_tags(&api, gid, &job.tags).await, &job.tags));
     }
-    if let Some(cat) = &job.category {
-        let (outcome, before) = set_category(&api, gid, cat).await;
-        out.push(category_message(&outcome, cat, before.as_ref().map(|b| b.as_deref())));
-    }
+    let category_ok = match &job.category {
+        Some(cat) => {
+            let (outcome, before) = set_category(&api, gid, cat).await;
+            out.push(category_message(&outcome, cat, before.as_ref().map(|b| b.as_deref())));
+            outcome == PatchOutcome::Added
+        }
+        None => false,
+    };
+    let draft_ok = draft.as_ref().is_none_or(|(r, _)| r.is_ok());
+    out.push(go_live_line(SavedSteps { id_saved, vendor_ok: vendor.may_go_live(), category_ok, draft_ok }).to_owned());
     out
 }
 

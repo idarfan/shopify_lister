@@ -98,7 +98,7 @@ async fn export_csv(
     let note = vendor_note.map(|n| format!("　⚠️ {}", n)).unwrap_or_default()
         + &guard_note.map(|n| format!("　ℹ️ {}", n)).unwrap_or_default();
     let msg = format!(
-        "✅ 已匯出 Shopify CSV：{}！請在 Shopify 產品頁按右上角「匯入」上傳此檔，Shopify 會自動抓取所有圖片。",
+        "✅ 已匯出 Shopify CSV：{}！請在 Shopify 產品頁按右上角「匯入」上傳此檔，Shopify 會自動抓取所有圖片。匯入後是草稿，確認無誤再到後台改成上架中。",
         clean_path
     );
     Ok((product, msg + &note))

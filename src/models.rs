@@ -575,8 +575,9 @@ pub fn build_shopify_61_fields_with_seo(
         // 類型預設留空（2026-12-03 裁示）；標籤用翻譯產出（SEO-2），無產出留空不自動產
         ("1. 基本識別與內容", "Type (自訂商品類型)", String::new(), false),
         ("1. 基本識別與內容", "Tags (商品標籤)", tags.clone(), !tags.is_empty()),
-        ("1. 基本識別與內容", "Published (是否發布)", "TRUE".to_string(), false),
-        ("1. 基本識別與內容", "Status (上架狀態)", "active".to_string(), false),
+        // P4 審查 r1 裁示 2：建立一律草稿（網頁填寫與 CSV 相同），使用者確認後自己到後台改成上架中
+        ("1. 基本識別與內容", "Published (是否發布)", CSV_PUBLISHED.to_string(), false),
+        ("1. 基本識別與內容", "Status (上架狀態)", CSV_STATUS.to_string(), false),
         ("2. 多規格屬性", "Option1 Name", "Title".to_string(), false),
         ("2. 多規格屬性", "Option1 Value", "Default Title".to_string(), false),
         ("2. 多規格屬性", "Option1 Linked To", "".to_string(), false),
@@ -667,6 +668,10 @@ fn csv_escape(field: &str) -> String {
 /// CSV 主列的圖片網址欄（Image Src、Variant Image）：不做來源字樣清理
 const CSV_URL_COLUMNS: [usize; 2] = [32, 49];
 
+/// CSV 的 Published／Status（P4 審查 r1 裁示 2：匯入成草稿、不發布）
+pub const CSV_PUBLISHED: &str = "FALSE";
+pub const CSV_STATUS: &str = "draft";
+
 /// 61 欄 #05 Product Category（P2）
 pub const FIELD_CATEGORY: usize = 5;
 
@@ -747,8 +752,9 @@ pub fn shopify_csv_table_with_seo(
     let product_category = get_val(5);
     let product_type = get_val(6);
     let tags = get_val(7);
-    let published = get_val(8);
-    let status = get_val(9);
+    // P4 審查 r1 裁示 2：CSV 一律匯入成草稿，不看 #08／#09 的覆寫值（照原樣匯入不可直接上架）
+    let published = CSV_PUBLISHED.to_owned();
+    let status = CSV_STATUS.to_owned();
 
     let opt1_name = get_val(10);
     let opt1_val = get_val(11);

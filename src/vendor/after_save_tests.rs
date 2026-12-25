@@ -20,7 +20,7 @@ fn brand_with_verified_shop_name_may_go_live() {
     for shop in [fresh(), ShopName::Cached(SHOP.into())] {
         let r = after_save(Ok("三菱電機"), &shop);
         assert!(r.may_go_live(), "{r:?}");
-        assert!(r.message().contains("可上架"));
+        assert!(r.message().contains("通過") && !r.message().contains("可上架"), "可上架要等全部步驟完成才說");
     }
 }
 

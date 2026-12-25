@@ -238,3 +238,24 @@ fn failed_or_unverified_vendor_after_save_keeps_draft() {
     assert!(kept_draft_message(&Ok(())).contains("草稿"));
     assert!(kept_draft_message(&Err("x".into())).starts_with("⛔"));
 }
+
+#[test]
+fn may_go_live_only_after_every_step_succeeds() {
+    // P4 審查 r1 問題 1：廠商通過但類別失敗時，不能出現「可上架」
+    let all = SavedSteps { id_saved: true, vendor_ok: true, category_ok: true, draft_ok: true };
+    assert_eq!(go_live_line(all), MSG_MAY_GO_LIVE);
+    for broken in [
+        SavedSteps { category_ok: false, ..all },
+        SavedSteps { vendor_ok: false, ..all },
+        SavedSteps { id_saved: false, ..all },
+        SavedSteps { draft_ok: false, ..all },
+    ] {
+        let line = go_live_line(broken);
+        assert!(!line.contains("可上架") && line.contains("維持草稿"), "{broken:?} → {line}");
+    }
+    // 沒儲存、逾時、不是這件時的各行也不會出現「可上架」
+    let job = Job { tags: vec!["a".into()], category: None, listed_id: "1".into(), ensure_draft: true };
+    for o in [PatchOutcome::TimedOut, PatchOutcome::NotSaved("x".into()), PatchOutcome::Failed("x".into())] {
+        assert!(part_messages(&o, &job).iter().all(|l| !l.contains("可上架")));
+    }
+}

@@ -46,3 +46,17 @@ fn csv_check_uses_final_cells_and_warns_on_bad_barcode() {
     let barcode_col = table.headers.iter().position(|h| h == "Variant Barcode").unwrap();
     assert_eq!(table.rows[0][barcode_col], "");
 }
+
+#[test]
+fn csv_is_always_exported_as_draft() {
+    // P4 審查 r1 裁示 2：照原樣匯入不可直接上架；#08／#09 的覆寫也不改變
+    let mut p = blocked_product();
+    p.shopify_field_overrides.insert(8, "TRUE".into());
+    p.shopify_field_overrides.insert(9, "active".into());
+    let t = crate::shopify::presend_csv_with(&p, &crate::models::SeoInputs::default(), &p.shopify_field_overrides).err();
+    assert!(t.is_some(), "測試商品本身會被擋，改用表格直接看");
+    let table = crate::models::shopify_csv_table_with_seo(&p.title, &p.description_text, 1.0, 0.1, &p.image_urls, &p.amazon_url, &p.shopify_field_overrides, &Default::default());
+    let col = |h: &str| table.headers.iter().position(|x| x == h).unwrap();
+    assert_eq!(table.rows[0][col("Status")], "draft");
+    assert_eq!(table.rows[0][col("Published")], "FALSE");
+}
