@@ -107,6 +107,7 @@ pub async fn check_relist_target(product: &ListedProduct) -> std::result::Result
 }
 
 pub use web_fill::StoreProduct;
+pub use web_fill::read_listing_online;
 
 /// 重新上架（使用者 2026-12-17 裁示）：下架＝商店裡改成草稿；重新上架＝用網址代碼找到同一件草稿、改回上架中。
 /// 名稱可能在後台改過，所以不比對名稱；只有草稿才改。

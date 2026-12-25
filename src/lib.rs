@@ -15,6 +15,9 @@ pub mod desc_format;
 pub mod image_replace;
 pub mod image_store;
 pub mod image_upright;
+pub mod listing_sync;
+#[cfg(test)]
+mod listing_sync_fixture;
 pub mod models;
 pub mod retext;
 pub mod review;

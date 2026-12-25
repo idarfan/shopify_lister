@@ -31,6 +31,8 @@ pub(crate) async fn search_store_categories(term: &str) -> anyhow::Result<Vec<cr
 }
 mod category_api;
 mod dup_guard;
+mod listing_snapshot;
+pub use listing_snapshot::read_online as read_listing_online;
 mod cleanup;
 mod file_ids;
 mod images;
@@ -686,3 +688,7 @@ mod s3_tests;
 #[cfg(test)]
 #[path = "web_fill_layout_tests.rs"]
 mod layout_tests;
+
+#[cfg(test)]
+#[path = "web_fill/listing_resend_tests.rs"]
+mod listing_resend_tests;
