@@ -356,9 +356,8 @@ function renderSubmitRow() {
   if (S.editingId && S.editingTitle) {
     row.innerHTML = /* trusted：canSubmit 是內部布林值 */ `
       <button type="button" class="btn btn-relist btn-big" id="btn-relist" ${canSubmit ? "" : "disabled"}>🔁 重新上架（把商店裡的草稿改回上架中）</button>
-      <button type="button" class="btn btn-big" id="btn-relist-csv" ${canSubmit ? "" : "disabled"}>📥 匯出 CSV（備用）</button>`;
+      <button type="button" class="btn btn-big" id="btn-relist-csv" disabled title="還沒查清楚 CSV 覆寫時圖片會保留還是被替換，先停用（上架欄位 P4 決定 2）">📥 匯出覆寫 CSV（停用中）</button>`;
     $("btn-relist").addEventListener("click", relistActivate);
-    $("btn-relist-csv").addEventListener("click", relist);
   } else {
     row.innerHTML = `
       <button type="button" class="btn btn-primary btn-big" id="btn-create" ${canSubmit ? "" : "disabled"}>🛒 確認運費並開 Shopify 新增商品頁自動填寫</button>
@@ -936,13 +935,6 @@ async function relistActivate() {
   } catch (e) {
     done(`❌ 重新上架失敗：${e}`);
   }
-}
-
-function relist() {
-  S.isBusy = true;
-  setStatus("⏳ 正在核對商店裡的網址代碼，再匯出 CSV（備用）...");
-  renderEditorMeta();
-  invoke("relist_shopify", { product: buildProduct(S.editingId) });
 }
 
 function resetEditor() {

@@ -71,19 +71,25 @@ pub enum WorkerMsg {
     OpenerGenerated { product_key: String, res: Result<crate::translate::opener::OpenerOutcome, String> },
 }
 
-/// 匯出 CSV（備用，或「重新上架」覆寫同 Handle 商品）；回傳商品與狀態列文字
+/// P4 決定 2：覆寫 CSV 停用時的說明
+pub(crate) const MSG_RELIST_CSV_DISABLED: &str = "⛔ 用 CSV 覆寫既有商品目前停用：還沒查清楚覆寫時圖片會保留還是被替換。\
+要把已下架的商品重新上架，請用「重新上架」的確認框（只把狀態改回上架中，不動內容）；要改內容請到 Shopify 後台修改。";
+
+/// 匯出 CSV（備用）；回傳商品與狀態列文字。`relist`（覆寫既有商品）目前停用
 async fn export_csv(
     browser: Option<&Browser>,
     product: ListedProduct,
     relist: bool,
 ) -> Result<(ListedProduct, String), String> {
-    // P3：新匯出的 CSV 與「建立」同一套檢查（建立過就擋、撞名 -2）；重新上架用的 CSV 照舊（對象就是既有商品）
-    let (product, guard_note) = if relist {
-        (product, None)
-    } else {
-        let checked = crate::shopify::guard_new_listing(&product).await?;
-        (checked.product, checked.note)
-    };
+    // P4 決定 2：查清楚 CSV 覆寫時圖片保留或替換之前，不產生覆寫既有商品的 CSV（不連 Shopify）
+    if relist {
+        return Err(MSG_RELIST_CSV_DISABLED.to_owned());
+    }
+    // P4：不連線的送出前檢查先跑，擋下時對 Shopify 0 次呼叫；匯出時會再用最後的值查一次
+    crate::shopify::presend_csv(&product)?;
+    // P3：新匯出的 CSV 與「建立」同一套檢查（建立過就擋、撞名 -2）
+    let checked = crate::shopify::guard_new_listing(&product).await?;
+    let (product, guard_note) = (checked.product, checked.note);
     let (csv_path, vendor_note) = export_shopify_csv_and_open_import(browser, &product)
         .await
         .map_err(|e| format!("{:#}", e))?;
@@ -91,17 +97,10 @@ async fn export_csv(
     let clean_path = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
     let note = vendor_note.map(|n| format!("　⚠️ {}", n)).unwrap_or_default()
         + &guard_note.map(|n| format!("　ℹ️ {}", n)).unwrap_or_default();
-    let msg = if relist {
-        format!(
-            "✅ 已匯出新版 Shopify CSV：{}！匯入時勾選「覆寫目前擁有相同識別碼的產品」即可更新。",
-            clean_path
-        )
-    } else {
-        format!(
-            "✅ 已匯出 Shopify CSV：{}！請在 Shopify 產品頁按右上角「匯入」上傳此檔，Shopify 會自動抓取所有圖片。",
-            clean_path
-        )
-    };
+    let msg = format!(
+        "✅ 已匯出 Shopify CSV：{}！請在 Shopify 產品頁按右上角「匯入」上傳此檔，Shopify 會自動抓取所有圖片。",
+        clean_path
+    );
     Ok((product, msg + &note))
 }
 
@@ -191,12 +190,8 @@ pub fn spawn_worker(cmd_rx: Receiver<WorkerCmd>, msg_tx: Sender<WorkerMsg>) {
                         let _ = msg_tx.send(WorkerMsg::Status(
                             "⏳ 正在核對商店裡的網址代碼，再重新匯出 Shopify 官方標準 CSV...".to_owned(),
                         ));
-                        let note = image_replace::csv_note(&product.amazon_url).unwrap_or_default();
-                        // 先到商店核對網址代碼（只讀）；找不到就不匯出，避免變成重複商品
-                        let res = match crate::shopify::check_relist_target(&product).await {
-                            Ok(checked) => export_csv(browser, product, true).await.map(|(p, msg)| (p, msg + &checked + &note)),
-                            Err(why) => Err(why),
-                        };
+                        // P4 決定 2：覆寫 CSV 停用，export_csv 直接回停用說明（不核對商店、不產生檔案）
+                        let res = export_csv(browser, product, true).await;
                         let _ = msg_tx.send(WorkerMsg::Relisted(res));
                     }
                     WorkerCmd::FillXPost { product_key, text, images, max_image_bytes } => {
@@ -231,3 +226,7 @@ pub fn spawn_worker(cmd_rx: Receiver<WorkerCmd>, msg_tx: Sender<WorkerMsg>) {
         });
     });
 }
+
+#[cfg(test)]
+#[path = "bridge_presend_tests.rs"]
+mod presend_tests;

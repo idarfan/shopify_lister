@@ -697,6 +697,21 @@ pub fn build_shopify_official_csv_with_seo(
     overrides: &BTreeMap<usize, String>,
     seo: &SeoInputs,
 ) -> String {
+    render_csv(&shopify_csv_table_with_seo(title, description_md, price_twd, weight_kg, image_urls, amazon_url, overrides, seo))
+}
+
+/// CSV 內容（P4：送出前檢查要看最後寫進檔案的每一格，所以先組成表格再轉成文字）
+#[allow(clippy::too_many_arguments)]
+pub fn shopify_csv_table_with_seo(
+    title: &str,
+    description_md: &str,
+    price_twd: f64,
+    weight_kg: f64,
+    image_urls: &[String],
+    amazon_url: &str,
+    overrides: &BTreeMap<usize, String>,
+    seo: &SeoInputs,
+) -> CsvTable {
     let fields = build_shopify_61_fields_with_seo(
         title,
         description_md,
@@ -757,7 +772,9 @@ pub fn build_shopify_official_csv_with_seo(
 
     let variant_sku = get_val(28);
     // P3 決定 2：只輸出檢查碼正確的手填條碼，否則留空
-    let variant_barcode = crate::barcode::barcode_or_blank(&get_val(29));
+    let raw_barcode = get_val(29);
+    let variant_barcode = crate::barcode::barcode_or_blank(&raw_barcode);
+    let barcode_dropped = (!raw_barcode.trim().is_empty() && variant_barcode.is_empty()).then(|| raw_barcode.trim().to_owned());
     let variant_inv_tracker = get_val(30);
     let variant_inv_qty = get_val(31);
     let variant_inv_policy = get_val(32);
@@ -874,10 +891,6 @@ pub fn build_shopify_official_csv_with_seo(
         "Metafield: custom.shipping_note [single_line_text_field]",
     ];
 
-    let mut lines: Vec<String> = Vec::new();
-    // 加上 UTF-8 BOM，確保 Windows Excel 或 Shopify 匯入皆能正確辨識中文與日文
-    lines.push(format!("\u{FEFF}{}", headers.join(",")));
-
     let first_img = image_urls.first().cloned().unwrap_or_default();
     let first_pos = if first_img.is_empty() {
         String::new()
@@ -950,14 +963,11 @@ pub fn build_shopify_official_csv_with_seo(
         mf_shipping_note,
     ];
 
-    lines.push(
-        main_row
-            .iter()
-            .enumerate()
-            .map(|(i, c)| if CSV_URL_COLUMNS.contains(&i) { csv_escape(c) } else { csv_escape(&clean(c)) })
-            .collect::<Vec<_>>()
-            .join(","),
-    );
+    let mut rows = vec![main_row
+        .iter()
+        .enumerate()
+        .map(|(i, c)| if CSV_URL_COLUMNS.contains(&i) { c.clone() } else { clean(c) })
+        .collect::<Vec<_>>()];
 
     // Shopify 官方規範：第 2 張起的圖片只需填 Handle、Image Src、Image Position、Image Alt Text
     for (idx, img_url) in image_urls.iter().enumerate().skip(1) {
@@ -966,15 +976,35 @@ pub fn build_shopify_official_csv_with_seo(
         extra_row[32] = img_url.clone(); // Image Src
         extra_row[33] = format!("{}", idx + 1); // Image Position
         extra_row[34] = clean(&image_alt_text(title, seo.image_titles.get(idx).and_then(|t| t.as_deref()), idx + 1)); // Image Alt Text（每張不同）
-        lines.push(
-            extra_row
-                .iter()
-                .map(|c| csv_escape(c))
-                .collect::<Vec<_>>()
-                .join(","),
-        );
+        rows.push(extra_row);
     }
 
+    CsvTable {
+        headers: headers.iter().map(|h| h.to_string()).collect(),
+        raw_main: main_row,
+        rows,
+        url_columns: CSV_URL_COLUMNS.to_vec(),
+        barcode_dropped,
+    }
+}
+
+/// CSV 表格（P4）：`rows` 是去掉來源字樣後要寫進檔案的值；`raw_main` 是主列清理前的值（找壞掉的圖片連結用）
+#[derive(Debug, Clone, PartialEq)]
+pub struct CsvTable {
+    pub headers: Vec<String>,
+    pub raw_main: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    /// 不做來源字樣清理的圖片網址欄（Image Src、Variant Image）
+    pub url_columns: Vec<usize>,
+    /// #29 手填條碼檢查碼不對、輸出時清空的原值
+    pub barcode_dropped: Option<String>,
+}
+
+/// 轉成 Shopify 匯入用的文字（UTF-8 BOM、CRLF）
+pub fn render_csv(table: &CsvTable) -> String {
+    // 加上 UTF-8 BOM，確保 Windows Excel 或 Shopify 匯入皆能正確辨識中文與日文
+    let mut lines = vec![format!("\u{FEFF}{}", table.headers.join(","))];
+    lines.extend(table.rows.iter().map(|r| r.iter().map(|c| csv_escape(c)).collect::<Vec<_>>().join(",")));
     lines.join("\r\n")
 }
 

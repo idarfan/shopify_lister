@@ -227,3 +227,14 @@ fn draft_messages_and_unsaved_warning_when_page_status_failed() {
     let m = part_messages(&PatchOutcome::NotSaved("分頁已關閉".into()), &job);
     assert!(m.iter().any(|l| l.starts_with("⛔") && l.contains("草稿")), "{m:?}");
 }
+
+#[test]
+fn failed_or_unverified_vendor_after_save_keeps_draft() {
+    // P4 決定 3：儲存後廠商核對沒通過或沒核對到 → 確認草稿；頁面沒改成草稿時沿用 P2 的訊息
+    assert_eq!(draft_step(false, false), DraftStep::KeepDraft);
+    assert_eq!(draft_step(true, false), DraftStep::PageNotDraft);
+    assert_eq!(draft_step(true, true), DraftStep::PageNotDraft);
+    assert_eq!(draft_step(false, true), DraftStep::None);
+    assert!(kept_draft_message(&Ok(())).contains("草稿"));
+    assert!(kept_draft_message(&Err("x".into())).starts_with("⛔"));
+}

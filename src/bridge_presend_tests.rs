@@ -1,0 +1,48 @@
+//! 上架欄位 P4 驗證：CSV 兩個入口（新匯出、重新上架的覆寫 CSV）被擋下時對 Shopify 0 次呼叫、不產生檔案。
+
+use super::*;
+use crate::shopify::presend_entry_tests::{assert_three_problems, blocked_product};
+use crate::shopify::test_calls;
+
+fn csv_files() -> usize {
+    std::fs::read_dir("shopify_csv_exports").map(|d| d.count()).unwrap_or(0)
+}
+
+#[tokio::test]
+async fn new_csv_export_is_checked_before_any_shopify_call() {
+    let (before, files) = (test_calls::count(), csv_files());
+    let err = export_csv(None, blocked_product(), false).await.unwrap_err();
+    assert_three_problems(&err);
+    assert_eq!(test_calls::count(), before, "擋下時對 Shopify 0 次呼叫");
+    assert_eq!(csv_files(), files, "不產生 CSV 檔");
+}
+
+#[tokio::test]
+async fn relist_overwrite_csv_is_disabled_without_shopify_call() {
+    // P4 決定 2：查清楚 CSV 覆寫時圖片保留或替換之前停用
+    let before = test_calls::count();
+    let err = export_csv(None, blocked_product(), true).await.unwrap_err();
+    assert_eq!(err, MSG_RELIST_CSV_DISABLED);
+    assert!(err.contains("停用") && err.contains("重新上架"));
+    assert_eq!(test_calls::count(), before);
+}
+
+#[test]
+fn csv_check_uses_final_cells_and_warns_on_bad_barcode() {
+    // 實際匯出（export_shopify_csv_and_open_import）用的同一個檢查：看最後要寫進檔案的每一格
+    let mut p = blocked_product();
+    p.shopify_field_overrides.insert(29, "4573564248614".into());
+    let err = crate::shopify::presend_csv(&p).unwrap_err();
+    assert!(err.contains("CSV Body (HTML)") && err.contains("Amazon 網址的圖片"), "{err}");
+    let mut ok = p.clone();
+    ok.shopify_field_overrides.insert(3, "<p>說明</p>".into());
+    ok.shopify_field_overrides.insert(4, "三菱電機".into());
+    let seo = crate::models::SeoInputs {
+        category: Some(crate::listing_sync_fixture::category("ha-15-16-1-3")),
+        ..Default::default()
+    };
+    let (table, warnings) = crate::shopify::presend_csv_with(&ok, &seo, &ok.shopify_field_overrides).unwrap();
+    assert_eq!(warnings, ["條碼「4573564248614」檢查碼不對，CSV 已留空（61 欄 #29）"]);
+    let barcode_col = table.headers.iter().position(|h| h == "Variant Barcode").unwrap();
+    assert_eq!(table.rows[0][barcode_col], "");
+}

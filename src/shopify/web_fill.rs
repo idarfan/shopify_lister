@@ -32,6 +32,11 @@ pub(crate) async fn search_store_categories(term: &str) -> anyhow::Result<Vec<cr
 mod category_api;
 mod dup_guard;
 mod listing_snapshot;
+mod presend_web;
+mod vendor_after_save;
+pub(crate) use vendor_after_save::store_vendor_verdict_from_env;
+#[cfg(test)]
+pub(crate) use admin_api::test_calls;
 pub use listing_snapshot::read_online as read_listing_online;
 mod cleanup;
 mod file_ids;
@@ -490,6 +495,20 @@ pub async fn fill_new_product_page(
     product: &ListedProduct,
     progress: Progress<'_>,
 ) -> Result<FillDone> {
+    let ready = prepare_new_listing(product, progress).await?;
+    open_and_fill(browser, ready, progress).await
+}
+
+/// 填網頁前的檢查結果（P4 送出前檢查 → P1 廠商 → P3 防重複 → 換網址代碼後再查一次）
+pub(super) struct ReadyListing {
+    vendor_warnings: Vec<String>,
+    checked: ListingChecked,
+}
+
+/// 開分頁之前的全部檢查；P4 送出前檢查不連線、最先跑，擋下時對 Shopify 0 次呼叫
+pub(super) async fn prepare_new_listing(product: &ListedProduct, progress: Progress<'_>) -> Result<ReadyListing> {
+    progress(step("送出前檢查"));
+    presend_web::presend_web(product).map_err(|why| anyhow!(why))?;
     // P1：廠商檢查沒通過就不開網頁（留空時 Shopify 會自動帶入店名）；和 61 欄 #04 用同一份值
     progress(step("檢查廠商"));
     let vendor_warnings = super::vendor_gate(product, &seo_inputs(product), &product.shopify_field_overrides)
@@ -498,6 +517,13 @@ pub async fn fill_new_product_page(
     // P3：建立前先查有沒有建立過、網址代碼有沒有撞名（撞名改 -2、-3）；網址代碼不含編號
     progress(step("檢查是否建立過"));
     let checked = guard_new_listing(product).await.map_err(|why| anyhow!(why))?;
+    // 網址代碼可能改成 -2：用實際要送的商品再查一次（不連線）
+    presend_web::presend_web(&checked.product).map_err(|why| anyhow!(why))?;
+    Ok(ReadyListing { vendor_warnings, checked })
+}
+
+async fn open_and_fill(browser: &Browser, ready: ReadyListing, progress: Progress<'_>) -> Result<FillDone> {
+    let ReadyListing { vendor_warnings, checked } = ready;
     let guard_note = checked.note.clone();
     let handle_override = checked.handle_override.clone();
     let product = &checked.product;
@@ -536,6 +562,16 @@ async fn open_tab(browser: &Browser, params: CreateTargetParams) -> Result<Page>
         .context("開啟 Shopify 新增商品分頁失敗")
 }
 
+/// 第 `index` 張圖（從 1 起算）的替代文字：第 1 張可由 #ALT 欄覆寫
+fn alt_for(product: &ListedProduct, seo_in: &crate::models::SeoInputs, index: usize) -> String {
+    if index == 1 {
+        if let Some(ov) = override_of(product, FIELD_ALT) {
+            return ov.to_owned();
+        }
+    }
+    image_alt_text(&product.title, seo_in.image_titles.get(index - 1).and_then(|t| t.as_deref()), index)
+}
+
 /// 等自開分頁就緒後填寫（實機測試另行開分頁，結束時自行關閉）
 async fn fill_page(
     page: &Page,
@@ -555,18 +591,7 @@ async fn fill_page(
         Ok(imgs) => imgs
             .iter()
             .filter(|img| img.result.is_ok())
-            .map(|img| {
-                if img.index == 1 {
-                    if let Some(ov) = override_of(product, FIELD_ALT) {
-                        return ov.to_owned();
-                    }
-                }
-                image_alt_text(
-                    &product.title,
-                    seo_in.image_titles.get(img.index - 1).and_then(|t| t.as_deref()),
-                    img.index,
-                )
-            })
+            .map(|img| alt_for(product, &seo_in, img.index))
             .collect(),
         Err(_) => vec![],
     };

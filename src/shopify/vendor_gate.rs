@@ -96,6 +96,13 @@ pub(crate) fn save_alias_note(conn: Option<&rusqlite::Connection>, kana_key: &st
         .map(|e| format!("品牌英文名「{}」沒存進本機（{}）：下次同一個假名品牌不會自動帶出這個英文名", english, e))
 }
 
+/// P4 送出前檢查用：不連線那一輪的擋下原因（空白、固定禁止值、型號、未確認的混合名稱），各自標上欄位
+pub(crate) fn vendor_offline_blocks(product: &ListedProduct, seo: &SeoInputs, overrides: &BTreeMap<usize, String>) -> Vec<String> {
+    let first = review_with(product, seo, overrides, &ShopName::Skip);
+    let hint = first.check.suggest.as_ref().map(|s| format!("（建議：{}）", s)).unwrap_or_default();
+    first.check.blocks.iter().map(|b| format!("廠商（61 欄 #04）：{}{}", b, hint)).collect()
+}
+
 /// 開始填網頁／匯出 CSV 前的廠商檢查。不通過回狀態列文字；通過回提醒（可能是空的）。
 pub(crate) async fn vendor_gate(
     product: &ListedProduct,

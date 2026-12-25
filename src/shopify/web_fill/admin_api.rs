@@ -92,6 +92,8 @@ pub struct AdminApi {
 impl AdminApi {
     /// 用環境變數的憑證換 token
     pub async fn from_env() -> Result<Self> {
+        #[cfg(test)]
+        test_calls::bump();
         Self::connect(&credentials_from_env()?, &shop_base_url()?).await
     }
 
@@ -437,3 +439,21 @@ pub(crate) fn parse_file_update(
 #[cfg(test)]
 #[path = "admin_api_tests.rs"]
 mod tests;
+
+/// P4 驗證用：這個執行緒（tokio::test 預設單執行緒）嘗試連 Shopify Admin API 的次數
+#[cfg(test)]
+pub(crate) mod test_calls {
+    use std::cell::Cell;
+
+    thread_local! {
+        static CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn bump() {
+        CALLS.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn count() -> usize {
+        CALLS.with(Cell::get)
+    }
+}

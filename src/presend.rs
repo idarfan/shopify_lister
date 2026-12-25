@@ -1,0 +1,138 @@
+//! 上架欄位 P4：送出前檢查（不連線的純判斷）。網頁填寫、CSV 匯出在連到 Shopify 之前都要經過這裡。
+//!
+//! - 廠商空白或禁止值、類別沒選 → 擋下並標示欄位。
+//! - 來源字樣（P4 決定 1）：先照 P3 自動刪；刪完送出的內容仍含來源編號或字樣，或原文有
+//!   Amazon 網址的圖片／連結（刪掉會留下壞掉的 `src=""`）→ 擋下並列出欄位與位置。
+//! - 條碼檢查碼不對 → 清空並提醒，不擋（只有 CSV 會送條碼）。
+//! - 一次列出全部問題。
+
+use crate::category::Category;
+use crate::source_scrub::has_source;
+
+/// 一個要送出的文字欄位：`raw` 是清理前、`sent` 是清理後實際送出的值
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentText {
+    pub field: String,
+    pub raw: String,
+    pub sent: String,
+}
+
+/// 檢查結果；`blocks` 不是空的就不送出
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Presend {
+    pub blocks: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl Presend {
+    /// 擋下時的狀態列文字（全部問題一次列出）
+    pub fn block_message(&self) -> Option<String> {
+        if self.blocks.is_empty() {
+            return None;
+        }
+        let list: Vec<String> = self.blocks.iter().enumerate().map(|(i, b)| format!("{}. {}", i + 1, b)).collect();
+        Some(format!("⛔ 送出前檢查沒通過，沒有連到 Shopify（共 {} 項）：{}", self.blocks.len(), list.join("　")))
+    }
+
+    pub fn into_result(self) -> Result<Vec<String>, String> {
+        match self.block_message() {
+            Some(msg) => Err(msg),
+            None => Ok(self.warnings),
+        }
+    }
+}
+
+const MSG_NO_CATEGORY: &str = "類別沒選：請在 61 欄 #05「Product Category」搜尋並選一個最末端的類別";
+const URL_MARKS: [&str; 2] = ["amazon", "amzn"];
+const LINK_ATTRS: [&str; 2] = ["src=", "href="];
+const SNIPPET_CHARS: usize = 24;
+
+/// 網頁填寫用：使用者選的類別（P2）
+pub fn has_category(category: Option<&Category>) -> bool {
+    category.is_some_and(|c| !c.id.trim().is_empty())
+}
+
+/// 第幾個字（從 1 起算）
+fn char_pos(text: &str, byte: usize) -> usize {
+    text[..byte].chars().count() + 1
+}
+
+fn snippet(text: &str, byte: usize) -> String {
+    text[byte..].chars().take(SNIPPET_CHARS).collect::<String>().replace(['\n', '\r'], " ")
+}
+
+/// 原文裡網址是 Amazon 的圖片／連結屬性（刪掉網址後會變成壞圖或空連結）
+fn source_links(raw: &str) -> Vec<usize> {
+    let lower = raw.to_ascii_lowercase();
+    let mut out = vec![];
+    for attr in LINK_ATTRS {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(attr) {
+            let at = from + i;
+            let value_start = at + attr.len();
+            let value: String = lower[value_start..]
+                .trim_start_matches(['"', '\''])
+                .chars()
+                .take_while(|c| !matches!(c, '"' | '\'' | ' ' | '>'))
+                .collect();
+            if URL_MARKS.iter().any(|m| value.contains(m)) {
+                out.push(at);
+            }
+            from = value_start;
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// 清理後仍留著的第一個來源字樣位置（找不到確切位置回 None）
+fn first_leftover(sent: &str, asin: Option<&str>) -> Option<usize> {
+    let lower = sent.to_lowercase();
+    if lower.len() != sent.len() {
+        return None;
+    }
+    let mut needles: Vec<String> = ["amazon", "アマゾン", "亞馬遜", "亚马逊"].iter().map(|s| s.to_string()).collect();
+    needles.extend(asin.map(str::to_lowercase));
+    needles.iter().filter_map(|n| lower.find(n.as_str())).min()
+}
+
+/// 一個欄位的來源問題（P4 決定 1）
+pub fn source_problems(t: &SentText, asin: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = source_links(&t.raw)
+        .into_iter()
+        .map(|b| {
+            format!(
+                "「{}」第 {} 字有 Amazon 網址的圖片或連結（{}…），刪掉網址會變成壞圖：請拿掉這段或換成自己的圖",
+                t.field,
+                char_pos(&t.raw, b),
+                snippet(&t.raw, b)
+            )
+        })
+        .collect();
+    if has_source(&t.sent, asin) {
+        out.push(match first_leftover(&t.sent, asin) {
+            Some(b) => format!("「{}」第 {} 字仍有來源字樣（{}…）", t.field, char_pos(&t.sent, b), snippet(&t.sent, b)),
+            None => format!("「{}」清理後仍有來源編號或來源網站字樣", t.field),
+        });
+    }
+    out
+}
+
+/// 組合檢查：廠商（不連線那一輪的擋下原因）、類別、每個送出的文字欄位、條碼提醒
+pub fn check(vendor_blocks: Vec<String>, category_chosen: bool, texts: &[SentText], asin: Option<&str>, barcode_dropped: Option<&str>) -> Presend {
+    let mut out = Presend { blocks: vendor_blocks, warnings: vec![] };
+    if !category_chosen {
+        out.blocks.push(MSG_NO_CATEGORY.to_owned());
+    }
+    for t in texts {
+        out.blocks.extend(source_problems(t, asin));
+    }
+    if let Some(code) = barcode_dropped {
+        out.warnings.push(format!("條碼「{}」檢查碼不對，CSV 已留空（61 欄 #29）", code));
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "presend_tests.rs"]
+mod tests;

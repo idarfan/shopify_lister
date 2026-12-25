@@ -1,4 +1,4 @@
-use crate::models::{build_shopify_61_fields_with_seo, build_shopify_official_csv_with_seo, ListedProduct};
+use crate::models::{build_shopify_61_fields_with_seo, ListedProduct};
 use anyhow::{Context, Result};
 use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
@@ -40,8 +40,17 @@ fn handle_of(product: &ListedProduct, seo: &crate::models::SeoInputs, overrides:
 
 // P1：開始填網頁／匯出 CSV 前的廠商檢查，以及審閱畫面用的同一份結果
 mod vendor_gate;
+mod presend_csv;
+pub(crate) use presend_csv::presend_csv;
+#[cfg(test)]
+pub(crate) use presend_csv::presend_csv_with;
+#[cfg(test)]
+pub(crate) use web_fill::test_calls;
+#[cfg(test)]
+#[path = "shopify/presend_entry_tests.rs"]
+pub(crate) mod presend_entry_tests;
 pub use vendor_gate::{vendor_review, VendorReview};
-pub(crate) use vendor_gate::vendor_gate;
+pub(crate) use vendor_gate::{vendor_gate, vendor_offline_blocks};
 
 /// 61 欄 #04 廠商目前的值（含覆寫值與存下的網址代碼，和 CSV 同一份）
 fn vendor_of(product: &ListedProduct, seo: &crate::models::SeoInputs, overrides: &BTreeMap<usize, String>) -> String {
@@ -146,13 +155,24 @@ pub async fn relist_lookup(product: &ListedProduct) -> std::result::Result<Store
     draft_to_activate(&handle, found)
 }
 
-/// 第二步（使用者按確定後）：再核對一次 → 改成上架中 → 讀回確認 → 本機名稱改成商店的名稱
+/// 重新上架前的廠商核對結果 → 能不能改成上架中
+pub(crate) fn relist_vendor_gate(verdict: &crate::vendor::after_save::AfterSave) -> std::result::Result<(), String> {
+    if verdict.may_go_live() {
+        Ok(())
+    } else {
+        Err(format!("{}（沒有改成上架中）", verdict.message()))
+    }
+}
+
+/// 第二步（使用者按確定後）：再核對一次 → 廠商核對 → 改成上架中 → 讀回確認 → 本機名稱改成商店的名稱
 pub async fn relist_activate(product_id: &str, handle: &str, expected_gid: &str) -> std::result::Result<String, String> {
     let now = web_fill::store_product(handle)
         .await
         .map_err(|e| format!("❌ 連不上商店，先不動：{:#}", e))?
         .ok_or_else(|| format!("❌ 商店裡已經找不到網址代碼「{}」的商品，不改。", handle))?;
     same_draft_still(&now, expected_gid)?;
+    // P4 決定 3：上架前讀回商店裡的廠商核對；沒通過或沒核對到就不改成上架中
+    relist_vendor_gate(&web_fill::store_vendor_verdict_from_env(&now.gid).await)?;
     web_fill::activate_store_product(&now.gid)
         .await
         .map_err(|e| format!("❌ 改成上架中失敗：{:#}", e))?;
@@ -186,9 +206,14 @@ pub async fn export_shopify_csv_and_open_import(
     product: &ListedProduct,
 ) -> Result<(PathBuf, Option<String>)> {
     let (seo, overrides) = csv_inputs(product);
+    // P4：不連線的送出前檢查先跑（看最後要寫進檔案的每一格），擋下時不連 Shopify、不產生檔案
+    let (table, presend_warnings) = presend_csv::presend_csv_with(product, &seo, &overrides).map_err(|why| anyhow::anyhow!(why))?;
     let warnings = vendor_gate(product, &seo, &overrides).await.map_err(|why| anyhow::anyhow!(why))?;
-    let vendor_note = (!warnings.is_empty()).then(|| format!("廠商提醒：{}", warnings.join("；")));
-    let title = product.title.as_str();
+    let mut notes: Vec<String> = presend_warnings;
+    if !warnings.is_empty() {
+        notes.push(format!("廠商提醒：{}", warnings.join("；")));
+    }
+    let vendor_note = (!notes.is_empty()).then(|| notes.join("　"));
     let export_dir = PathBuf::from("shopify_csv_exports");
     if !export_dir.exists() {
         fs::create_dir_all(&export_dir)
@@ -201,16 +226,7 @@ pub async fn export_shopify_csv_and_open_import(
     let file_name = format!("{}_{}.csv", handle, ts);
     let file_path = export_dir.join(&file_name);
 
-    let csv_content = build_shopify_official_csv_with_seo(
-        title,
-        &product.description_text,
-        product.final_price_twd,
-        product.weight_kg,
-        &product.image_urls,
-        &product.amazon_url,
-        &overrides,
-        &seo,
-    );
+    let csv_content = crate::models::render_csv(&table);
 
     fs::write(&file_path, csv_content.as_bytes())
         .await

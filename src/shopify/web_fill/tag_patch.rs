@@ -167,6 +167,32 @@ pub(super) fn draft_message(result: &Result<(), String>) -> String {
     }
 }
 
+/// 儲存後要不要確認草稿：頁面狀態沒改成草稿（P2）優先；廠商核對沒通過（P4 決定 3）也要確認
+#[derive(Debug, PartialEq)]
+pub(super) enum DraftStep {
+    PageNotDraft,
+    KeepDraft,
+    None,
+}
+
+pub(super) fn draft_step(page_not_draft: bool, vendor_may_go_live: bool) -> DraftStep {
+    if page_not_draft {
+        DraftStep::PageNotDraft
+    } else if !vendor_may_go_live {
+        DraftStep::KeepDraft
+    } else {
+        DraftStep::None
+    }
+}
+
+/// 廠商核對沒通過時確認草稿的結果文字
+pub(super) fn kept_draft_message(result: &Result<(), String>) -> String {
+    match result {
+        Ok(()) => "已確認商品是草稿（讀回 DRAFT）".to_owned(),
+        Err(e) => format!("⛔ 廠商核對沒通過，但確認草稿失敗（{}）：請馬上到後台確認商品是草稿", e),
+    }
+}
+
 /// 寫入前 Shopify 上的類別（P2 r1 問題 1：證明類別是被 API 改過去的）
 pub(super) fn before_text(before: Option<&str>) -> String {
     match before {
@@ -288,8 +314,13 @@ async fn after_saved(gid: &str, job: &Job, target: &Target) -> Vec<String> {
         return part_messages(&outcome, job);
     }
     let mut out = vec![remember_product_id(&job.listed_id, gid)];
-    if job.ensure_draft {
-        out.push(draft_message(&ensure_draft(&api, gid).await));
+    // P4 決定 3：讀回商店裡的廠商再核對一次（使用者可能在網頁上改過）；沒通過或沒核對到一律維持草稿
+    let vendor = super::vendor_after_save::store_vendor_verdict(&api, gid).await;
+    out.push(vendor.message().to_owned());
+    match draft_step(job.ensure_draft, vendor.may_go_live()) {
+        DraftStep::PageNotDraft => out.push(draft_message(&ensure_draft(&api, gid).await)),
+        DraftStep::KeepDraft => out.push(kept_draft_message(&ensure_draft(&api, gid).await)),
+        DraftStep::None => {}
     }
     if !job.tags.is_empty() {
         out.push(message(&add_tags(&api, gid, &job.tags).await, &job.tags));
