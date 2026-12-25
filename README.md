@@ -32,6 +32,10 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-25 — v0.15.33：上架欄位修正 P3.5（審查 PASS）
+
+- 升版 v0.15.33，內容為 P3.5（d3fdb24）：sync_listed 同步工具。
+
 ### 2026-12-25 — 上架欄位修正 P3.5：後台改過的 4 件同步回本機
 
 - 新增命令列工具 `sync_listed`（`src/bin/sync_listed.rs`）：以線上為準，把商品 ID、網址代碼、廠商 #04、條碼 #29、類別、網址關鍵字同步回本機；只讀 Shopify。
