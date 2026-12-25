@@ -69,3 +69,18 @@ fn all_problems_are_listed_at_once() {
     let msg = p.into_result().unwrap_err();
     assert!(msg.contains("共 3 項") && msg.contains("1. ") && msg.contains("3. "), "{msg}");
 }
+
+#[test]
+fn japanese_title_blocked() {
+    // T2 裁示 4：中文標題沒產生成功時 61 欄是日文原標題 → 擋下
+    let t = |field: &str, v: &str| SentText { field: field.into(), raw: v.into(), sent: v.into() };
+    let jp = "BAL(大橋産業) バッテリー 充電器 12V 24V 25A";
+    for field in TITLE_FIELDS {
+        let p = check(vec![], true, &[t(field, jp)], None, None);
+        assert_eq!(p.blocks.len(), 1, "{field}: {:?}", p.blocks);
+        assert!(p.blocks[0].contains("還是日文") && p.blocks[0].contains("重翻"), "{}", p.blocks[0]);
+    }
+    let ok = check(vec![], true, &[t("標題", "BAL 汽車電瓶充電器 12V/24V 25A"), t("描述", "バッテリー")], None, None);
+    assert!(ok.blocks.is_empty(), "中文標題不擋；描述不在這條規則裡：{:?}", ok.blocks);
+    assert!(has_kana("ｱ") && has_kana("ー") && !has_kana("BRITA・濾水壺"));
+}

@@ -309,8 +309,10 @@ async fn seo_only_invalid_or_failed_call_keeps_sections_and_reports() {
     assert!(outcome.seo_only && outcome.seo_error.is_some());
     assert!(outcome.status_line().contains("改用備援"), "{}", outcome.status_line());
     assert_eq!(section_snapshot(&sb), before, "SEO 不合格也不可動到三段");
-    assert!(seo_row(&sb).is_none());
-    // 呼叫失敗也一樣不動三段（先清掉當天失敗紀錄，否則今天不會再自動試）
+    let row = seo_row(&sb).expect("T2：只丟不合格的 SEO 標題，其他照存");
+    assert!(row.seo_title.is_empty() && row.title_zh == "BRITA 濾水壺 2.4L", "{row:?}");
+    // 呼叫失敗也一樣不動三段（T2 起有部分 SEO 就不算缺 SEO，先清掉；也清掉當天失敗紀錄，否則今天不會再自動試）
+    delete_seo(&sb);
     crate::db::open_db(&sb.root.join("t.db"))
         .unwrap()
         .execute("DELETE FROM app_kv_cache WHERE k LIKE 'seo_only_failed:%'", [])
@@ -323,15 +325,20 @@ async fn seo_only_invalid_or_failed_call_keeps_sections_and_reports() {
 #[tokio::test]
 async fn invalid_seo_marked_failed_and_falls_back() {
     let sb = Sandbox::new("seo2_bad");
-    // seo_title 含進貨來源字樣 → 整段 SEO 不合格
+    // seo_title 含進貨來源字樣 → 只有 SEO 標題不合格（T2：其他四項照用）
     let bad = envelope(ZH_FEATURES, ZH_SPECS, ZH_DESCRIPTION)
         .replace("BRITA 濾水壺 2.4L 家用推薦", "Amazon 熱銷濾水壺");
     let cfg = sb.config(&echo(&bad), 5_000);
     let outcome = run(&sb, &cfg, &job(None, false)).await.unwrap();
     assert_eq!(outcome.drafts, 3, "三段譯文本身仍合格");
     assert!(outcome.seo_error.as_deref().unwrap().contains("進貨來源"), "{:?}", outcome.seo_error);
-    assert!(outcome.status_line().contains("改用備援"));
-    assert!(seo_row(&sb).is_none(), "不合格不存 product_seo，61 欄走備援");
+    let line = outcome.status_line();
+    assert!(line.contains("改用備援") && line.starts_with("⚠️"), "SEO 有項目走備援要標 ⚠️：{line}");
+    let row = seo_row(&sb).expect("合格的四項照存");
+    assert!(row.seo_title.is_empty(), "不合格的 SEO 標題存空字串，61 欄走備援");
+    assert_eq!(row.title_zh, "BRITA 濾水壺 2.4L");
+    assert_eq!(row.handle_keywords, "brita-water-filter-pitcher");
+    assert_eq!(row.tags.len(), 5);
 }
 
 #[tokio::test]

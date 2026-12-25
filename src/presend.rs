@@ -9,6 +9,25 @@
 use crate::category::Category;
 use crate::source_scrub::has_source;
 
+/// T2 裁示 4：標題、SEO 標題有假名就擋（沒有中文標題時 61 欄是日文原標題）
+pub const TITLE_FIELDS: [&str; 4] = ["標題", "SEO 標題", "CSV Title", "CSV SEO Title"];
+
+/// 平假名、片假名（含長音「ー」與半形片假名）；中點「・」不算
+pub fn has_kana(s: &str) -> bool {
+    s.chars().any(|c| matches!(c, '\u{3041}'..='\u{309F}' | '\u{30A0}'..='\u{30FA}' | '\u{30FC}'..='\u{30FF}' | '\u{FF66}'..='\u{FF9F}'))
+}
+
+fn kana_title_problem(t: &SentText) -> Option<String> {
+    if !TITLE_FIELDS.contains(&t.field.as_str()) || !has_kana(&t.sent) {
+        return None;
+    }
+    let head: String = t.sent.chars().take(30).collect();
+    Some(format!(
+        "「{}」還是日文（{}…），中文標題沒產生成功：請到「翻譯審閱」按「重翻」，或手動填 61 欄 #02 標題與 #44 SEO 標題",
+        t.field, head
+    ))
+}
+
 /// 一個要送出的文字欄位：`raw` 是清理前、`sent` 是清理後實際送出的值
 #[derive(Debug, Clone, PartialEq)]
 pub struct SentText {
@@ -126,6 +145,7 @@ pub fn check(vendor_blocks: Vec<String>, category_chosen: bool, texts: &[SentTex
     }
     for t in texts {
         out.blocks.extend(source_problems(t, asin));
+        out.blocks.extend(kana_title_problem(t));
     }
     if let Some(code) = barcode_dropped {
         out.warnings.push(format!("條碼「{}」檢查碼不對，CSV 已留空（61 欄 #29）", code));

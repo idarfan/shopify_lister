@@ -29,7 +29,7 @@ const INSTRUCTIONS: &str = "把下面三個資料區段裡的日文商品資料�
 6. title_zh：繁中商品標題，60 字以內。開頭放台灣一般消費者搜尋這類商品時最常打的叫法（通用品名或俗稱，例：「一氧化碳偵測器」，不寫日文直譯的「一酸化碳檢測器」；「化妝刷」不寫生造詞），後面接關鍵規格或用途。品牌可有可無：不是台灣人會拿來搜尋的品牌就不必放，要放也放在品名後面。
 7. seo_title：搜尋結果標題，同樣以一般消費者慣用的叫法開頭，60 字以內，不可與 title_zh 整句相同（可多帶一個規格或用途詞）。
 8. seo_description：一到兩句完整句子（是什麼、給誰用、一個具體規格），70～160 字，不含價格與運費。要自然帶到同一商品的另一個常見叫法，讓兩種搜尋詞都涵蓋（例：標題用「一氧化碳偵測器」，描述就寫到「一氧化碳警報器」）；這段也會放在商品說明開頭。
-9. handle_keywords：3～6 個小寫英文字以 - 連接（品牌英文名可用）。
+9. handle_keywords：3～6 個小寫英文字以 - 連接（品牌英文名可用）。規格字（例：12v、25a、300ml）也算一個字，合計不可超過 6 個；優先放品牌和品名。
 10. tags：5～8 個繁中標籤（品類、用途、材質、產地），每個 20 字以內、不重複。
 SEO 規則：只能用原文事實重組，不可新增功效宣稱；用台灣人搜尋的詞（例：「化妝刷」不用生造詞）；不可出現進貨來源字樣（Amazon、樂天等）；不可留假名或簡體字。";
 
@@ -117,8 +117,10 @@ pub struct TextOutcome {
     pub failed: usize,
     /// 和上次翻譯時不同的識別值
     pub mismatches: Vec<&'static str>,
-    /// SEO 產出驗證不合格的原因（合格或未呼叫時 None）；不合格走備援
+    /// SEO 產出不合格的項目與原因（全部合格或未呼叫時 None）；只有那幾項走備援（T2）
     pub seo_error: Option<String>,
+    /// SEO 產出自動修正的說明（網址關鍵字截成前 6 個字）
+    pub seo_notes: Vec<String>,
     /// 三段都沿用、只補產生中文標題與 SEO
     pub seo_only: bool,
     /// 缺 SEO，但今天自動補產生已失敗過：不再自動試（使用者 2026-12-17 裁示），要按「重翻」
@@ -152,12 +154,16 @@ impl TextOutcome {
         if !self.called {
             return format!("♻️ 沿用既有翻譯 {} 段（原文與識別值都沒變，未呼叫 Claude）", self.reused);
         }
-        let seo_note = match &self.seo_error {
-            Some(e) => format!("（SEO 產出不合格、改用備援：{}）", e),
+        // T2：只有不合格的那幾項改用備援，其他照用；網址關鍵字截短也要說
+        let mut seo_note = match &self.seo_error {
+            Some(e) => format!("（SEO 這幾項不合格、改用備援，其他照用：{}）", e),
             None => String::new(),
         };
+        for n in &self.seo_notes {
+            seo_note.push_str(&format!("（{}）", n));
+        }
         if self.seo_only {
-            let head = if self.seo_error.is_some() { "⚠️ 補產生中文標題與 SEO 未成功" } else { "✅ 已補產生中文標題與 SEO" };
+            let head = if self.seo_error.is_some() { "⚠️ 補產生中文標題與 SEO 有項目未成功" } else { "✅ 已補產生中文標題與 SEO" };
             return format!(
                 "{}{}；沿用既有翻譯 {} 段，未改動（Claude 執行 {} 次，額度約 US${:.2}，Pro 方案不另收費）",
                 head, seo_note, self.reused, self.attempts, self.cost_usd
@@ -169,9 +175,11 @@ impl TextOutcome {
                 self.failed, self.drafts, changed, seo_note
             );
         }
+        // T2：SEO 有項目改用備援時標 ⚠️，不再看起來像全部成功
+        let head = if self.seo_error.is_some() { "⚠️ 已翻成繁中並存檔，但 SEO 有項目沒產生成功" } else { "✅ 已翻成繁中並存檔" };
         format!(
-            "✅ 已翻成繁中並存檔：待審 {} 段、沿用 {} 段{}{}（Claude 執行 {} 次，額度約 US${:.2}，Pro 方案不另收費）",
-            self.drafts, self.reused, changed, seo_note, self.attempts, self.cost_usd
+            "{}：待審 {} 段、沿用 {} 段{}{}（Claude 執行 {} 次，額度約 US${:.2}，Pro 方案不另收費）",
+            head, self.drafts, self.reused, changed, seo_note, self.attempts, self.cost_usd
         )
     }
 }
@@ -287,9 +295,9 @@ fn report_for(source: &str, translation: &str) -> super::validate::Report {
     report
 }
 
-/// 翻譯回來：每段經 P2 驗證後存檔，SEO 五欄驗證合格才存 product_seo；
-/// 回傳（draft 數, failed 數, SEO 不合格原因）
-fn save_output(conn: &Connection, plan: &Plan, output: &TextOutput, model: &str) -> anyhow::Result<(usize, usize, Option<String>)> {
+/// 翻譯回來：每段經 P2 驗證後存檔；SEO 五欄逐項檢查（T2），合格的存 product_seo、不合格的存空字串走備援；
+/// 回傳（draft 數, failed 數, SEO 不合格原因, SEO 自動修正說明）
+fn save_output(conn: &Connection, plan: &Plan, output: &TextOutput, model: &str) -> anyhow::Result<SavedOutput> {
     let (mut drafts, mut failed) = (0, 0);
     for t in &plan.todo {
         let zh = t.section.pick(output);
@@ -309,22 +317,23 @@ fn save_output(conn: &Connection, plan: &Plan, output: &TextOutput, model: &str)
             model,
         })?;
     }
-    let seo_errors = super::seo::validate_seo(output);
-    let seo_error = if seo_errors.is_empty() {
-        crate::db::product_seo_store::save_product_seo(conn, &plan.product_key, &crate::db::product_seo_store::ProductSeo {
-            title_zh: output.title_zh.clone(),
-            seo_title: output.seo_title.clone(),
-            seo_description: output.seo_description.clone(),
-            handle_keywords: output.handle_keywords.clone(),
-            tags: output.tags.clone(),
-        }, model)?;
-        None
-    } else {
+    let seo = super::seo::check_seo(output);
+    if seo.all_dropped() {
         crate::db::product_seo_store::delete_product_seo(conn, &plan.product_key)?;
-        Some(seo_errors.iter().map(|f| f.message.as_str()).collect::<Vec<_>>().join("；"))
-    };
-    Ok((drafts, failed, seo_error))
+    } else {
+        crate::db::product_seo_store::save_product_seo(conn, &plan.product_key, &crate::db::product_seo_store::ProductSeo {
+            title_zh: seo.title_zh.clone(),
+            seo_title: seo.seo_title.clone(),
+            seo_description: seo.seo_description.clone(),
+            handle_keywords: seo.handle_keywords.clone(),
+            tags: seo.tags.clone(),
+        }, model)?;
+    }
+    let seo_error = (!seo.dropped.is_empty()).then(|| seo.dropped.join("；"));
+    Ok((drafts, failed, seo_error, seo.notes))
 }
+
+type SavedOutput = (usize, usize, Option<String>, Vec<String>);
 
 /// 呼叫失敗：離線存 pending（等連線恢復），其他存 failed；舊翻譯仍有效的段落不覆蓋
 fn save_failure(conn: &Connection, plan: &Plan, kind: ErrorKind, message: &str, model: &str) -> anyhow::Result<()> {
@@ -381,10 +390,11 @@ pub async fn translate_text(
         Ok(ok) => {
             outcome.attempts = ok.attempts;
             outcome.cost_usd = ok.cost_usd;
-            save_output(&conn, &plan, &ok.value, &config.model).map(|(d, f, seo_error)| {
+            save_output(&conn, &plan, &ok.value, &config.model).map(|(d, f, seo_error, seo_notes)| {
                 outcome.drafts = d;
                 outcome.failed = f;
                 outcome.seo_error = seo_error;
+                outcome.seo_notes = seo_notes;
             })
         }
         Err(fail) => {

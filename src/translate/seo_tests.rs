@@ -56,3 +56,46 @@ fn handle_keywords_and_tags_fail() {
     o.tags = vec!["只有一個".into()];
     assert!(!validate_seo(&o).is_empty());
 }
+
+#[test]
+fn overlong_handle_keywords_cut_to_first_six_and_others_kept() {
+    // T2：P5 驗收商品實際產出（7 個字）→ 只留前 6 個，其他四項照用
+    let mut o = good();
+    o.handle_keywords = "bal-car-battery-charger-12v-24v-25a".into();
+    let c = check_seo(&o);
+    assert_eq!(c.handle_keywords, "bal-car-battery-charger-12v-24v");
+    assert!(c.dropped.is_empty(), "{:?}", c.dropped);
+    assert!(c.notes[0].contains("只留前 6 個"), "{:?}", c.notes);
+    assert_eq!(c.title_zh, o.title_zh);
+    assert!(validate_seo(&o).is_empty(), "截短後算合格");
+}
+
+#[test]
+fn each_item_dropped_on_its_own() {
+    // T2 裁示 1：不合格的那一項清空，其他照用
+    let mut o = good();
+    o.handle_keywords = "Brita Water".into();
+    o.tags = vec!["只有一個".into()];
+    let c = check_seo(&o);
+    assert!(c.handle_keywords.is_empty() && c.tags.is_empty());
+    assert_eq!((c.title_zh.as_str(), c.seo_title.as_str()), (o.title_zh.as_str(), o.seo_title.as_str()));
+    assert_eq!(c.seo_description, o.seo_description);
+    assert_eq!(c.dropped.len(), 2, "{:?}", c.dropped);
+    assert!(c.dropped.iter().any(|d| d.starts_with("網址關鍵字")) && c.dropped.iter().any(|d| d.starts_with("標籤")));
+    assert!(!c.all_dropped());
+    let mut o = good();
+    o.title_zh = "あ".into();
+    let c = check_seo(&o);
+    assert!(c.title_zh.is_empty() && !c.seo_title.is_empty(), "中文標題有假名只丟中文標題");
+}
+
+#[test]
+fn all_five_bad_means_all_dropped() {
+    let o = TextOutput {
+        features: "a".into(), specs: "b".into(), description: "c".into(),
+        title_zh: String::new(), seo_title: String::new(), seo_description: String::new(),
+        handle_keywords: String::new(), tags: vec![],
+    };
+    let c = check_seo(&o);
+    assert!(c.all_dropped() && c.dropped.len() == 5, "{:?}", c.dropped);
+}
