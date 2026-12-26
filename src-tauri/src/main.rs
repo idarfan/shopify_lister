@@ -433,6 +433,7 @@ fn forward_worker_msgs(app: AppHandle, msg_rx: std::sync::mpsc::Receiver<WorkerM
                 WorkerMsg::ScrapePaused(message) => json!({ "type": "scrape_paused", "message": message }),
                 WorkerMsg::ScrapeAbandoned => json!({ "type": "scrape_abandoned" }),
                 WorkerMsg::Created(res) => created_payload("created", res),
+                WorkerMsg::CsvExported(res) => created_payload("csv_exported", res),
                 WorkerMsg::Relisted(res) => created_payload("relisted", res),
                 WorkerMsg::PendingCleanup(Ok(count)) => {
                     json!({ "type": "pending_cleanup", "ok": true, "count": count })

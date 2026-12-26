@@ -486,6 +486,11 @@ pub async fn guard_new_listing(product: &ListedProduct) -> std::result::Result<L
     Ok(ListingChecked { product, handle_override, note })
 }
 
+/// 新匯出 CSV 前的同一套檢查；T4：被擋時改用匯出用語（判斷不變）
+pub async fn guard_new_csv(product: &ListedProduct) -> std::result::Result<ListingChecked, String> {
+    guard_new_listing(product).await.map_err(|why| dup_guard::csv_wording(&why))
+}
+
 /// web-fill：先把商品圖片存進 `image_cache/`，再開新分頁到 Shopify「新增商品」頁，
 /// 填標題、描述、售價、重量（S1），上傳圖片（S2），並在背景清理沒被使用的上傳圖片（S2b）。
 /// 未登入時分頁停在登入頁讓使用者自行登入，回傳 MSG_NOT_LOGGED_IN；

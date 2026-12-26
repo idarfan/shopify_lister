@@ -29,8 +29,19 @@ pub(crate) enum Gate {
     Block(String),
 }
 
+/// 「建立」流程用語；T4：匯出 CSV 時由 `csv_wording` 換成匯出用語
+const CREATE_AGAIN: &str = "不要再按「建立」";
+const NO_PAGE: &str = "先不開網頁";
+const CSV_AGAIN: &str = "不要再匯出 CSV";
+const NO_CSV: &str = "先不匯出";
+
+/// T4 決定 1、2：匯出 CSV 被擋時，把寫給「建立」的字換成匯出用語，其餘說明相同
+pub(crate) fn csv_wording(msg: &str) -> String {
+    msg.replace(CREATE_AGAIN, CSV_AGAIN).replace(NO_PAGE, NO_CSV)
+}
+
 fn api_failed(e: anyhow::Error) -> Gate {
-    Gate::Block(format!("⛔ 無法向 Shopify 確認這件商品有沒有建立過（{:#}），先不開網頁，以免建出重複商品", e))
+    Gate::Block(format!("⛔ 無法向 Shopify 確認這件商品有沒有建立過（{:#}），{}，以免建出重複商品", e, NO_PAGE))
 }
 
 /// 決定能不能建立。`exists_id`：商品 ID 在商店裡還在嗎；`taken`：網址代碼被哪件商品用了（沒有回 None）
@@ -51,8 +62,8 @@ where
         match exists_id(gid.clone()).await {
             Ok(true) => {
                 return Gate::Block(format!(
-                    "⛔ 這件商品已經建立過（Shopify 商品 {}），不要再按「建立」；要改內容請到 Shopify 後台修改（程式還沒有「更新原商品」功能）",
-                    gid
+                    "⛔ 這件商品已經建立過（Shopify 商品 {}），{}；要改內容請到 Shopify 後台修改（程式還沒有「更新原商品」功能）",
+                    gid, CREATE_AGAIN
                 ))
             }
             Ok(false) => gone.push(gid),
@@ -120,7 +131,7 @@ fn local_records(product: &crate::models::ListedProduct) -> Result<Vec<LocalReco
 pub(super) async fn check_before_create(product: &crate::models::ListedProduct, handle: &str) -> Gate {
     let records = match local_records(product) {
         Ok(r) => r,
-        Err(e) => return Gate::Block(format!("⛔ 讀不到本機上架紀錄（{:#}），無法確認有沒有建立過，先不開網頁", e)),
+        Err(e) => return Gate::Block(format!("⛔ 讀不到本機上架紀錄（{:#}），無法確認有沒有建立過，{}", e, NO_PAGE)),
     };
     let api = match super::admin_api::AdminApi::from_env().await {
         Ok(api) => api,

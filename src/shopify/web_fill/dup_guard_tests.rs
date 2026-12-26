@@ -108,3 +108,20 @@ async fn all_suffixes_taken_blocks() {
     let store = FakeStore::new(vec![], &pairs);
     assert!(matches!(store.run(&[], "cup").await, Gate::Block(m) if m.contains("手動改")));
 }
+
+#[tokio::test]
+async fn csv_wording_replaces_create_words_only_for_csv() {
+    // T4 決定 1、2：匯出 CSV 被擋時改匯出用語；「建立」流程原文不變
+    let store = FakeStore::new(vec![LAMP_GID], &[]);
+    let Gate::Block(created) = store.run(&[record(Some(LAMP_GID), None)], "lamp").await else { panic!("要擋") };
+    assert!(created.contains("不要再按「建立」"), "{created}");
+    let csv = csv_wording(&created);
+    assert!(csv.contains("不要再匯出 CSV") && !csv.contains("「建立」") && csv.contains(LAMP_GID) && csv.contains("後台修改"), "{csv}");
+
+    let mut down = FakeStore::new(vec![], &[]);
+    down.fail = true;
+    let Gate::Block(created) = down.run(&[], "cup").await else { panic!("要擋") };
+    assert!(created.contains("先不開網頁"), "{created}");
+    let csv = csv_wording(&created);
+    assert!(csv.contains("先不匯出") && !csv.contains("開網頁") && csv.contains("HTTP 503"), "{csv}");
+}

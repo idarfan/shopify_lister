@@ -56,6 +56,8 @@ pub enum WorkerMsg {
     /// 使用者按「放棄」，保留的分頁已關閉（不是錯誤）
     ScrapeAbandoned,
     Created(Result<(ListedProduct, String), String>),
+    /// 新匯出 CSV 結束（存檔同「建立」；T4：失敗時狀態列開頭寫「匯出 CSV 失敗」）
+    CsvExported(Result<(ListedProduct, String), String>),
     Relisted(Result<(ListedProduct, String), String>),
     /// 上傳圖片待清理筆數（S3；讀不到清單時為錯誤訊息）
     PendingCleanup(Result<usize, String>),
@@ -88,7 +90,7 @@ async fn export_csv(
     // P4：不連線的送出前檢查先跑，擋下時對 Shopify 0 次呼叫；匯出時會再用最後的值查一次
     crate::shopify::presend_csv(&product)?;
     // P3：新匯出的 CSV 與「建立」同一套檢查（建立過就擋、撞名 -2）
-    let checked = crate::shopify::guard_new_listing(&product).await?;
+    let checked = crate::shopify::guard_new_csv(&product).await?;
     let (product, guard_note) = (checked.product, checked.note);
     let (csv_path, vendor_note) = export_shopify_csv_and_open_import(browser, &product)
         .await
@@ -184,7 +186,7 @@ pub fn spawn_worker(cmd_rx: Receiver<WorkerCmd>, msg_tx: Sender<WorkerMsg>) {
                         ));
                         let note = image_replace::csv_note(&product.amazon_url).unwrap_or_default();
                         let res = export_csv(browser, product, false).await.map(|(p, msg)| (p, msg + &note));
-                        let _ = msg_tx.send(WorkerMsg::Created(res));
+                        let _ = msg_tx.send(WorkerMsg::CsvExported(res));
                     }
                     WorkerCmd::RelistShopify { product } => {
                         let _ = msg_tx.send(WorkerMsg::Status(

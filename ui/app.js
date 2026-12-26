@@ -1135,7 +1135,8 @@ async function onWorkerMsg(p) {
       refreshPricing();
       renderButtons();
       break;
-    case "created": {
+    case "created":
+    case "csv_exported": {
       S.isBusy = false;
       // 填完保留最後的圖片進度條；沒有張數的步驟才清掉
       if (!S.fillProgress || S.fillProgress.total === 0) S.fillProgress = null;
@@ -1145,7 +1146,8 @@ async function onWorkerMsg(p) {
         S.listedSites = p.listed_sites;
         setStatus(p.message);
       } else {
-        setStatus(`❌ 上架失敗：${p.error}`);
+        // T4 決定 2：匯出 CSV 失敗不寫「上架失敗」
+        setStatus(`❌ ${p.type === "csv_exported" ? "匯出 CSV 失敗" : "上架失敗"}：${p.error}`);
       }
       renderEditorMeta();
       renderStatus();
