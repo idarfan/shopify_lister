@@ -80,7 +80,52 @@ fn japanese_title_blocked() {
         assert_eq!(p.blocks.len(), 1, "{field}: {:?}", p.blocks);
         assert!(p.blocks[0].contains("還是日文") && p.blocks[0].contains("重翻"), "{}", p.blocks[0]);
     }
-    let ok = check(vec![], true, &[t("標題", "BAL 汽車電瓶充電器 12V/24V 25A"), t("描述", "バッテリー")], None, None);
-    assert!(ok.blocks.is_empty(), "中文標題不擋；描述不在這條規則裡：{:?}", ok.blocks);
+    let ok = check(vec![], true, &[t("標題", "BAL 汽車電瓶充電器 12V/24V 25A")], None, None);
+    assert!(ok.blocks.is_empty(), "中文標題不擋：{:?}", ok.blocks);
     assert!(has_kana("ｱ") && has_kana("ー") && !has_kana("BRITA・濾水壺"));
+}
+
+#[test]
+fn japanese_body_fields_blocked() {
+    // T3 決定 1、2：顧客看得到的說明、SEO 描述、標籤、圖片替代文字，網頁與 CSV 都擋
+    let t = |field: &str, v: &str| SentText { field: field.into(), raw: v.into(), sent: v.into() };
+    let jp = "<p>本製品は12V・24Vのバッテリーに対応した充電器です。</p>";
+    for field in BODY_FIELDS_SAMPLE {
+        let p = check(vec![], true, &[t(field, jp)], None, None);
+        assert_eq!(p.blocks.len(), 1, "{field}: {:?}", p.blocks);
+        let b = &p.blocks[0];
+        assert!(b.contains(field) && b.contains("還是日文"), "{b}");
+        assert!(b.contains("「送出」") && b.contains("「重翻」"), "T3 決定 3：{b}");
+        assert!(b.contains("のバッテリーに対応した充電器です"), "要列出位置：{b}");
+    }
+}
+
+const BODY_FIELDS_SAMPLE: [&str; 9] = [
+    "描述",
+    "SEO 描述",
+    "標籤",
+    "第 3 張圖的替代文字",
+    "CSV Body (HTML)",
+    "CSV SEO Description",
+    "CSV Tags",
+    "CSV Image Alt Text",
+    "CSV 第 2 張圖 Image Alt Text",
+];
+
+#[test]
+fn japanese_body_lists_first_three_spots_and_total() {
+    let t = SentText { field: "描述".into(), raw: String::new(), sent: "電池ア 充電イ 電壓ウ 電流エ".into() };
+    let p = check(vec![], true, &[t], None, None);
+    assert_eq!(p.blocks.len(), 1, "{:?}", p.blocks);
+    let b = &p.blocks[0];
+    assert!(b.contains("共 4 處") && b.contains("電池ア") && b.contains("電壓ウ") && !b.contains("電流エ"), "{b}");
+}
+
+#[test]
+fn kana_in_fields_outside_scope_not_blocked() {
+    // T3 決定 2：廠商、類型、網址代碼不在範圍；中點不算假名
+    let t = |field: &str, v: &str| SentText { field: field.into(), raw: v.into(), sent: v.into() };
+    let texts = [t("廠商", "アイリスオーヤマ"), t("類型", "バッテリー"), t("CSV Vendor", "アイリスオーヤマ"), t("描述", "BRITA・濾水壺")];
+    let p = check(vec![], true, &texts, None, None);
+    assert!(p.blocks.is_empty(), "{:?}", p.blocks);
 }

@@ -4,6 +4,7 @@
 //! - 來源字樣（P4 決定 1）：先照 P3 自動刪；刪完送出的內容仍含來源編號或字樣，或原文有
 //!   Amazon 網址的圖片／連結（刪掉會留下壞掉的 `src=""`）→ 擋下並列出欄位與位置。
 //! - 條碼檢查碼不對 → 清空並提醒，不擋（只有 CSV 會送條碼）。
+//! - 標題、SEO 標題（T2）與說明、SEO 描述、標籤、圖片替代文字（T3）有假名 → 擋下並列出位置。
 //! - 一次列出全部問題。
 
 use crate::category::Category;
@@ -25,6 +26,43 @@ fn kana_title_problem(t: &SentText) -> Option<String> {
     Some(format!(
         "「{}」還是日文（{}…），中文標題沒產生成功：請到「翻譯審閱」按「重翻」，或手動填 61 欄 #02 標題與 #44 SEO 標題",
         t.field, head
+    ))
+}
+
+/// T3 決定 2：顧客看得到的內文欄位（網頁欄名完全相同；CSV 看欄名結尾，含第 N 張圖那幾列）
+const BODY_FIELDS_WEB: [&str; 3] = ["描述", "SEO 描述", "標籤"];
+const BODY_CSV_HEADERS: [&str; 4] = ["Body (HTML)", "SEO Description", "Tags", "Image Alt Text"];
+const KANA_SPOTS_SHOWN: usize = 3;
+const KANA_SPOT_MAX_CHARS: usize = 30;
+
+fn is_body_field(field: &str) -> bool {
+    BODY_FIELDS_WEB.contains(&field)
+        || (field.starts_with("第 ") && field.ends_with("張圖的替代文字"))
+        || (field.starts_with("CSV ") && BODY_CSV_HEADERS.iter().any(|h| field.ends_with(h)))
+}
+
+/// 以空白與 HTML 標記的 `<`、`>` 切段，含假名的每一段算一處；太長只留前 30 字
+fn kana_spots(s: &str) -> Vec<String> {
+    s.split(|c: char| c.is_whitespace() || c == '<' || c == '>')
+        .filter(|seg| has_kana(seg))
+        .map(|seg| {
+            let head: String = seg.chars().take(KANA_SPOT_MAX_CHARS).collect();
+            if seg.chars().count() > KANA_SPOT_MAX_CHARS { format!("{}…", head) } else { head }
+        })
+        .collect()
+}
+
+fn kana_body_problem(t: &SentText) -> Option<String> {
+    if !is_body_field(&t.field) || !has_kana(&t.sent) {
+        return None;
+    }
+    let spots = kana_spots(&t.sent);
+    let shown: Vec<String> = spots.iter().take(KANA_SPOTS_SHOWN).map(|s| format!("「{}」", s)).collect();
+    Some(format!(
+        "「{}」還是日文（共 {} 處：{}），說明沒換成中文：請到「翻譯審閱」，已翻好但沒送出就按「送出」；沒翻好就按「重翻」再按「送出」",
+        t.field,
+        spots.len(),
+        shown.join("、")
     ))
 }
 
@@ -146,6 +184,7 @@ pub fn check(vendor_blocks: Vec<String>, category_chosen: bool, texts: &[SentTex
     for t in texts {
         out.blocks.extend(source_problems(t, asin));
         out.blocks.extend(kana_title_problem(t));
+        out.blocks.extend(kana_body_problem(t));
     }
     if let Some(code) = barcode_dropped {
         out.warnings.push(format!("條碼「{}」檢查碼不對，CSV 已留空（61 欄 #29）", code));
