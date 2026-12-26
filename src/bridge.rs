@@ -73,26 +73,38 @@ pub enum WorkerMsg {
     OpenerGenerated { product_key: String, res: Result<crate::translate::opener::OpenerOutcome, String> },
 }
 
-/// P4 決定 2：覆寫 CSV 停用時的說明
-pub(crate) const MSG_RELIST_CSV_DISABLED: &str = "⛔ 用 CSV 覆寫既有商品目前停用：還沒查清楚覆寫時圖片會保留還是被替換。\
-要把已下架的商品重新上架，請用「重新上架」的確認框（只把狀態改回上架中，不動內容）；要改內容請到 Shopify 後台修改。";
+/// T8：覆寫 CSV 匯出成功的說明
+pub(crate) const MSG_OVERWRITE_CSV_DONE: &str = "匯入時勾選「覆寫網址代碼相同的商品」。這份 CSV 不含圖片欄位，\
+商店裡的圖片、檔名、替代文字不會動；銷售管道與庫存也不帶，維持商店原本的設定；空白的欄位也不帶，後台手填的值會保留。匯入後是草稿，確認無誤再按「重新上架」改回上架中。";
 
-/// 匯出 CSV（備用）；回傳商品與狀態列文字。`relist`（覆寫既有商品）目前停用
+/// T8：覆寫既有商品的 CSV（不帶圖片欄與空白欄）。先不連線檢查，再到商店核對網址代碼
+async fn export_overwrite_csv(browser: Option<&Browser>, product: ListedProduct) -> Result<(ListedProduct, String), String> {
+    crate::shopify::presend_overwrite_csv(&product)?;
+    let (handle, store_note) = crate::shopify::check_relist_target(&product).await?;
+    let (csv_path, vendor_note) = export_shopify_csv_and_open_import(browser, &product, Some(&handle))
+        .await
+        .map_err(|e| format!("{:#}", e))?;
+    let raw = csv_path.to_string_lossy();
+    let clean_path = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let note = vendor_note.map(|n| format!("　⚠️ {}", n)).unwrap_or_default();
+    Ok((product, format!("✅ 已匯出覆寫 CSV：{}{}！{}{}", clean_path, store_note, MSG_OVERWRITE_CSV_DONE, note)))
+}
+
+/// 匯出 CSV（備用）；回傳商品與狀態列文字。`relist` 為覆寫既有商品的 CSV（T8）
 async fn export_csv(
     browser: Option<&Browser>,
     product: ListedProduct,
     relist: bool,
 ) -> Result<(ListedProduct, String), String> {
-    // P4 決定 2：查清楚 CSV 覆寫時圖片保留或替換之前，不產生覆寫既有商品的 CSV（不連 Shopify）
     if relist {
-        return Err(MSG_RELIST_CSV_DISABLED.to_owned());
+        return export_overwrite_csv(browser, product).await;
     }
     // P4：不連線的送出前檢查先跑，擋下時對 Shopify 0 次呼叫；匯出時會再用最後的值查一次
     crate::shopify::presend_csv(&product)?;
     // P3：新匯出的 CSV 與「建立」同一套檢查（建立過就擋、撞名 -2）
     let checked = crate::shopify::guard_new_csv(&product).await?;
     let (product, guard_note) = (checked.product, checked.note);
-    let (csv_path, vendor_note) = export_shopify_csv_and_open_import(browser, &product)
+    let (csv_path, vendor_note) = export_shopify_csv_and_open_import(browser, &product, None)
         .await
         .map_err(|e| format!("{:#}", e))?;
     let raw = csv_path.to_string_lossy();
@@ -190,9 +202,8 @@ pub fn spawn_worker(cmd_rx: Receiver<WorkerCmd>, msg_tx: Sender<WorkerMsg>) {
                     }
                     WorkerCmd::RelistShopify { product } => {
                         let _ = msg_tx.send(WorkerMsg::Status(
-                            "⏳ 正在核對商店裡的網址代碼，再重新匯出 Shopify 官方標準 CSV...".to_owned(),
+                            "⏳ 正在核對商店裡的網址代碼，再匯出覆寫 CSV（不含圖片欄位）...".to_owned(),
                         ));
-                        // P4 決定 2：覆寫 CSV 停用，export_csv 直接回停用說明（不核對商店、不產生檔案）
                         let res = export_csv(browser, product, true).await;
                         let _ = msg_tx.send(WorkerMsg::Relisted(res));
                     }

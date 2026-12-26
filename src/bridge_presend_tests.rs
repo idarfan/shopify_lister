@@ -18,12 +18,25 @@ async fn new_csv_export_is_checked_before_any_shopify_call() {
 }
 
 #[tokio::test]
-async fn relist_overwrite_csv_is_disabled_without_shopify_call() {
-    // P4 決定 2：查清楚 CSV 覆寫時圖片保留或替換之前停用
+async fn relist_overwrite_csv_is_checked_before_any_shopify_call() {
+    // T8：覆寫 CSV 接回；不連線的檢查擋下時對 Shopify 0 次呼叫、不產生檔案
+    let mut p = blocked_product();
+    p.shopify_field_overrides.insert(1, "store-handle".into());
+    let (before, files) = (test_calls::count(), csv_files());
+    let err = export_csv(None, p, true).await.unwrap_err();
+    assert_three_problems(&err);
+    assert_eq!(test_calls::count(), before, "擋下時對 Shopify 0 次呼叫");
+    assert_eq!(csv_files(), files, "不產生 CSV 檔");
+}
+
+#[tokio::test]
+async fn relist_overwrite_csv_without_handle_is_refused_offline() {
+    // 沒有 #01、也沒存網址代碼：重算的網址代碼可能和商店不同，不匯出、不連線
+    let mut p = blocked_product();
+    p.id = "t8-no-stored-handle".into();
     let before = test_calls::count();
-    let err = export_csv(None, blocked_product(), true).await.unwrap_err();
-    assert_eq!(err, MSG_RELIST_CSV_DISABLED);
-    assert!(err.contains("停用") && err.contains("重新上架"));
+    let err = export_csv(None, p, true).await.unwrap_err();
+    assert!(err.contains("沒有存網址代碼"), "{err}");
     assert_eq!(test_calls::count(), before);
 }
 

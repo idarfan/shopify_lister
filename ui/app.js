@@ -356,8 +356,9 @@ function renderSubmitRow() {
   if (S.editingId && S.editingTitle) {
     row.innerHTML = /* trusted：canSubmit 是內部布林值 */ `
       <button type="button" class="btn btn-relist btn-big" id="btn-relist" ${canSubmit ? "" : "disabled"}>🔁 重新上架（把商店裡的草稿改回上架中）</button>
-      <button type="button" class="btn btn-big" id="btn-relist-csv" disabled title="還沒查清楚 CSV 覆寫時圖片會保留還是被替換，先停用（上架欄位 P4 決定 2）">📥 匯出覆寫 CSV（停用中）</button>`;
+      <button type="button" class="btn btn-big" id="btn-relist-csv" ${canSubmit ? "" : "disabled"} title="只更新文字與價格：不含圖片欄位，商店裡的圖片不動；銷售管道與庫存不帶；空白欄位不帶，後台手填的值保留；匯入後是草稿">📥 匯出覆寫 CSV（不動圖片）</button>`;
     $("btn-relist").addEventListener("click", relistActivate);
+    $("btn-relist-csv").addEventListener("click", relistCsv);
   } else {
     row.innerHTML = `
       <button type="button" class="btn btn-primary btn-big" id="btn-create" ${canSubmit ? "" : "disabled"}>🛒 確認運費並開 Shopify 新增商品頁自動填寫</button>
@@ -917,6 +918,13 @@ function exportCsv() {
   renderEditorMeta();
   invoke("export_csv", { product: buildProduct(newProductId()) });
 }
+/* 上架欄位 T8：覆寫既有商品的 CSV（不含圖片欄位、不帶空白欄；先到商店核對網址代碼） */
+function relistCsv() {
+  S.isBusy = true;
+  setStatus("⏳ 正在核對商店裡的網址代碼，再匯出覆寫 CSV（不含圖片欄位）...");
+  renderEditorMeta();
+  invoke("relist_shopify", { product: buildProduct(S.editingId) });
+}
 /* 重新上架（使用者 2026-12-17）：用網址代碼找到商店裡的草稿 → 確認 → 改回上架中；內容、圖片、價格、庫存都不動 */
 async function relistActivate() {
   S.isBusy = true;
@@ -1173,7 +1181,7 @@ async function onWorkerMsg(p) {
         rememberSaved(p.product);
         setStatus(p.message);
       } else {
-        setStatus(`❌ 重新上架失敗：${p.error}`);
+        setStatus(`❌ 匯出覆寫 CSV 失敗：${p.error}`);
       }
       renderEditorMeta();
       if (S.tab === "listed") renderListed();

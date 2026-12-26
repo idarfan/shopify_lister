@@ -32,6 +32,13 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-26 — 上架欄位 T8：覆寫 CSV 接回，不帶圖片欄位
+
+- 查證：Shopify 說明與 Sidekick 都沒寫 CSV 覆寫時圖片會保留、追加還是取代，只保證「CSV 沒有的欄位維持原值」。
+- 「重新上架」的「📥 匯出覆寫 CSV（不動圖片）」重新開放：只有一列，不帶 Image Src、Image Position、Image Alt Text、Variant Image，也不出第 2 張起的圖片列；Published（會把商品從線上商店管道拿掉）、Variant Inventory Qty（會蓋掉庫存）與空白欄位也不帶；Status 仍寫草稿。
+- 匯出前先不連線檢查，再到商店核對網址代碼；Handle 直接用核對過的網址代碼（不經來源字樣清理，避免對不到變成新商品）。檔名加 `_overwrite`。
+- 實測（測試草稿兩次匯入）：30 張圖的編號、檔名、替代文字、順序都沒變；標題有改到；管道、庫存不變。
+
 ### 2026-12-26 — v0.15.39：上架欄位 T6、T7（審查 r1 PASS）
 
 - 升版 v0.15.39，內容為 T6（c8efa91）61 欄 #08、#09 改唯讀，與 T7（0b47a74）鎖住的欄位加灰底。

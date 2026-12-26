@@ -41,7 +41,8 @@ fn handle_of(product: &ListedProduct, seo: &crate::models::SeoInputs, overrides:
 // P1：開始填網頁／匯出 CSV 前的廠商檢查，以及審閱畫面用的同一份結果
 mod vendor_gate;
 mod presend_csv;
-pub(crate) use presend_csv::presend_csv;
+mod overwrite_csv;
+pub(crate) use presend_csv::{presend_csv, presend_overwrite_csv};
 #[cfg(test)]
 pub(crate) use presend_csv::presend_csv_with;
 #[cfg(test)]
@@ -103,8 +104,9 @@ pub(crate) fn relist_lookup_verdict(handle: &str, status: Option<&str>) -> std::
     Ok(format!("（已核對：商店裡有這件商品，網址代碼 {}，目前{}）", handle, label))
 }
 
-/// 重新上架前檢查（S2 r1 問題 1、質詢 3）：決定網址代碼並到商店核對；不通過就不匯出
-pub async fn check_relist_target(product: &ListedProduct) -> std::result::Result<String, String> {
+/// 覆寫 CSV 匯出前檢查（S2 r1 問題 1、質詢 3；T8 接回）：決定網址代碼並到商店核對；不通過就不匯出。
+/// 回傳核對過的網址代碼與狀態列補充說明
+pub async fn check_relist_target(product: &ListedProduct) -> std::result::Result<(String, String), String> {
     let stored = crate::db::open_db(std::path::Path::new(crate::db::DB_PATH))
         .ok()
         .and_then(|c| crate::db::listed_handle_store::listed_handle(&c, &product.id).ok().flatten());
@@ -112,7 +114,8 @@ pub async fn check_relist_target(product: &ListedProduct) -> std::result::Result
     let found = web_fill::store_product(&handle)
         .await
         .map_err(|e| format!("❌ 連不上商店核對網址代碼，先不匯出（避免變成重複商品）：{:#}", e))?;
-    relist_lookup_verdict(&handle, found.as_ref().map(|p| p.status.as_str()))
+    let note = relist_lookup_verdict(&handle, found.as_ref().map(|p| p.status.as_str()))?;
+    Ok((handle, note))
 }
 
 pub use web_fill::StoreProduct;
@@ -200,14 +203,20 @@ pub fn remember_listed_handle(product: &ListedProduct) -> Result<String> {
 }
 
 /// 產生 Shopify 官方標準商品匯入 CSV（內含全部高畫質圖片網址與 61 欄資料），並開啟產品頁面方便直接按「匯入」。
-/// P1：廠商空白或是禁止值就不匯出；回傳 CSV 路徑與（讀不到店名時的）提醒
+/// P1：廠商空白或是禁止值就不匯出；回傳 CSV 路徑與（讀不到店名時的）提醒。
+/// T8：`overwrite_handle` 有值時產生覆寫 CSV（用這個已到商店核對過的網址代碼，不帶圖片欄與空白欄）
 pub async fn export_shopify_csv_and_open_import(
     browser_opt: Option<&Browser>,
     product: &ListedProduct,
+    overwrite_handle: Option<&str>,
 ) -> Result<(PathBuf, Option<String>)> {
     let (seo, overrides) = csv_inputs(product);
     // P4：不連線的送出前檢查先跑（看最後要寫進檔案的每一格），擋下時不連 Shopify、不產生檔案
-    let (table, presend_warnings) = presend_csv::presend_csv_with(product, &seo, &overrides).map_err(|why| anyhow::anyhow!(why))?;
+    let checked = match overwrite_handle {
+        Some(h) => presend_csv::presend_overwrite_csv_with(product, &seo, &overrides, h),
+        None => presend_csv::presend_csv_with(product, &seo, &overrides),
+    };
+    let (table, presend_warnings) = checked.map_err(|why| anyhow::anyhow!(why))?;
     let warnings = vendor_gate(product, &seo, &overrides).await.map_err(|why| anyhow::anyhow!(why))?;
     let mut notes: Vec<String> = presend_warnings;
     if !warnings.is_empty() {
@@ -221,9 +230,10 @@ pub async fn export_shopify_csv_and_open_import(
             .context("建立 shopify_csv_exports 資料夾失敗")?;
     }
 
-    let handle = handle_of(product, &seo, &overrides);
+    let handle = overwrite_handle.map(str::to_owned).unwrap_or_else(|| handle_of(product, &seo, &overrides));
     let ts = Local::now().format("%Y%m%d_%H%M%S");
-    let file_name = format!("{}_{}.csv", handle, ts);
+    let kind = if overwrite_handle.is_some() { "_overwrite" } else { "" };
+    let file_name = format!("{}{}_{}.csv", handle, kind, ts);
     let file_path = export_dir.join(&file_name);
 
     let csv_content = crate::models::render_csv(&table);

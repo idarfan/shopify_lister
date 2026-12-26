@@ -49,7 +49,33 @@ pub(crate) fn presend_csv_with(
     seo: &SeoInputs,
     overrides: &BTreeMap<usize, String>,
 ) -> Result<(CsvTable, Vec<String>), String> {
-    let table = table_for(product, seo, overrides);
+    check_table(product, seo, overrides, table_for(product, seo, overrides))
+}
+
+/// T8：覆寫 CSV 的送出前檢查，看的是不帶圖片欄、不帶空白欄、Handle 換成 `handle` 之後要寫的每一格
+pub(crate) fn presend_overwrite_csv_with(
+    product: &ListedProduct,
+    seo: &SeoInputs,
+    overrides: &BTreeMap<usize, String>,
+    handle: &str,
+) -> Result<(CsvTable, Vec<String>), String> {
+    let table = super::overwrite_csv::overwrite_table(&table_for(product, seo, overrides), handle);
+    check_table(product, seo, overrides, table)
+}
+
+/// T8：不連線先查覆寫 CSV（網址代碼用 #01 覆寫值或存下的，都沒有就擋）；擋下時對 Shopify 0 次呼叫
+pub(crate) fn presend_overwrite_csv(product: &ListedProduct) -> Result<(CsvTable, Vec<String>), String> {
+    let (seo, overrides) = super::csv_inputs(product);
+    let handle = super::relist_handle(None, &overrides)?;
+    presend_overwrite_csv_with(product, &seo, &overrides, &handle)
+}
+
+fn check_table(
+    product: &ListedProduct,
+    seo: &SeoInputs,
+    overrides: &BTreeMap<usize, String>,
+    table: CsvTable,
+) -> Result<(CsvTable, Vec<String>), String> {
     let asin = crate::models::asin_from_url(&product.amazon_url);
     let vendor = super::vendor_offline_blocks(product, seo, overrides);
     let warnings = check(vendor, category_chosen(&table), &csv_texts(&table), asin.as_deref(), table.barcode_dropped.as_deref())
