@@ -32,6 +32,10 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-26 — v0.15.38：上架欄位 T5（審查 r1 PASS）
+
+- 升版 v0.15.38，內容為 T5（e3d215f）：規格表不帶「商品種別」。
+
 ### 2026-12-26 — 上架欄位 T5：規格表不帶「商品種別」
 
 - 抓取 Amazon 時整理規格表，鍵含「商品種別」的列不放進說明（Amazon 可能寫錯，例如電瓶充電器寫成遮陽罩；類別由 Shopify 商品類別欄位設定）。
