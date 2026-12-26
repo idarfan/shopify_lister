@@ -32,6 +32,10 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-26 — v0.15.37：上架欄位 T4（審查 r1 PASS）
+
+- 升版 v0.15.37，內容為 T4（c36847c）：匯出 CSV 被擋時改用匯出用語。
+
 ### 2026-12-26 — 上架欄位 T4：匯出 CSV 被擋時改用匯出用語
 
 - 匯出 CSV 時這件商品已經建立過：提示改「不要再匯出 CSV」（按「建立」時維持「不要再按「建立」」）。
