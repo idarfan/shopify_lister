@@ -70,3 +70,22 @@ async fn scrape_e2e_cp518_gallery_aplus_description_weight() {
         assert!(!d.contains(noise), "說明不應含 {}", noise);
     }
 }
+
+const BAL_URL: &str = "https://www.amazon.co.jp/dp/B0G5PNMNND";
+
+/// 上架欄位 T5：P5 驗收商品的規格表有「商品種別：サンシェード」（Amazon 寫錯），抓取後的說明不可帶這列
+#[tokio::test]
+#[ignore = "實機：需要 9222 Chrome 與網路（上架欄位 T5 驗收）"]
+async fn scrape_e2e_bal_drops_product_kind_row() {
+    let (browser, mut handler) = Browser::connect("http://127.0.0.1:9222").await.expect("連不上 9222 Chrome");
+    tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let outcome = scrape_amazon(&browser, BAL_URL, |st| println!("status: {}", st)).await.expect("抓取失敗");
+    let ScrapeOutcome::Done(p, _notes, _ids) = outcome else { panic!("抓取暫停（沒進度或驗證碼），分頁保留中") };
+    println!("description:\n{}", p.description_text);
+    if let Ok(dir) = std::env::var("SCRAPE_E2E_OUT") {
+        std::fs::write(format!("{}/bal-description.md.txt", dir), &p.description_text).unwrap();
+    }
+    assert!(p.description_text.contains("## 商品規格"), "要有規格段");
+    assert!(p.description_text.contains("原産国"), "其他規格列照留");
+    assert!(!p.description_text.contains("商品種別") && !p.description_text.contains("サンシェード"), "T5：不帶商品種別");
+}

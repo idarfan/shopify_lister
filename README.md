@@ -32,6 +32,12 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-26 — 上架欄位 T5：規格表不帶「商品種別」
+
+- 抓取 Amazon 時整理規格表，鍵含「商品種別」的列不放進說明（Amazon 可能寫錯，例如電瓶充電器寫成遮陽罩；類別由 Shopify 商品類別欄位設定）。
+- 只影響之後新抓取的商品；本機已存的抓取結果與已上架商品不變，不會觸發重翻。
+- 新增實機抓取測試 `scrape_e2e_bal_drops_product_kind_row`（平常略過）。
+
 ### 2026-12-26 — v0.15.37：上架欄位 T4（審查 r1 PASS）
 
 - 升版 v0.15.37，內容為 T4（c36847c）：匯出 CSV 被擋時改用匯出用語。

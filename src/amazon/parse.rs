@@ -39,13 +39,15 @@ const GALLERY_PATH: &str = "/images/I/";
 const APLUS_PATH: &str = "/images/S/aplus-media-library-service-media/";
 
 /// 規格表排除的鍵（含其中任一字串即排除）
-const EXCLUDED_KEYS: [&str; 6] = [
+const EXCLUDED_KEYS: [&str; 7] = [
     "おすすめ度",
     "カスタマーレビュー",
     "売れ筋ランキング",
     "ASIN",
     "取り扱い開始日",
     "取扱開始日",
+    // 上架欄位 T5：Amazon 可能寫錯（電瓶充電器寫「サンシェード」）；類別由 Shopify 商品類別欄位設定
+    "商品種別",
 ];
 /// 同義鍵：第一個是顯示用的名稱，同一組只留第一筆
 const SYNONYMS: [&[&str]; 8] = [

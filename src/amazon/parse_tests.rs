@@ -109,6 +109,16 @@ fn specs_drop_noise_and_merge_synonyms() {
 }
 
 #[test]
+fn product_kind_row_is_dropped() {
+    // 上架欄位 T5 決定 1：Amazon 規格表的「商品種別」可能寫錯（P5 電瓶充電器寫「サンシェード」），不放進說明
+    let bal = rows(&[("ブランド", "BAL"), ("原産国", "中国"), ("商品種別", "サンシェード"), ("保証内容", "メーカー1年保証")]);
+    let keys: Vec<String> = clean_specs(&bal, "").into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, ["ブランド", "原産国", "保証内容"]);
+    let desc = build_description(&[], &clean_specs(&bal, ""), "");
+    assert!(!desc.contains("商品種別") && !desc.contains("サンシェード") && desc.contains("原産国"), "{desc}");
+}
+
+#[test]
 fn long_values_are_noise() {
     let long = "あ".repeat(201);
     assert!(clean_specs(&rows(&[("説明", &long)]), "").is_empty());
