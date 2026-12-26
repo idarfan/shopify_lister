@@ -32,6 +32,11 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-26 — v0.15.40：上架欄位 T8（審查 r1 PASS）
+
+- 升版 v0.15.40，內容為 T8（cb8fae8）覆寫 CSV 接回、不帶圖片欄位。
+- 提醒：已上架商品匯入覆寫 CSV 後會變成草稿，前台暫時看不到，確認後按「重新上架」改回上架中。
+
 ### 2026-12-26 — 上架欄位 T8：覆寫 CSV 接回，不帶圖片欄位
 
 - 查證：Shopify 說明與 Sidekick 都沒寫 CSV 覆寫時圖片會保留、追加還是取代，只保證「CSV 沒有的欄位維持原值」。
