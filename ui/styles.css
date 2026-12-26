@@ -246,6 +246,8 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
 .state-auto { color: var(--muted); }
 .state-custom { color: var(--accent-dark); font-weight: 700; }
 .state-locked { color: var(--muted); font-weight: 700; cursor: help; }
+/* 上架欄位 T7：61 欄不能打字的框（#05 類別、#08、#09）灰底 */
+.field61-input[readonly] { background: #e9ecef; color: #495057; cursor: not-allowed; }
 .state-overridden { color: #1d4ed8; font-weight: 700; }
 
 .image-list-head {
