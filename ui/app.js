@@ -532,6 +532,19 @@ function charHint(r) {
   return ` <span class="${n > limit ? "char-over" : "char-hint"}">${n}/${limit}</span>`;
 }
 
+// 上架欄位 T6：#08 Published、#09 Status 固定（建立一律草稿、CSV 一律 draft／FALSE），不給改
+const LOCKED_INDEXES = [8, 9];
+const LOCKED_HINT = "一律建立／匯出成草稿；確認無誤後到 Shopify 後台改成上架中";
+function field61Attrs(r) {
+  if (r.index === CATEGORY_INDEX) return `readonly title="類別只能用下面的搜尋或建議選" placeholder="（用下面的搜尋或建議選類別）"`;
+  if (LOCKED_INDEXES.includes(r.index)) return `readonly title="${LOCKED_HINT}"`;
+  return `placeholder="（留空，點擊可輸入自訂內容）"`;
+}
+function field61State(r) {
+  if (LOCKED_INDEXES.includes(r.index)) return `<span class="state-locked" title="${LOCKED_HINT}">固定</span>`;
+  if (r.is_overridden) return `<span class="state-overridden">已自訂</span> <button type="button" class="btn btn-ghost btn-sm" data-restore="${r.index}">還原</button>`;
+  return r.value === "" ? `<span class="state-auto">留空</span>` : `<span class="state-custom">自動帶入</span>`;
+}
 function renderFields61() {
   const data = S.fields61;
   if (!data) return;
@@ -542,16 +555,12 @@ function renderFields61() {
   // P2：#05 類別留空時也要顯示（選擇器在這一列）
   const rows = data.rows.filter((r) => !S.showOnlyFilled || r.value !== "" || r.index === CATEGORY_INDEX);
   $("fields61-body").innerHTML = rows.map((r) => {
-    const state = r.is_overridden
-      ? `<span class="state-overridden">已自訂</span> <button type="button" class="btn btn-ghost btn-sm" data-restore="${r.index}">還原</button>`
-      : r.value === ""
-        ? `<span class="state-auto">留空</span>`
-        : `<span class="state-custom">自動帶入</span>`;
+    const state = field61State(r);
     return `<tr>
       <td class="col-idx">${String(r.index).padStart(2, "0")}</td>
       <td class="col-group">${esc(r.group)}</td>
       <td class="col-name">${esc(r.field_name)}</td>
-      <td><input type="text" class="input field61-input" data-index="${r.index}" value="${esc(r.value)}" ${r.index === CATEGORY_INDEX ? "readonly title=\"類別只能用下面的搜尋或建議選\"" : ""} placeholder="${r.index === CATEGORY_INDEX ? "（用下面的搜尋或建議選類別）" : "（留空，點擊可輸入自訂內容）"}">${charHint(r)}${r.index === VENDOR_INDEX ? vendorExtras(data, r) : ""}${r.index === CATEGORY_INDEX ? categoryExtras(data) : ""}</td>
+      <td><input type="text" class="input field61-input" data-index="${r.index}" value="${esc(r.value)}" ${field61Attrs(r)}>${charHint(r)}${r.index === VENDOR_INDEX ? vendorExtras(data, r) : ""}${r.index === CATEGORY_INDEX ? categoryExtras(data) : ""}</td>
       <td class="col-state">${state}</td>
     </tr>`;
   }).join("");

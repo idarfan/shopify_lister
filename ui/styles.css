@@ -245,6 +245,7 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
 .fields-table .input { padding: 6px 10px; font-size: 0.94rem; }
 .state-auto { color: var(--muted); }
 .state-custom { color: var(--accent-dark); font-weight: 700; }
+.state-locked { color: var(--muted); font-weight: 700; cursor: help; }
 .state-overridden { color: #1d4ed8; font-weight: 700; }
 
 .image-list-head {

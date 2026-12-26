@@ -32,6 +32,11 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-26 — 上架欄位 T6：61 欄 #08、#09 改唯讀
+
+- #08 Published、#09 Status 輸入框改唯讀，狀態欄顯示「固定」；滑鼠停上去提示「一律建立／匯出成草稿；確認無誤後到 Shopify 後台改成上架中」。
+- 只改畫面；建立一律草稿、CSV 一律 draft／FALSE 的判斷不變。
+
 ### 2026-12-26 — v0.15.38：上架欄位 T5（審查 r1 PASS）
 
 - 升版 v0.15.38，內容為 T5（e3d215f）：規格表不帶「商品種別」。
