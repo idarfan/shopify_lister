@@ -36,6 +36,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 - `timeout_retries_once_then_fails` 的逾時從 300 毫秒放寬到 2 秒（假腳本改睡 30 秒）。原因是機器忙的時候，假腳本在 300 毫秒內還沒記下呼叫就被中止，呼叫次數會少算。只改測試，程式行為不變。
 - 實測：4 核機器加 12 個忙迴圈連跑 15 次，修改前失敗 1 次，修改後 0 次。
+- （審查 r1 質詢 2）假腳本改成 `exec sleep 30`，逾時中止時一起結束，測試不再留下殘留程序。正式版經 wsl.exe 呼叫 claude，實測中止 wsl.exe 時子程序與孫程序都會被清掉，不用改。
 
 ### 2026-12-27 — v0.15.42：翻譯 P7a（審查 r2 PASS）
 

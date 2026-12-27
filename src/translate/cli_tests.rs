@@ -100,12 +100,13 @@ async fn success_returns_structured_output_once() {
 
 /// 逾時要留給假腳本「啟動 bash → 讀完 stdin → 寫 calls.log」的時間：機器忙時 300 ms 不夠，
 /// 腳本還沒記到呼叫就被砍，calls 會少算（P7a r1 質詢 3；翻譯規格 P7 裁示 7）。改成 2 秒、腳本睡 30 秒。
+/// 用 `exec`：bash 本身換成 sleep，逾時被砍時一起結束，不留孤兒 sleep（P7b r1 質詢 2）。
 const TIMEOUT_MS: u64 = 2_000;
 
 #[tokio::test]
 async fn timeout_retries_once_then_fails() {
     let sb = Sandbox::new("timeout");
-    let cfg = sb.config("sleep 30", TIMEOUT_MS);
+    let cfg = sb.config("exec sleep 30", TIMEOUT_MS);
     let started = std::time::Instant::now();
     let err = run(&cfg).await.unwrap_err();
     assert_eq!((err.kind, err.attempts, sb.calls()), (ErrorKind::Timeout, 2, 2));
