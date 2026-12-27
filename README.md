@@ -32,6 +32,12 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-27 — 上架欄位 T9：覆寫 CSV 只帶允許清單上的欄
+
+- 覆寫 CSV 改成只帶 12 欄：Handle、Title、Body (HTML)、Vendor、Product Category、Tags、Option1 Name、Option1 Value、Variant Price、SEO Title、SEO Description、Status；其他欄（庫存政策、追蹤、出貨服務、需要運送、課稅、重量、Google 購物、原產地、運送說明 metafield 等）一律不帶，空白的欄也不帶。
+- 原因：新商品 CSV 的預設值（例如「缺貨時不賣」）會蓋掉後台手動改過的設定。
+- 實測（測試草稿先在後台打開「無庫存時販售」再匯入）：讀回庫存政策仍是 CONTINUE、30 張圖不變、重量與庫存不變，標題有改到。
+
 ### 2026-12-26 — v0.15.40：上架欄位 T8（審查 r1 PASS）
 
 - 升版 v0.15.40，內容為 T8（cb8fae8）覆寫 CSV 接回、不帶圖片欄位。

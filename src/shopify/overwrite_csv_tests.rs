@@ -81,3 +81,34 @@ fn overwrite_csv_check_does_not_see_image_alt_text() {
     assert!(!fields.iter().any(|f| f.contains("Image") || f.contains("張圖")), "{fields:?}");
     assert!(fields.iter().any(|f| f == "CSV Body (HTML)"), "{fields:?}");
 }
+
+#[test]
+fn overwrite_csv_only_carries_allowed_columns() {
+    // T9：程式固定的預設值欄不帶，避免蓋掉後台改過的設定（例如缺貨時繼續販售、重量、原產地）
+    let full = table_with_three_images();
+    let t = overwrite_table(&full, "store-handle");
+    for h in &t.headers {
+        assert!(ALLOWED_HEADERS.contains(&h.as_str()), "{h} 不在允許清單");
+    }
+    for h in [
+        "Variant Inventory Tracker", "Variant Inventory Policy", "Variant Fulfillment Service", "Variant Requires Shipping",
+        "Variant Taxable", "Variant Grams", "Variant Weight Unit", "Gift Card", "Google Shopping / Condition",
+        "Google Shopping / Custom Product", "Country/Region of Origin", "Metafield: custom.shipping_note [single_line_text_field]",
+    ] {
+        assert!(col(&full, h).is_some_and(|v| !v.is_empty()), "新商品 CSV 照舊帶 {h}");
+        assert!(col(&t, h).is_none(), "覆寫 CSV 不帶 {h}");
+    }
+    // 測試商品沒有 SEO 資料，標籤／SEO 欄空白會照 T8 不帶；有值的文字與售價欄要帶
+    for h in ["Title", "Body (HTML)", "Vendor", "Option1 Name", "Option1 Value", "Variant Price", "Status"] {
+        assert!(col(&t, h).is_some_and(|v| !v.is_empty()), "覆寫 CSV 要帶 {h}");
+    }
+}
+
+#[test]
+fn allowed_headers_all_exist_in_new_product_csv() {
+    // 允許清單打錯字會讓那一欄悄悄消失
+    let full = table_with_three_images();
+    for h in ALLOWED_HEADERS {
+        assert!(full.headers.iter().any(|x| x == h), "新商品 CSV 沒有 {h}");
+    }
+}

@@ -356,7 +356,7 @@ function renderSubmitRow() {
   if (S.editingId && S.editingTitle) {
     row.innerHTML = /* trusted：canSubmit 是內部布林值 */ `
       <button type="button" class="btn btn-relist btn-big" id="btn-relist" ${canSubmit ? "" : "disabled"}>🔁 重新上架（把商店裡的草稿改回上架中）</button>
-      <button type="button" class="btn btn-big" id="btn-relist-csv" ${canSubmit ? "" : "disabled"} title="只更新文字與價格：不含圖片欄位，商店裡的圖片不動；銷售管道與庫存不帶；空白欄位不帶，後台手填的值保留；匯入後是草稿">📥 匯出覆寫 CSV（不動圖片）</button>`;
+      <button type="button" class="btn btn-big" id="btn-relist-csv" ${canSubmit ? "" : "disabled"} title="只更新標題、描述、廠商、類別、標籤、售價、SEO：圖片、銷售管道、庫存、重量、運送等設定都不動；空白欄位不帶；匯入後是草稿">📥 匯出覆寫 CSV（不動圖片）</button>`;
     $("btn-relist").addEventListener("click", relistActivate);
     $("btn-relist-csv").addEventListener("click", relistCsv);
   } else {

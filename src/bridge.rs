@@ -75,7 +75,7 @@ pub enum WorkerMsg {
 
 /// T8：覆寫 CSV 匯出成功的說明
 pub(crate) const MSG_OVERWRITE_CSV_DONE: &str = "匯入時勾選「覆寫網址代碼相同的商品」。這份 CSV 不含圖片欄位，\
-商店裡的圖片、檔名、替代文字不會動；銷售管道與庫存也不帶，維持商店原本的設定；空白的欄位也不帶，後台手填的值會保留。匯入後是草稿，確認無誤再按「重新上架」改回上架中。";
+商店裡的圖片、檔名、替代文字不會動；只帶標題、描述、廠商、類別、標籤、售價、SEO 與狀態，銷售管道、庫存、重量、運送等其他設定都維持商店原本的值；空白的欄位也不帶。匯入後是草稿，確認無誤再按「重新上架」改回上架中。";
 
 /// T8：覆寫既有商品的 CSV（不帶圖片欄與空白欄）。先不連線檢查，再到商店核對網址代碼
 async fn export_overwrite_csv(browser: Option<&Browser>, product: ListedProduct) -> Result<(ListedProduct, String), String> {
