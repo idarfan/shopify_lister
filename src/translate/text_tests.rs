@@ -80,7 +80,7 @@ fn seo_prompt_uses_common_search_terms_and_covers_two_names() {
 
 #[test]
 fn prompt_sends_only_sections_to_translate() {
-    let todo = vec![Todo { section: Section::Specs, source: "型番：X1".into(), hash: String::new(), keep_on_failure: false }];
+    let todo = vec![Todo { section: Section::Specs, source: "型番：X1".into(), hash: String::new(), keep_on_failure: false, kept_edit: None }];
     let plan = Plan { product_key: KEY.into(), todo, reused: 2, mismatches: vec![], seo_only: false, seo_context: vec![], seo_skipped_today: false };
     let prompt = build_prompt(&plan, "原標題");
     assert!(prompt.contains("「万」一律寫成「萬」"));
@@ -429,4 +429,59 @@ async fn offline_failure_does_not_use_up_the_daily_try() {
     let again = run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
     assert!(again.called && again.seo_only && again.seo_error.is_none(), "斷線後同一天再載入要再試");
     assert!(seo_row(&sb).is_some());
+}
+
+fn edit_features(sb: &Sandbox, text: &str) {
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    store::save_edit(&conn, KEY, "features", Some(text), "draft", None).unwrap();
+}
+
+fn features_row(sb: &Sandbox) -> (String, Option<String>, Option<String>, String) {
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    conn.query_row(
+        "SELECT status, raw_translation, edited_translation, COALESCE(warnings_json, '') FROM translations WHERE product_key = ?1 AND section = 'features'",
+        [KEY],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .unwrap()
+}
+
+const EDITED: &str = "- BRITA 濾水壺 容量 2.4L\n- 1 個濾芯約可省 1萬日圓";
+const NEW_ZH_FEATURES: &str = "- BRITA 濾水壺，容量 2.4L，日本製\n- 1 個濾芯約可省下 1萬日圓";
+
+/// 「🌐 重翻」按鈕（force）照舊：使用者確認後覆蓋修改，不加提醒
+#[tokio::test]
+async fn forced_retranslate_still_overwrites_user_edit() {
+    let sb = Sandbox::new("p7_force_overwrite");
+    let cfg = sb.config(&good_body(), 5_000);
+    run(&sb, &cfg, &job(None, false)).await.unwrap();
+    edit_features(&sb, EDITED);
+    run(&sb, &cfg, &job(None, true)).await.unwrap();
+    let (_, raw, edited, warnings) = features_row(&sb);
+    assert!(edited.is_none());
+    assert_eq!(raw.as_deref(), Some(ZH_FEATURES));
+    assert!(!warnings.contains(KEPT_EDIT_NOTE));
+}
+
+/// P7 裁示 1（P6 r1 質詢 1）：重抓後原文變了，自動翻譯保留使用者修改、換機器譯文、加提醒；再改或還原時提醒清掉
+#[tokio::test]
+async fn auto_retranslate_keeps_user_edit_and_flags_it() {
+    let sb = Sandbox::new("p7_keep_edit");
+    run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
+    edit_features(&sb, EDITED);
+    let changed = TextJob { description_text: SOURCE.replace("容量２．４Ｌ", "容量２．４Ｌ、日本製"), ..job(None, false) };
+    let cfg = sb.config(&echo(&envelope(NEW_ZH_FEATURES, ZH_SPECS, ZH_DESCRIPTION)), 5_000);
+    assert!(run(&sb, &cfg, &changed).await.unwrap().called);
+    let (status, raw, edited, warnings) = features_row(&sb);
+    assert_eq!(edited.as_deref(), Some(EDITED), "使用者的修改不可被清掉");
+    assert_eq!(raw.as_deref(), Some(NEW_ZH_FEATURES), "機器譯文換成新的，供比對");
+    assert_eq!(status, "draft", "待審");
+    assert!(warnings.contains(KEPT_EDIT_NOTE) && warnings.contains("\"edited\""), "{}", warnings);
+
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    store::save_edit(&conn, KEY, "features", None, "draft", None).unwrap();
+    let (_, _, edited, warnings) = features_row(&sb);
+    assert!(edited.is_none());
+    assert!(!warnings.contains(KEPT_EDIT_NOTE), "還原後提醒清掉：{}", warnings);
+    assert!(warnings.starts_with('['), "warnings_json 仍是 JSON 陣列：{}", warnings);
 }

@@ -14,6 +14,9 @@ use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+/// P7 裁示 1：自動重翻遇到使用者改過的段落時的提醒（審閱頁「⚠️ 提醒」顯示；使用者再改或還原時清掉）
+pub(crate) const KEPT_EDIT_NOTE: &str = "這段重新翻譯了（原文有變動或上次沒翻完），畫面仍用你的修改；請比對新的機器譯文，要改用新譯文請按「↩ 還原機器譯文」";
+
 /// 給 `--json-schema`：三段譯文＋五個 SEO 欄位，不可多也不可少
 pub const TEXT_SCHEMA: &str = r#"{"type":"object","properties":{"features":{"type":"string"},"specs":{"type":"string"},"description":{"type":"string"},"title_zh":{"type":"string"},"seo_title":{"type":"string"},"seo_description":{"type":"string"},"handle_keywords":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}},"required":["features","specs","description","title_zh","seo_title","seo_description","handle_keywords","tags"],"additionalProperties":false}"#;
 
@@ -191,6 +194,8 @@ struct Todo {
     hash: String,
     /// 舊翻譯仍有效（只是被要求重翻）：呼叫失敗時保留舊翻譯，不覆蓋
     keep_on_failure: bool,
+    /// P7 裁示 1：自動重翻（不是「重翻」按鈕）遇到使用者改過的段落，保留修改；這裡是那段修改
+    kept_edit: Option<String>,
 }
 
 struct Plan {
@@ -264,7 +269,8 @@ fn plan(conn: &Connection, job: &TextJob) -> anyhow::Result<Plan> {
         if still_valid && !job.force {
             reused += 1;
         } else {
-            todo.push(Todo { section: *section, source: source.clone(), hash, keep_on_failure: still_valid });
+            let kept_edit = if job.force { None } else { store::edited_translation(conn, &product_key, section.key())? };
+            todo.push(Todo { section: *section, source: source.clone(), hash, keep_on_failure: still_valid, kept_edit });
         }
     }
     // 舊快取（SEO-2 之前翻的，或當次 SEO 不合格）沒有中文標題／SEO：三段沿用，另外補產生 SEO
@@ -301,11 +307,15 @@ fn save_output(conn: &Connection, plan: &Plan, output: &TextOutput, model: &str)
     let (mut drafts, mut failed) = (0, 0);
     for t in &plan.todo {
         let zh = t.section.pick(output);
-        let report = report_for(&t.source, zh);
+        // 保留修改時，畫面用的是使用者的修改：驗證它對新原文，並加一則提醒請使用者比對新譯文
+        let mut report = report_for(&t.source, t.kept_edit.as_deref().unwrap_or(zh));
+        if t.kept_edit.is_some() {
+            report.warnings.push(Finding::new(Rule::Edited, KEPT_EDIT_NOTE.to_owned()));
+        }
         let error = report.errors.iter().map(|f| f.message.as_str()).collect::<Vec<_>>().join("；");
         let status = if report.has_errors() { "failed" } else { "draft" };
         if report.has_errors() { failed += 1 } else { drafts += 1 }
-        store::save_translation(conn, &TranslationRecord {
+        store::save_translation_with(conn, &TranslationRecord {
             product_key: &plan.product_key,
             section: t.section.key(),
             source_hash: &t.hash,
@@ -315,7 +325,7 @@ fn save_output(conn: &Connection, plan: &Plan, output: &TextOutput, model: &str)
             warnings_json: &serde_json::to_string(&report.warnings)?,
             error: (!error.is_empty()).then_some(error.as_str()),
             model,
-        })?;
+        }, t.kept_edit.is_some())?;
     }
     let seo = super::seo::check_seo(output);
     if seo.all_dropped() {
@@ -339,7 +349,7 @@ type SavedOutput = (usize, usize, Option<String>, Vec<String>);
 fn save_failure(conn: &Connection, plan: &Plan, kind: ErrorKind, message: &str, model: &str) -> anyhow::Result<()> {
     let status = if kind == ErrorKind::Offline { "pending" } else { "failed" };
     for t in plan.todo.iter().filter(|t| !t.keep_on_failure) {
-        store::save_translation(conn, &TranslationRecord {
+        store::save_translation_with(conn, &TranslationRecord {
             product_key: &plan.product_key,
             section: t.section.key(),
             source_hash: &t.hash,
@@ -349,7 +359,7 @@ fn save_failure(conn: &Connection, plan: &Plan, kind: ErrorKind, message: &str, 
             warnings_json: "[]",
             error: Some(message),
             model,
-        })?;
+        }, t.kept_edit.is_some())?;
     }
     Ok(())
 }

@@ -68,7 +68,7 @@ pub fn cached_section(conn: &Connection, product_key: &str, section: &str) -> Re
     .context("讀取翻譯快取失敗")
 }
 
-/// 一個段落的翻譯結果；寫入時清掉舊的使用者修改（原文或譯文已換新）
+/// 一個段落的翻譯結果；`save_translation` 寫入時清掉舊的使用者修改（原文或譯文已換新），`save_translation_with(…, true)` 保留
 #[derive(Debug)]
 pub struct TranslationRecord<'a> {
     pub product_key: &'a str,
@@ -83,6 +83,11 @@ pub struct TranslationRecord<'a> {
 }
 
 pub fn save_translation(conn: &Connection, r: &TranslationRecord) -> Result<()> {
+    save_translation_with(conn, r, false)
+}
+
+/// `keep_edit`：P7 裁示 1，抓取後自動重翻時保留使用者的修改（只換機器譯文）；「重翻」按鈕傳 false 覆蓋
+pub fn save_translation_with(conn: &Connection, r: &TranslationRecord, keep_edit: bool) -> Result<()> {
     conn.execute(
         "INSERT INTO translations (product_key, section, source_hash, source_text, raw_translation,
             edited_translation, status, warnings_json, error, model)
@@ -91,7 +96,7 @@ pub fn save_translation(conn: &Connection, r: &TranslationRecord) -> Result<()> 
             source_hash = excluded.source_hash,
             source_text = excluded.source_text,
             raw_translation = excluded.raw_translation,
-            edited_translation = NULL,
+            edited_translation = CASE WHEN ?10 THEN translations.edited_translation ELSE NULL END,
             status = excluded.status,
             warnings_json = excluded.warnings_json,
             error = excluded.error,
@@ -106,7 +111,8 @@ pub fn save_translation(conn: &Connection, r: &TranslationRecord) -> Result<()> 
             r.status,
             r.warnings_json,
             r.error,
-            r.model
+            r.model,
+            keep_edit
         ],
     )
     .with_context(|| format!("寫入翻譯結果失敗（{}）", r.section))?;
@@ -171,6 +177,8 @@ pub fn save_edit(
     let n = conn
         .execute(
             "UPDATE translations SET edited_translation = ?1, status = ?2, error = ?3,
+                warnings_json = (SELECT json_group_array(json(value)) FROM json_each(COALESCE(warnings_json, '[]'))
+                                 WHERE json_extract(value, '$.rule') IS NOT 'edited'),
                 updated_at = datetime('now', 'localtime')
              WHERE product_key = ?4 AND section = ?5",
             params![edited, status, error, product_key, section],
@@ -178,6 +186,23 @@ pub fn save_edit(
         .with_context(|| format!("儲存修改失敗（{}）", section))?;
     anyhow::ensure!(n == 1, "找不到要修改的段落（{}）", section);
     Ok(())
+}
+
+/// 一個段落的使用者修改（沒有修改或沒有這段回 None）
+pub fn edited_translation(conn: &Connection, product_key: &str, section: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT edited_translation FROM translations WHERE product_key = ?1 AND section = ?2",
+        params![product_key, section],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .context("讀取使用者修改失敗")
+}
+
+/// 「🌐 重翻」前要不要先確認：有修改要；讀不到 DB、不知道有沒有修改時也要（翻譯規格 P7 裁示 2，不 fail-open）
+pub fn retranslate_needs_confirm(db_path: &std::path::Path, product_key: &str) -> bool {
+    crate::db::open_db(db_path).and_then(|c| has_text_edits(&c, product_key)).unwrap_or(true)
 }
 
 /// 文字三段有沒有使用者修改（「重翻」會覆蓋，先確認）
@@ -304,5 +329,18 @@ mod tests {
         assert!(!text_translation_done(&conn, key).unwrap(), "有失敗段＝未翻譯");
         save(&conn, key, "specs", "approved");
         assert!(text_translation_done(&conn, key).unwrap());
+    }
+
+    /// P7 裁示 2：讀不到 DB 時當成有修改、要確認；讀得到又沒修改才不用確認
+    #[test]
+    fn retranslate_confirm_is_fail_closed() {
+        let missing = std::path::Path::new("/nonexistent-p7-dir/sub/products.db");
+        assert!(retranslate_needs_confirm(missing, "https://www.amazon.co.jp/dp/B1"), "讀不到 DB 要確認");
+        let dir = std::env::temp_dir().join(format!("p7_confirm_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        crate::db::open_db(&db).unwrap();
+        assert!(!retranslate_needs_confirm(&db, "https://www.amazon.co.jp/dp/B1"), "沒有修改不用確認");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

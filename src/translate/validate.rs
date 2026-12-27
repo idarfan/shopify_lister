@@ -19,6 +19,8 @@ pub enum Rule {
     Schema,
     /// P5：圖片檔不存在、單張圖片呼叫失敗（warning）
     Image,
+    /// P7 裁示 1：自動重翻時保留使用者的修改（warning；使用者再改或還原時清掉）
+    Edited,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

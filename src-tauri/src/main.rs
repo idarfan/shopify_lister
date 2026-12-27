@@ -145,12 +145,11 @@ fn translate_buttons(url: String, image_urls: Vec<String>, running: Option<Strin
     })
 }
 
-/// 「🌐 翻譯文字」：文字有使用者修改時要先確認（會覆蓋修改，使用者裁示）
+/// 「🌐 翻譯文字」：文字有使用者修改時要先確認（會覆蓋修改，使用者裁示）。
+/// 讀不到 DB、不知道有沒有修改時當成有修改，照樣確認（翻譯規格 P7 裁示 2，不 fail-open）
 #[tauri::command]
 fn retranslate_needs_confirm(url: String) -> bool {
-    open_db(Path::new(DB_PATH))
-        .and_then(|c| shopify_lister::db::translation_store::has_text_edits(&c, &normalize_amazon_url(&url)))
-        .unwrap_or(false)
+    shopify_lister::db::translation_store::retranslate_needs_confirm(Path::new(DB_PATH), &normalize_amazon_url(&url))
 }
 
 #[tauri::command]

@@ -826,7 +826,8 @@ $("pause-abandon").addEventListener("click", () => {
 /* ── 翻譯 ───────────────────────────────────────────── */
 $("btn-translate-text").addEventListener("click", async () => {
   const url = S.url.trim();
-  const edited = await invoke("retranslate_needs_confirm", { url }).catch(() => false);
+  // 翻譯規格 P7 裁示 2：查不到有沒有修改時當成有修改，照樣確認
+  const edited = await invoke("retranslate_needs_confirm", { url }).catch(() => true);
   if (edited) {
     const yes = await askConfirm("確認重翻文字", [
       "你在「翻譯審閱」改過的文字譯文，重翻後會被新的機器譯文覆蓋。",
