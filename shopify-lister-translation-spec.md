@@ -67,7 +67,7 @@
 | P5 | 圖片文字翻譯 | 驗證通過 | 假腳本：長圖 3 段 1 次呼叫、無重複區塊、暫存已刪、mtime 不變；缺檔 warning 其他照常；重複區塊標記；auth 停止；Windows 真實呼叫長圖 6 區塊無重複、1 個標重複 | r1 FAIL（規格未改）→ 使用者裁示後 r2 PASS | BASE `45a6a56`；`src/translate/{image_text,image_split}.rs`、`src/image_store.rs`、`src/db/image_text_store.rs`；新增欄位 `product_images.text_translated_at`；P3 質詢 1 實測 claude 隨逾時結束 |
 | P6 | 審閱畫面與狀態流程 | 進行中 | — | — | BASE `5332acf`；開始前使用者裁示見決策紀錄 |
 | P6b | 圖片換字（產生中文版圖片） | 進行中（整合） | — | — | 使用者裁示新增；樣品 2026-12-06 使用者認可，接進翻譯審閱 |
-| P7 | 整合測試（3 件真實商品） | 進行中 | — | — | 開始前使用者裁示見 P7 段落（2026-12-27）；P7a（P6 r1 質詢 1 兩處修改＋失敗路徑）1e9e2e6 r1 PASS → 5c6509f r2 PASS，證據 `evidence/translation-P7a/`；v0.15.42 打包中；3 件商品實測待使用者給網址 |
+| P7 | 整合測試（3 件真實商品） | 進行中 | — | — | 開始前使用者裁示見 P7 段落（2026-12-27）；P7a（P6 r1 質詢 1 兩處修改＋失敗路徑）1e9e2e6 r1 PASS → 5c6509f r2 PASS，證據 `evidence/translation-P7a/`；v0.15.42（1395b96）12-27 已安裝；3 件商品實測待使用者給網址 |
 
 狀態的值只能是：未開始／進行中／驗證通過／阻塞。
 「審查」欄依照專案現有的審查協定（inquisitor）填寫。
