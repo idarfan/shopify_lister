@@ -32,6 +32,10 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-27 — v0.15.41：上架欄位 T9（審查 r1 PASS）
+
+- 升版 v0.15.41，內容為 T9（80eba23）覆寫 CSV 只帶允許清單上的 12 欄，不蓋掉後台的庫存政策、重量、運送等設定。
+
 ### 2026-12-27 — 上架欄位 T9：覆寫 CSV 只帶允許清單上的欄
 
 - 覆寫 CSV 改成只帶 12 欄：Handle、Title、Body (HTML)、Vendor、Product Category、Tags、Option1 Name、Option1 Value、Variant Price、SEO Title、SEO Description、Status；其他欄（庫存政策、追蹤、出貨服務、需要運送、課稅、重量、Google 購物、原產地、運送說明 metafield 等）一律不帶，空白的欄也不帶。
