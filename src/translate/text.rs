@@ -349,7 +349,12 @@ type SavedOutput = (usize, usize, Option<String>, Vec<String>);
 fn save_failure(conn: &Connection, plan: &Plan, kind: ErrorKind, message: &str, model: &str) -> anyhow::Result<()> {
     let status = if kind == ErrorKind::Offline { "pending" } else { "failed" };
     for t in plan.todo.iter().filter(|t| !t.keep_on_failure) {
-        store::save_translation_with(conn, &TranslationRecord {
+        if t.kept_edit.is_some() {
+            // P7 裁示 6：有使用者修改的段落只標失敗，舊機器譯文與修改都留著（「↩ 還原」回到舊譯文）
+            store::mark_call_failed(conn, &plan.product_key, t.section.key(), status, message)?;
+            continue;
+        }
+        store::save_translation(conn, &TranslationRecord {
             product_key: &plan.product_key,
             section: t.section.key(),
             source_hash: &t.hash,
@@ -359,7 +364,7 @@ fn save_failure(conn: &Connection, plan: &Plan, kind: ErrorKind, message: &str, 
             warnings_json: "[]",
             error: Some(message),
             model,
-        }, t.kept_edit.is_some())?;
+        })?;
     }
     Ok(())
 }

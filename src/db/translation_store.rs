@@ -188,6 +188,19 @@ pub fn save_edit(
     Ok(())
 }
 
+/// P7 裁示 6：自動重翻失敗、該段有使用者修改時，只改狀態與錯誤原因；修改、舊機器譯文、提醒、source_hash 都不動（下次照樣重試）
+pub fn mark_call_failed(conn: &Connection, product_key: &str, section: &str, status: &str, error: &str) -> Result<()> {
+    let n = conn
+        .execute(
+            "UPDATE translations SET status = ?1, error = ?2, updated_at = datetime('now', 'localtime')
+             WHERE product_key = ?3 AND section = ?4",
+            params![status, error, product_key, section],
+        )
+        .with_context(|| format!("寫入翻譯失敗狀態失敗（{}）", section))?;
+    anyhow::ensure!(n == 1, "找不到要標記失敗的段落（{}）", section);
+    Ok(())
+}
+
 /// 一個段落的使用者修改（沒有修改或沒有這段回 None）
 pub fn edited_translation(conn: &Connection, product_key: &str, section: &str) -> Result<Option<String>> {
     conn.query_row(

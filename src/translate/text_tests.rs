@@ -485,3 +485,30 @@ async fn auto_retranslate_keeps_user_edit_and_flags_it() {
     assert!(!warnings.contains(KEPT_EDIT_NOTE), "還原後提醒清掉：{}", warnings);
     assert!(warnings.starts_with('['), "warnings_json 仍是 JSON 陣列：{}", warnings);
 }
+
+/// P7 裁示 6（P7a r1 質詢 2）：自動重翻呼叫失敗時，有修改的段只標失敗；修改、舊機器譯文、source_hash 都不動，下次照樣重試
+#[tokio::test]
+async fn auto_retranslate_failure_keeps_edit_and_old_machine_text() {
+    let sb = Sandbox::new("p7_keep_edit_fail");
+    run(&sb, &sb.config(&good_body(), 5_000), &job(None, false)).await.unwrap();
+    edit_features(&sb, EDITED);
+    let changed = TextJob { description_text: SOURCE.replace("容量２．４Ｌ", "容量２．４Ｌ、日本製"), ..job(None, false) };
+    let hash_before = section_hash(&sb, "features");
+    let failed = run(&sb, &sb.config(&echo(AUTH), 5_000), &changed).await.unwrap();
+    assert!(failed.cli_error.is_some());
+    let (status, raw, edited, _) = features_row(&sb);
+    assert_eq!(status, "failed");
+    assert_eq!(edited.as_deref(), Some(EDITED), "修改保留");
+    assert_eq!(raw.as_deref(), Some(ZH_FEATURES), "舊機器譯文保留，還原不會變空白");
+    assert_eq!(section_hash(&sb, "features"), hash_before, "source_hash 不更新");
+
+    let offline = run(&sb, &sb.config(&echo(OFFLINE), 5_000), &changed).await.unwrap();
+    assert!(offline.cli_error.is_some());
+    assert_eq!(features_row(&sb).0, "pending", "hash 沒更新，下次照樣重試（這次離線 → pending）");
+    assert_eq!(features_row(&sb).1.as_deref(), Some(ZH_FEATURES));
+}
+
+fn section_hash(sb: &Sandbox, section: &str) -> String {
+    let conn = crate::db::open_db(&sb.root.join("t.db")).unwrap();
+    conn.query_row("SELECT source_hash FROM translations WHERE product_key = ?1 AND section = ?2", [KEY, section], |r| r.get(0)).unwrap()
+}
