@@ -20,8 +20,10 @@ const EXTRACT_JS: &str = include_str!("amazon/extract.js");
 /// 爬蟲版本：抓法改了就加 1，版本不同的舊快取視為沒有快取（SPEC-amazon-scraper 規格 4）
 pub const SCRAPER_VERSION: i64 = 3;
 
-/// 開新分頁的時限（只是建立分頁，不是等頁面載入）
+/// 開新分頁的時限（只是建立空白分頁，不是等頁面載入）
 const NEW_TAB_TIMEOUT: Duration = Duration::from_secs(30);
+/// 叫空白分頁前往商品頁的時限（只等指令送出，不等載入；S4）
+const NAV_START_TIMEOUT: Duration = Duration::from_secs(10);
 /// 輪詢頁面的間隔與單次讀取時限
 const POLL: Duration = Duration::from_millis(400);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -79,11 +81,32 @@ where
 {
     let target_url = normalize_amazon_url(url);
     on_status("⏳ 正在開啟 Amazon 商品頁...".to_owned());
-    let page = timeout(NEW_TAB_TIMEOUT, browser.new_page(CreateTargetParams::new(target_url)))
+    // S4：`new_page(商品網址)` 要等第一次載入完成才回傳，重的商品頁會超過時限、分頁還留在 Chrome。
+    // 改成先開空白分頁，再叫它前往商品頁（不等載完），載入交給 continue_scrape 依進度彈性等待（裁示 22）。
+    let page = timeout(NEW_TAB_TIMEOUT, browser.new_page(CreateTargetParams::new(BLANK_TAB)))
         .await
         .context("建立 Chrome 分頁逾時（請確認 9222 埠 Chrome 正常運作）")?
         .context("建立 Chrome 分頁失敗")?;
+    if let Err(e) = start_navigation(&page, &target_url).await {
+        let _ = page.close().await;
+        return Err(e);
+    }
     continue_scrape(page, on_status).await
+}
+
+const BLANK_TAB: &str = "about:blank";
+
+/// 讓分頁自己前往網址：`setTimeout` 讓這段腳本先回傳，不等導覽，也不會因頁面換掉而讀不到結果
+fn navigation_js(url: &str) -> Result<String> {
+    Ok(format!("setTimeout(() => {{ location.href = {}; }}, 0); true", serde_json::to_string(url)?))
+}
+
+async fn start_navigation(page: &Page, url: &str) -> Result<()> {
+    timeout(NAV_START_TIMEOUT, page.evaluate(navigation_js(url)?))
+        .await
+        .context("叫分頁前往 Amazon 商品頁逾時（請確認 9222 埠 Chrome 正常運作）")?
+        .context("叫分頁前往 Amazon 商品頁失敗")?;
+    Ok(())
 }
 
 /// 在同一個分頁繼續等（「⏳ 再等一下」也走這裡，不重新請求 Amazon）
@@ -286,3 +309,18 @@ mod image_tests;
 #[cfg(test)]
 #[path = "amazon/scrape_e2e_tests.rs"]
 mod scrape_e2e_tests;
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+
+    /// S4：網址用 JSON 字串帶入（引號、反斜線不會弄壞腳本），導覽放進 setTimeout，腳本本身馬上回傳 true
+    #[test]
+    fn navigation_js_quotes_url_and_returns_before_navigating() {
+        let js = navigation_js("https://www.amazon.co.jp/dp/B0BGN77RT8").unwrap();
+        assert_eq!(js, r#"setTimeout(() => { location.href = "https://www.amazon.co.jp/dp/B0BGN77RT8"; }, 0); true"#);
+        let odd = navigation_js(r#"https://x/"a\b"#).unwrap();
+        assert!(odd.contains(r#""https://x/\"a\\b""#), "{}", odd);
+        assert_eq!(BLANK_TAB, "about:blank");
+    }
+}

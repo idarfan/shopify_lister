@@ -15,6 +15,7 @@ use shopify_lister::db::{
     DB_PATH,
 };
 use shopify_lister::models::{build_shopify_61_fields_with_seo, calc_total_twd, normalize_amazon_url, ListedProduct};
+use shopify_lister::ui_logic::chrome_link::ChromeLink;
 use shopify_lister::ui_logic::scrape_guard::{has_unsaved_edits, url_after_cancel, url_changed, ProductSnapshot};
 use shopify_lister::ui_logic::scrape_input::url_submit_check;
 use shopify_lister::ui_logic::status_bar::{cell_color, classify, display_text, show_on_tab, BAR_CELLS};
@@ -33,6 +34,8 @@ pub struct AppState {
     pub post_config: Mutex<Option<shopify_lister::xpost::config::XPostConfig>>,
     /// 審閱頁背景重畫中的工作
     pub rerender: Mutex<Option<shopify_lister::ui_logic::rerender::RerenderJob>>,
+    /// 最後一次 9222 Chrome 連線結果（S4 裁示 7：視窗晚開始收訊息時補查）
+    pub chrome_link: ChromeLink,
 }
 
 fn send(state: &State<'_, AppState>, cmd: WorkerCmd) {
@@ -53,6 +56,12 @@ fn initial_state() -> Value {
         "review_rgb": [REVIEW_RGB.0, REVIEW_RGB.1, REVIEW_RGB.2],
         "platform_windows": cfg!(windows),
     })
+}
+
+/// 介面開始收訊息後補查一次 Chrome 連線結果；還沒連完回 null，之後照常等 connected 事件
+#[tauri::command]
+fn chrome_link_state(state: State<'_, AppState>) -> Option<Value> {
+    state.chrome_link.payload()
 }
 
 #[tauri::command]
@@ -411,7 +420,10 @@ fn forward_worker_msgs(app: AppHandle, msg_rx: std::sync::mpsc::Receiver<WorkerM
     std::thread::spawn(move || {
         while let Ok(msg) = msg_rx.recv() {
             let payload = match msg {
-                WorkerMsg::Connected(ok, text) => json!({ "type": "connected", "ok": ok, "text": text }),
+                WorkerMsg::Connected(ok, text) => {
+                    app.state::<AppState>().chrome_link.remember(ok, &text);
+                    json!({ "type": "connected", "ok": ok, "text": text })
+                }
                 WorkerMsg::RateFetched(Ok((rate, from_cache))) => {
                     json!({ "type": "rate", "ok": true, "rate": rate, "from_cache": from_cache })
                 }
@@ -505,6 +517,7 @@ fn main() {
             gate_cache: Mutex::new(None),
             post_config: Mutex::new(None),
             rerender: Mutex::new(None),
+            chrome_link: ChromeLink::default(),
         })
         .setup(move |app| {
             // 本機圖片（原圖／換字圖／上傳圖）都在工作目錄的 image_store/（舊資料在 image_cache/）：
@@ -520,6 +533,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             initial_state,
+            chrome_link_state,
             fetch_rate,
             scrape,
             scrape_resume,

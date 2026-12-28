@@ -1274,6 +1274,9 @@ async function init() {
     S.rateStatus = `⚡ 快取匯率：1 JPY = ${v.cached_rate.rate.toFixed(4)} TWD（${v.cached_rate.ts}）`;
   }
   await listen("worker-msg", (e) => onWorkerMsg(e.payload));
+  // S4 裁示 7：「已連接 Chrome」可能在開始收訊息前就送出而丟失，收訊息後再補查一次
+  const link = await invoke("chrome_link_state").catch(() => null);
+  if (link) onWorkerMsg(link);
   await listen("rerender-done", (e) => window.Review.onRerenderDone(e.payload));
   syncEditorInputs();
   refreshPricing();
