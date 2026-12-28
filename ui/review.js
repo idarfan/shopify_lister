@@ -169,6 +169,11 @@
     }
     const d = R.data;
     const canSubmit = d.can_submit && d.issues.length === 0 && !busy();
+    // P7e：按鈕不用 disabled（停用的按鈕點了完全沒反應），改成看起來停用、點了在狀態列說明原因
+    R.submitBlock = canSubmit ? null
+      : d.issues.length > 0 ? `⚠️ 還不能送出：還有 ${d.issues.length} 個問題，已切到「❌ 問題」分頁；逐一修正、按「✔ 確認」或「✖ 取消（用原圖）」後再送出。`
+      : busy() ? "⏳ 翻譯或重畫中，完成後再按送出。"
+      : `⚠️ 還不能送出：${d.submit_error || "原因不明"}`;
     let hint;
     if (!d.can_submit && d.issues.length === 0) {
       hint = `<span class="submit-hint bad">不能送出：${esc(d.submit_error || "")}</span>`;
@@ -178,7 +183,7 @@
       hint = `<span class="submit-hint bad">❌ 還有 ${d.issues.length} 個問題，見「❌ 問題」分頁</span>`;
     }
     html += `<div class="submit-line">
-        <button type="button" class="btn btn-primary" id="review-submit" ${canSubmit ? "" : "disabled"}>✅ 送出（譯文帶入產品描述）</button>
+        <button type="button" class="btn btn-primary" id="review-submit" ${canSubmit ? "" : `aria-disabled="true"`}>✅ 送出（譯文帶入產品描述）</button>
         ${hint}
         ${d.reminder_note ? `<span class="submit-hint reminder">${esc(d.reminder_note)}</span>` : ""}
       </div>`;
@@ -574,6 +579,11 @@
   }
 
   async function submit() {
+    if (R.submitBlock) {
+      setStatus(R.submitBlock);
+      if (R.data && R.data.issues.length > 0) { R.view = "problems"; render(); }
+      return;
+    }
     const v = await invoke("review_submit", {
       url: R.url, imageUrls: R.urls,
       hasOverrideBody: Object.prototype.hasOwnProperty.call(S.overrides, "3") ||

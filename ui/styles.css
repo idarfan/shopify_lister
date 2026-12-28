@@ -37,7 +37,7 @@ body {
 
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
-button:disabled { cursor: not-allowed; opacity: 0.45; }
+button:disabled, button[aria-disabled="true"] { cursor: not-allowed; opacity: 0.45; }
 [hidden] { display: none !important; }
 
 /* ── 頂欄 ─────────────────────────────────────────────── */
@@ -138,7 +138,7 @@ main { max-width: 1480px; margin: 0 auto; padding: 24px 28px 48px; }
 .btn-sm { padding: 5px 12px; font-size: 0.88rem; }
 .btn-ghost { background: transparent; }
 .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
-.btn-primary:hover:not(:disabled) { background: var(--primary-dark); }
+.btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--primary-dark); }
 .btn-accent { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn-accent:hover:not(:disabled) { background: var(--accent-dark); }
 .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
