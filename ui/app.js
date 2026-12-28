@@ -1210,6 +1210,8 @@ async function onWorkerMsg(p) {
         if (seo && seo.title_zh && (S.title === S.scrapedTitle || S.title === S.autoTitle)) {
           S.title = seo.title_zh;
           S.autoTitle = seo.title_zh;
+          // P7d：程式自動帶入的譯名已存在資料庫（product_seo），不算使用者沒存的修改
+          window.App.markTitleSaved();
           syncEditorInputs();
         }
       } catch (_) { /* 忽略，61 欄走備援 */ }
@@ -1304,6 +1306,9 @@ window.App = {
   syncEditorInputs, refreshPricing, refreshShopOpener,
   markDescriptionSaved() {
     if (S.loadedSnapshot) S.loadedSnapshot.description = S.description;
+  },
+  markTitleSaved() {
+    if (S.loadedSnapshot) S.loadedSnapshot.title = S.title;
   },
 };
 init();
