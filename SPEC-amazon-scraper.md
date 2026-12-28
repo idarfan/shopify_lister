@@ -58,6 +58,7 @@
 **使用者裁示（2026-12-27）**
 1. 只修 Amazon 抓取；Shopify 新增商品頁（10 秒）、X 發文、Threads（15 秒）同樣寫法記待辦，遇到再修。
 2. 做法：先開空白分頁（`about:blank`），再送 `Page.navigate` 前往商品頁、不等載完；之後交給原本依進度彈性等待（沒進度 90 秒暫停）的 `continue_scrape`。前往指令失敗或逾時就關掉自開分頁再回報。不多向 Amazon 要一次頁面。
+   - 實際做法（S4 r1 質詢 1 補記）：不送 CDP `Page.navigate`，改在空白分頁執行 `setTimeout(() => { location.href = <JSON 字串網址>; }, 0); true`。原因：chromiumoxide 的 handler（0.7 與 0.9.1 `src/handler/mod.rs` 的 `on_target_message`）只要看到 `Page.navigate` 就當成導覽、等頁面載完才回覆，`goto` 與 `execute(NavigateParams)` 都一樣，會回到「大頁面等不到」的原問題。
 3. 驗證：測試版實抓 B0BGN77RT8 一次，前後對照 9222 分頁清單沒有殘留；再強制重抓前 2 件之一確認沒壞。
 4. 審查 PASS 後升 v0.15.43 安裝，再回 P7 第 3 件。
 
@@ -72,3 +73,4 @@
 - 實測結果（2026-12-28，chromiumoxide 0.9.1）：B0BGN77RT8 約 65 秒抓完（23 張）；B0GKNBTQ7Z 強制重抓 6 秒（16 張）；每次前後 9222 分頁清單一致。X（954 字、9 張）與 Threads（3 則、1071 字、9 張）只填不發；Shopify 新增商品頁（KAGOME，13 欄）只填不存，回商品列表後程式清掉這次上傳的 10 個檔案，Admin API 讀回 0 個存在。
 - 待辦（不在 S4 範圍）：Shopify 新增商品頁按「捨棄」現在留在原頁、表單清空，不再回到 `/products`，所以清理要等分頁離開那頁才開始（規則「還在新增商品頁一律不刪」不變）；要不要把「捨棄後留在原頁且表單空白」也算捨棄，之後另開單位。
 - 待辦：Shopify、X、Threads 開分頁仍是 `new_page(網址)` 等載入；0.9 後實測正常，先不改。
+- 待辦（S4 r1 質詢 2）：12-28 第一次 X 填入後 9222 Chrome 多出空白分頁 088BF7，使用者確認不是自己開的；重填時全程每 0.5 秒記錄沒有重現。下次動 X 填入（`src/xpost/fill.rs`）時全程記錄分頁、追查來源；程式不關非自開分頁。

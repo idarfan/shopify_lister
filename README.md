@@ -32,6 +32,11 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-28 — v0.15.43：抓取 S4（審查 r1 PASS）
+
+- 升版安裝。規格補記（r1 質詢 1）：不送 CDP `Page.navigate`，因為 chromiumoxide 會等頁面載完才回覆，改在分頁裡用 `location.href` 前往。
+- 待辦（r1 質詢 2）：第一次填 X 後 9222 Chrome 多出的空白分頁來源不明（使用者確認不是自己開的），下次動 X 填入時全程記錄分頁追查。
+
 ### 2026-12-28 — 抓取 S4：大頁面不再卡在「建立 Chrome 分頁逾時」
 
 - 原因：chromiumoxide 0.7 看不懂 Chrome 159 的部分 CDP 訊息，丟到「分頁已換頁」時程式就一直以為分頁還是空白頁；頁面越大（如 B0BGN77RT8，HTML 約 2.7 MB）越容易碰上。
