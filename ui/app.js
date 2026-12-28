@@ -164,7 +164,7 @@ async function renderStatus() {
     : pc.ok ? `🧹 上傳圖片待清理 ${pc.count} 筆（關掉的分頁會在下次啟動時清）`
     : `⚠️ 讀不到待清理清單：${pc.error}`;
   try {
-    const v = await invoke("status_view", { text: S.statusText, reviewing: S.tab === "review" });
+    const v = await invoke("status_view", { text: S.statusText });
     if (seq !== statusSeq) return;
     const tag = $("status-tag");
     tag.textContent = v.show ? v.level : "就緒";
@@ -1285,6 +1285,16 @@ async function init() {
   renderStatus();
   renderChrome();
   setupDragDrop();
+  trackTopbarHeight();
+}
+
+/* P7c 裁示 10：狀態列固定在頂端分頁列正下方；分頁列會因視窗寬度換行，高度用量的 */
+function trackTopbarHeight() {
+  const bar = document.querySelector(".topbar");
+  if (!bar) return;
+  const set = () => document.documentElement.style.setProperty("--topbar-h", `${bar.offsetHeight}px`);
+  set();
+  new ResizeObserver(set).observe(bar);
 }
 
 window.App = {

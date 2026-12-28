@@ -18,7 +18,7 @@ use shopify_lister::models::{build_shopify_61_fields_with_seo, calc_total_twd, n
 use shopify_lister::ui_logic::chrome_link::ChromeLink;
 use shopify_lister::ui_logic::scrape_guard::{has_unsaved_edits, url_after_cancel, url_changed, ProductSnapshot};
 use shopify_lister::ui_logic::scrape_input::url_submit_check;
-use shopify_lister::ui_logic::status_bar::{cell_color, classify, display_text, show_on_tab, BAR_CELLS};
+use shopify_lister::ui_logic::status_bar::{cell_color, classify, display_text, should_show, BAR_CELLS};
 use shopify_lister::ui_logic::translate_state::{image_look, running_hint, text_look, ImageProgress, TranslateJob, REVIEW_RGB};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -369,12 +369,12 @@ fn delete_listed(id: String) -> Value {
 
 /// 狀態列分類與顯示文字（uv 式標示，ui_logic::status_bar）
 #[tauri::command]
-fn status_view(text: String, reviewing: bool) -> Value {
+fn status_view(text: String) -> Value {
     let level = classify(&text);
     json!({
         "level": level.tag(),
         "display": display_text(&text),
-        "show": show_on_tab(reviewing, level),
+        "show": should_show(&text),
     })
 }
 

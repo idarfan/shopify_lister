@@ -80,9 +80,10 @@ pub fn display_text(text: &str) -> String {
     t.replace("　⚠️ ", "；").replace("⚠️ ", "").replace("⚠️", "")
 }
 
-/// 審閱分頁只顯示警告與錯誤（例如 Chrome 未連線），其他分頁都顯示（裁示 49）
-pub fn show_on_tab(reviewing: bool, level: Level) -> bool {
-    !reviewing || matches!(level, Level::Warning | Level::Error)
+/// 狀態列要不要顯示這段文字：每個分頁都顯示，空字串才顯示「就緒」
+/// （P7c 使用者裁示 10，取代裁示 49「審閱分頁只顯示警告與錯誤」：訊息只放頁內時使用者察覺不到）
+pub fn should_show(text: &str) -> bool {
+    !text.trim().is_empty()
 }
 
 #[cfg(test)]
@@ -129,15 +130,15 @@ mod tests {
 
 #[cfg(test)]
 mod tab_tests {
-    use super::{show_on_tab, Level};
+    use super::should_show;
 
+    /// P7c：審閱頁也顯示完成、進行中訊息（不再依分頁過濾），只有沒有訊息時顯示「就緒」
     #[test]
-    fn review_tab_shows_only_warning_and_error() {
-        assert!(!show_on_tab(true, Level::Done));
-        assert!(!show_on_tab(true, Level::Running));
-        assert!(show_on_tab(true, Level::Warning));
-        assert!(show_on_tab(true, Level::Error));
-        assert!(show_on_tab(false, Level::Done));
-        assert!(show_on_tab(false, Level::Running));
+    fn every_message_is_shown_and_empty_means_ready() {
+        assert!(should_show("✅ 已送出，譯文已帶入「新增 / 編輯上架」的產品描述"));
+        assert!(should_show("⏳ 正在重畫圖 10"));
+        assert!(should_show("⚠️ 請先點選要換的那張圖"));
+        assert!(!should_show(""));
+        assert!(!should_show("   "));
     }
 }

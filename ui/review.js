@@ -66,7 +66,7 @@
     const v = await invoke("review_load", { url: R.url, imageUrls: R.urls });
     if (v.ok) setData(v.review);
     else { R.data = null; R.error = v.error; }
-    R.note = note ?? null;
+    notify(note);
     render();
     window.App.refreshTranslateButtons();
   }
@@ -88,9 +88,21 @@
     else render();
   }
 
+  /* P7c 裁示 10：頁內提示同時寫到狀態列（頁面捲走時也看得到） */
+  function notify(msg) {
+    R.note = msg ?? null;
+    if (msg) setStatus(msg);
+  }
+
+  /* P7c 裁示 10：重畫中被後端略過的操作，不再無聲略過 */
+  function ignoredNote() {
+    const which = R.rerendering && R.rerendering.idx != null ? `圖 ${R.rerendering.idx} ` : "圖片";
+    setStatus(`⏳ ${which}正在重畫，這次的操作沒有執行；重畫完成後再按一次。`);
+  }
+
   /* 修改後套用回傳的新資料；保留正在輸入的欄位內容與游標 */
   function applyEditResponse(v) {
-    if (v.ignored) return;
+    if (v.ignored) { ignoredNote(); return; }
     const active = document.activeElement;
     const activeId = active && active.id ? active.id : null;
     const activeValue = activeId ? active.value : null;
@@ -98,7 +110,7 @@
     const selEnd = activeId ? active.selectionEnd : null;
     if (v.review) setData(v.review);
     if (v.error) { R.data = null; R.error = v.error; }
-    R.note = v.note ?? null;
+    notify(v.note);
     // 正在打字的欄位不要被 DB 回讀蓋掉
     if (activeId && activeId.startsWith("review-text-")) {
       R.textBuf[Number(activeId.slice("review-text-".length))] = activeValue;
@@ -536,7 +548,7 @@
     menu.querySelector("button").addEventListener("click", async () => {
       menu.hidden = true;
       const v = await invoke("copy_image", { path });
-      R.note = v.note;
+      notify(v.note);
       render();
     });
     const close = (e) => {
@@ -567,15 +579,14 @@
       hasOverrideBody: Object.prototype.hasOwnProperty.call(S.overrides, "3") ||
         Object.prototype.hasOwnProperty.call(S.overrides, 3),
     });
-    if (v.ignored) return;
+    if (v.ignored) { ignoredNote(); return; }
     if (v.ok) {
       S.description = v.markdown;
       window.App.syncEditorInputs();
       window.App.refreshPricing();
       window.App.markDescriptionSaved();
-      setStatus(v.status);
       if (v.review) setData(v.review);
-      R.note = v.status;
+      notify(v.status);
       render();
       window.App.refreshTranslateButtons();
     } else {
@@ -585,9 +596,10 @@
 
   async function rerender(imageId) {
     const v = await invoke("review_rerender", { url: R.url, imageUrls: R.urls, imageId });
-    if (v.ignored) return;
-    if (!v.ok) { R.note = v.note; render(); return; }
+    if (v.ignored) { ignoredNote(); return; }
+    if (!v.ok) { notify(v.note); render(); return; }
     R.rerendering = { imageId, idx: v.idx, started: Date.now() };
+    setStatus(`⏳ 正在重畫${v.idx != null ? `圖 ${v.idx}` : "圖片"}：完成後自動重新載入`);
     clearInterval(R.rerenderTimer);
     R.rerenderTimer = setInterval(() => {
       const el = document.getElementById("rerender-note");
@@ -645,7 +657,7 @@
 
   async function onDropFile(path) {
     if (R.selectedImage == null) {
-      R.note = "⚠️ 請先點選要換的那張圖，再把檔案拖進來。";
+      notify("⚠️ 請先點選要換的那張圖，再把檔案拖進來。");
       render();
       return;
     }

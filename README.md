@@ -32,6 +32,13 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2026-12-28 — 翻譯 P7c：審閱頁的訊息改顯示在狀態列
+
+- 起因：第 3 件按「送出」成功後，提示只出現在審閱頁頂端；頁面捲在下面時看不到，狀態列只顯示「就緒」。重畫中按送出也被默默略過。
+- 狀態列每個分頁都顯示訊息（取代裁示 49「審閱分頁只顯示警告與錯誤」），並固定在頂端分頁列下方，頁面捲動時也看得到。
+- 審閱頁寫到頁內提示的訊息同時寫到狀態列；開始重畫時顯示「正在重畫圖 N」；重畫中按送出、修改等被略過時，狀態列顯示「圖 N 正在重畫，這次的操作沒有執行；重畫完成後再按一次」。
+- 涉及檔案：`src/ui_logic/status_bar.rs`、`src-tauri/src/main.rs`、`ui/app.js`、`ui/review.js`、`ui/styles.css`。
+
 ### 2026-12-28 — v0.15.43：抓取 S4（審查 r1 PASS）
 
 - 升版安裝。規格補記（r1 質詢 1）：不送 CDP `Page.navigate`，因為 chromiumoxide 會等頁面載完才回覆，改在分頁裡用 `location.href` 前往。
