@@ -366,6 +366,7 @@ image_text_blocks(
     - P7e（2026-12-28，使用者以為第 1、2 件已送出，實際 DB 仍是 draft）：審閱頁「送出」有問題時是 `disabled`，點了完全沒反應，也沒有任何訊息。做法：改成 `aria-disabled`（外觀照舊停用），點了在狀態列說明原因（還有 N 個問題→自動切到「❌ 問題」分頁；翻譯或重畫中；後端 submit_error），不呼叫 `review_submit`。
       - 盤點（同類「停用按鈕點了沒反應」）：新增／編輯頁「建立」「匯出 CSV」「重新上架」旁有 productBlockReason 說明；X／Threads「填入」旁有 blockers 清單；翻譯三鍵、強制重抓、重翻這張有 title 提示（要滑鼠停留才看得到）；抓取中整個表單停用（狀態列顯示正在抓取）。本單位只改審閱頁送出；其餘是否也改成點了說明原因，另開單位由使用者決定。
       - 第 1 件 9 個、第 2 件 1 個問題都是「縮到六成仍放不進原位置」，實際是原圖兩行手寫字（例「こんなに／減少してます」）被當成單一框、譯文不換行；屬換字排版（P6b）限制，不在本單位。
+      - 狀態：完成——96c854f 審查 r1 PASS；v0.15.46（a3542be）12-28 已安裝（DisplayVersion 0.15.46、視窗標題 v0.15.46；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。
     - 狀態：完成——3facedf 審查 r1 PASS；v0.15.44（aec2c79）12-28 已安裝（DisplayVersion 0.15.44、視窗標題 v0.15.44；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。r1 質詢 1（測試版「已上架商品」9→11）留到 P7 報告回答：兩次只填不存測試（S4 的 B084DRZ4JQ、P7 第 3 件）各寫一筆無商品 ID 的本機紀錄（`created_payload` 填好就 `upsert_product`，既有設計，P3 防重複第 2 條處理）；Shopify 端查兩個網址代碼皆無商品，最新商品仍是 12-25。
 
 ---
