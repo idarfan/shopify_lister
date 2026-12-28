@@ -4,6 +4,7 @@
 
 pub mod band;
 mod carry;
+pub mod density;
 pub mod files;
 pub mod glyph;
 pub(crate) mod ink;
@@ -89,6 +90,12 @@ pub struct Group {
     /// 裁示 59：數字後面 OCR 沒認出的單位（「300ml」的「ml」）：一起擦掉，原圖筆畫搬到畫好的數字後面
     #[serde(default)]
     pub carry: Option<Rect>,
+    /// P7f：原日文的字寬（全形字＝1、半形＝0.5）；字級從框高推算放不下時，用它推回原字級並把框分行
+    #[serde(default)]
+    pub ja_em: Option<f32>,
+    /// P7f：多行擠一框的段縮到實際手寫字範圍後，推回的原字級（縮框後框高只有字的行數那麼高，不能再用框推字級）
+    #[serde(skip)]
+    pub text_px: Option<f32>,
 }
 
 /// 表格的一格譯文
@@ -599,11 +606,17 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
             };
             // 大小字混排：用一般字（字高中位數）判斷是不是大字標題（「各種4袋入り」被「4」撐高，其他字其實不到大字）
             let line_h = |b: &Rect| mixed::median_height(&g.glyphs).unwrap_or(b.height());
+            let dense = g.text_px;
             let marks: Vec<mask::BoxMask> = g
                 .boxes
                 .iter()
                 .enumerate()
-                .map(|(i, b)| mask::mark_text_sized(original, b, pad(i), line_h(b), &mut mask))
+                .map(|(i, b)| match dense {
+                    // P7f：原文是多行字擠在一個框裡：只擦字，不擦框內的箭頭、格線、底牌
+                    // 字高用推回的原字級：框高是多行合起來的，當字高會誤用大標題的擦法（擦掉框內的大括號）
+                    Some(px) => mask::mark_text_strict(original, b, pad(i), px as i32, px, &mut mask),
+                    None => mask::mark_text_sized(original, b, pad(i), line_h(b), &mut mask),
+                })
                 .collect();
             // 裁示 59：數字後面的單位一起擦（筆畫畫完字後搬到數字後面，見 carry_units）
             if let Some(c) = g.carry {
@@ -912,7 +925,12 @@ pub fn render_text_over(
             }
             _ => None,
         };
-        match mixed.or_else(|| {
+        // P7f：第一輪放不下、改用多行擠一框排法的段（見 density::second_pass）：照原文字數推回的字級分行排
+        let dense = g.text_px.and_then(|_| {
+            // 段落字級一致是用框高分群，框高在這裡不準（多行擠一框），不套用
+            density::layout(&font, &g.zh, &g.boxes, g.align, mixed::glyph_cap(&g.glyphs), g.ja_em.unwrap_or(0.0), g.text_px)
+        });
+        match dense.or(mixed).or_else(|| {
             typeset::layout_measured(
                 &font,
                 &g.zh,
@@ -922,7 +940,8 @@ pub fn render_text_over(
                 g.ink_height,
                 g.ink_center,
             )
-        }) {
+        })
+        {
             Some(layout) => {
                 let layout = mask.map_or_else(|| layout.clone(), |m| lift::above_decorations(&font, &layout, m));
                 typeset::draw_colored(&mut layer, (&font, &fonts.for_numbers(g)?), &layout, *color, g.second_color)

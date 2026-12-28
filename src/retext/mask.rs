@@ -353,6 +353,8 @@ pub struct BoxMask {
     /// P27：淺色平底上的字帶柔和陰影時，修補後這個範圍內擦掉的位置直接塗 `background`
     /// （修補會把貼著字的白色筆刷線抹成白斑）
     pub flat_shadow: Option<Rect>,
+    /// P7f 嚴格擦字：留下來的字筆畫（未擴張）的外框；新字排在這裡，不壓到保留的線
+    pub text_area: Option<Rect>,
 }
 
 /// 在 `mask` 上標出這個框的筆畫（255），回傳字色與筆畫像素數
@@ -516,6 +518,30 @@ pub fn mark_text_sized(
     line_h: i32,
     mask: &mut GrayImage,
 ) -> BoxMask {
+    mark_text_with(img, rect, pad, line_h, None, mask)
+}
+
+/// P7f 嚴格擦字：原文是多行字擠在一個框（Claude 估的範圍）裡時，框內除了字還有箭頭、格線、底牌；
+/// 只擦接近字色、大小像一個字的筆畫（char_px＝原文推回的字級），不擦陰影
+pub fn mark_text_strict(
+    img: &RgbaImage,
+    rect: &Rect,
+    pad: i32,
+    line_h: i32,
+    char_px: f32,
+    mask: &mut GrayImage,
+) -> BoxMask {
+    mark_text_with(img, rect, pad, line_h, Some(char_px), mask)
+}
+
+fn mark_text_with(
+    img: &RgbaImage,
+    rect: &Rect,
+    pad: i32,
+    line_h: i32,
+    strict: Option<f32>,
+    mask: &mut GrayImage,
+) -> BoxMask {
     let (w, h) = img.dimensions();
     // 大字的陰影會超出字框，擦字範圍跟著放寬
     let pad = if line_h >= BIG_TEXT {
@@ -600,6 +626,16 @@ pub fn mark_text_sized(
     } else {
         median_color(core)
     };
+    let mut guarded = Vec::new();
+    let text_color = match strict {
+        Some(char_px) => {
+            let (kept, color) = super::density::text_strokes(img, &strokes, text_color, background, char_px);
+            guarded = super::density::guard(&strokes, &kept);
+            strokes = kept;
+            color
+        }
+        None => text_color,
+    };
     // 表格格子（外擴小於 PAD）不判斷線：格子貼著表框，背景色取樣會偏，整排白底會被當成線；格子本來就只擴 1～2px
     // 底牌/色帶擴大範圍內的框外筆畫是字尾，不可當框線還原（橘標籤帶殘影）
     let rules = if pad >= PAD && !plate {
@@ -670,7 +706,7 @@ pub fn mark_text_sized(
     // 裁示 57：平坦底色上的柔和陰影一起擦（大字照片底不套用，雜訊判斷在裡面）。
     // P27：淺色底只限柔和的色帶；實心色塊（橘水滴）照舊不擦，擦了修補會補出斑塊
     let soft_light = !super::shadow::is_dark(background) && saturation(background) <= SOLID_SATURATION;
-    let shadow_reach = if super::shadow::is_dark(background) || soft_light {
+    let shadow_reach = if strict.is_none() && (super::shadow::is_dark(background) || soft_light) {
         let area = rect.expand(pad + super::shadow::AREA, w, h);
         let shade = super::shadow::Shade { bg: background, text: text_color };
         super::shadow::mark_shadow(img, &area, &strokes, shade, mask)
@@ -678,6 +714,7 @@ pub fn mark_text_sized(
         0
     };
     protect(mask, &inner, &deco_lines);
+    guard_lines(mask, &inner, &before, &guarded);
     unmark_rules(mask, &before, rect, &inner, &rules);
     // 第二種字色：離主色遠、離背景也遠的筆畫夠多（橘數字佔一成上下）才算
     // 只取飽和像素：抗鋸齒/照片混入會把橘色沖淡成米色
@@ -780,6 +817,11 @@ pub fn mark_text_sized(
         stroke,
         second_stroke,
         flat_shadow: (shadow_reach > 0 && soft_light).then(|| rect.expand(pad + shadow_reach, w, h)),
+        text_area: strict.and_then(|_| {
+            let xs = || strokes.iter().map(|p| p.0);
+            let ys = || strokes.iter().map(|p| p.1);
+            Some(Rect { x0: xs().min()?, y0: ys().min()?, x1: xs().max()? + 1, y1: ys().max()? + 1 })
+        }),
     }
 }
 
@@ -958,7 +1000,7 @@ fn large_components(on: &[bool], w: usize, h: usize, min: usize) -> Vec<bool> {
 }
 
 /// 4 向相連的塊（每塊是索引清單）
-fn components(on: &[bool], w: usize, h: usize) -> Vec<Vec<usize>> {
+pub(super) fn components(on: &[bool], w: usize, h: usize) -> Vec<Vec<usize>> {
     let mut out = Vec::new();
     let mut seen = vec![false; on.len()];
     for start in 0..on.len() {
@@ -1018,6 +1060,23 @@ fn split_crossing(
 }
 
 /// 裝飾線與它外圍 1px（反鋸齒邊）標成 PROTECTED：修補不拿它當來源，修補後放回
+/// P7f 嚴格擦字：不是字的筆畫（箭頭、格線、底牌邊）連同四鄰還原成這一框標記前的值，不被光暈、擴張擦到；
+/// 不設成保護：保護的像素不當修補顏色來源，底牌色會補不回來。這一框之前已標記要擦的（別的框的字）不動
+fn guard_lines(mask: &mut GrayImage, inner: &Rect, before: &[u8], pixels: &[(i32, i32)]) {
+    let w = inner.width();
+    for &(x, y) in pixels {
+        for (dx, dy) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if inner.contains(nx, ny) {
+                let old = before[((ny - inner.y0) * w + (nx - inner.x0)) as usize];
+                if old != 255 {
+                    mask.put_pixel(nx as u32, ny as u32, Luma([old]));
+                }
+            }
+        }
+    }
+}
+
 fn protect(mask: &mut GrayImage, inner: &Rect, pixels: &[(i32, i32)]) {
     for &(x, y) in pixels {
         for (dx, dy) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {

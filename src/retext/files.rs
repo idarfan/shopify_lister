@@ -68,6 +68,9 @@ pub struct BlockStyle {
     /// 裁示 59：指到的 OCR 字跟原文完全不同（位置不可信）：保留日文，不擦不畫
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub misplaced: bool,
+    /// P7f：原日文字寬（每次換字由區塊原文帶入，不存進 DB）
+    #[serde(default, skip_serializing)]
+    pub ja_em: Option<f32>,
 }
 
 /// 這段是不是直書：有判斷結果就用；舊資料（框已被撐寬）看框是不是並排的高欄
@@ -122,7 +125,7 @@ pub fn remove_old(path: &str) {
     }
 }
 
-fn groups(items: &[(String, BlockStyle)]) -> Vec<Group> {
+pub fn groups(items: &[(String, BlockStyle)]) -> Vec<Group> {
     items
         .iter()
         .map(|(zh, s)| Group {
@@ -140,7 +143,7 @@ fn groups(items: &[(String, BlockStyle)]) -> Vec<Group> {
             unchanged: s.unchanged || is_vertical(s),
             slant: s.slant,
             run: s.run,
-            second_color: None, ink_height: s.ink_height, ink_center: s.ink_center, light: false, number_bold: false, carry: s.carry,
+            second_color: None, ink_height: s.ink_height, ink_center: s.ink_center, light: false, number_bold: false, carry: s.carry, ja_em: s.ja_em, text_px: None,
         })
         .collect()
 }
@@ -206,22 +209,47 @@ pub struct Built {
     pub warnings: Vec<String>,
 }
 
-/// 第一次換字：去字、修補、排字、合成（約數秒）
-pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Result<Built> {
-    let fonts = fonts()?;
-    // P43：照 EXIF 轉正，跟 OCR 字框同一個方向；換字圖存成 PNG 不帶 EXIF
-    let img = crate::image_upright::open(original).with_context(|| format!("讀不到原圖 {}", original.display()))?.to_rgba8();
-    let gs = refine(&img, &groups(items));
-    let (mask, background, colors) = erase(&img, &gs);
-    let gs = with_measured(&with_second_colors(&with_weights(&with_box_colors(&gs, &colors.per_box), &colors.heavy, &colors.light, &colors.number_bold), &colors.second), &colors.measured);
-    let gs = super::ink::measure_runs(&img, &gs);
+/// 一輪去字、修補、排字的結果（放不下的段已貼回原圖）
+struct Pass {
+    background: RgbaImage,
+    text: RgbaImage,
+    overflow: Vec<usize>,
+    gs: Vec<Group>,
+    colors: Vec<[u8; 3]>,
+    warnings: Vec<String>,
+}
+
+fn pass(img: &RgbaImage, refined: &[Group], fonts: &Fonts) -> Result<Pass> {
+    let (mask, background, colors) = erase(img, refined);
+    let gs = with_measured(&with_second_colors(&with_weights(&with_box_colors(refined, &colors.per_box), &colors.heavy, &colors.light, &colors.number_bold), &colors.second), &colors.measured);
+    let gs = super::ink::measure_runs(img, &gs);
     let warnings: Vec<String> = colors.repair_failed.into_iter().collect();
     let decorations = colors.decorations;
     let colors = colors.main;
     let (mut text, overflow) = render_text_over(img.dimensions(), &gs, &colors, fonts, Some(&decorations))?;
-    super::carry::carry_units(&mut text, &img, &mask, &gs, &overflow);
+    super::carry::carry_units(&mut text, img, &mask, &gs, &overflow);
     // 裁示 51：放不下的段不擦，擦掉的筆畫貼回原圖（保留日文）
-    let background = restore(&background, &img, &mask, &overflow_boxes(&gs, &overflow));
+    let background = restore(&background, img, &mask, &overflow_boxes(&gs, &overflow));
+    Ok(Pass { background, text, overflow, gs, colors, warnings })
+}
+
+/// 第一次換字：去字、修補、排字、合成（約數秒；有段放不下又能改排法時多做一輪）
+pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Result<Built> {
+    let fonts = fonts()?;
+    // P43：照 EXIF 轉正，跟 OCR 字框同一個方向；換字圖存成 PNG 不帶 EXIF
+    let img = crate::image_upright::open(original).with_context(|| format!("讀不到原圖 {}", original.display()))?.to_rgba8();
+    let refined = refine(&img, &groups(items));
+    let first = pass(&img, &refined, fonts)?;
+    // P7f：第一輪放不下的段若是單一框、多行字擠在裡面，改成只擦字筆畫、照原文字數推回字級分行排，整張再做一次。
+    // 其他段的擦字範圍、字級、位置不變；但修補（含照片 AI 修補）是看整張遮罩做的，改了一段的遮罩，
+    // 別段附近修補出的背景可能有少數像素不同（實測圖 5「長期保存…」約 737×146 範圍內 43 像素；同輸入連跑兩次第一輪是 0）
+    let retry: Vec<Group> = refined
+        .iter()
+        .enumerate()
+        .map(|(i, g)| if first.overflow.contains(&i) { super::density::second_pass(&img, g) } else { g.clone() })
+        .collect();
+    let Pass { background, text, overflow, gs, colors, warnings } =
+        if retry.iter().any(|g| g.text_px.is_some()) { pass(&img, &retry, fonts)? } else { first };
     let dir = dir_for(original);
     let bg_path = save_png(&background, &dir, idx, "bg_")?;
     let out = band::append(&composite(&background, &text), &band_entries(items), fonts)?;
@@ -249,7 +277,7 @@ mod restore_tests {
             unchanged: false,
             slant: None,
             run: None,
-            second_color: None, ink_height: None, ink_center: None, light: false, number_bold: false, carry: None,
+            second_color: None, ink_height: None, ink_center: None, light: false, number_bold: false, carry: None, ja_em: None, text_px: None,
         }
     }
 

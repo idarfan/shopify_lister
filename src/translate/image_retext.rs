@@ -194,7 +194,7 @@ fn style(block: &ImageBlock, boxes: Vec<Rect>, region: bool) -> BlockStyle {
         run: None,
         ink_height: None,
         ink_center: None,
-        carry: None,
+        carry: None, ja_em: None,
         misplaced: false,
     }
 }
@@ -333,7 +333,7 @@ fn items(blocks: &[StoredBlock]) -> Vec<(i64, String, BlockStyle)> {
     blocks
         .iter()
         .filter(|b| !b.keep_original)
-        .filter_map(|b| b.retext.clone().map(|s| (b.id, b.zh.clone(), BlockStyle { unchanged: s.misplaced || compact(&b.ja) == compact(&b.zh), heading: b.role == "標題", ..s })))
+        .filter_map(|b| b.retext.clone().map(|s| (b.id, b.zh.clone(), BlockStyle { unchanged: s.misplaced || compact(&b.ja) == compact(&b.zh), heading: b.role == "標題", ja_em: Some(crate::retext::density::ja_em(&b.ja)), ..s })))
         .collect()
 }
 

@@ -9,7 +9,7 @@ fn group(zh: &str, b: Rect, bold: bool) -> Group {
         zh: zh.to_owned(),
         align: Align::Center,
         face: Face::Sans,
-        light: false, number_bold: false, carry: None,
+        light: false, number_bold: false, carry: None, ja_em: None, text_px: None,
         bold,
         region: false,
         pieces: Vec::new(),

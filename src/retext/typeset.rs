@@ -275,7 +275,11 @@ pub fn layout_measured(
             }
         }
     };
-    let lines = fix_widow(lines, boxes);
+    Some(place(fix_widow(lines, boxes), boxes, px, align, ink_center))
+}
+
+/// 排好的各行放到框上（字面框中心對齊行框中心、對齊方式、數值靠右）
+fn place(lines: Vec<Vec<(char, f32)>>, boxes: &[Rect], px: f32, align: Align, ink_center: Option<f32>) -> Layout {
     let boxes = if lines.len() == 1 { &boxes[..1] } else { boxes };
     // 字面框中心對齊原行框中心
     let center_offset = IDEO_CENTER * px;
@@ -320,11 +324,28 @@ pub fn layout_measured(
             x += adv + extra;
         }
     }
-    Some(Layout {
+    Layout {
         px,
         glyphs,
         lines_used: lines.len(),
-    })
+    }
+}
+
+/// P7f：照所有行框換行（不縮字塞一行），字級從 px 起放不下就縮，最小到 px×MIN_SCALE
+pub(super) fn layout_wrapped(font: &FontRef, text: &str, boxes: &[Rect], align: Align, px: f32) -> Option<Layout> {
+    if boxes.is_empty() || text.trim().is_empty() {
+        return None;
+    }
+    let mut size = px;
+    loop {
+        if let Some(lines) = fill_any(font, size, px, text, boxes) {
+            return Some(place(fix_widow(lines, boxes), boxes, size, align, None));
+        }
+        size *= SHRINK_STEP;
+        if size < px * MIN_SCALE {
+            return None;
+        }
+    }
 }
 
 fn saturation(c: [u8; 3]) -> u8 {

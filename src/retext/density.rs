@@ -1,0 +1,329 @@
+//! P7f：字級從框高推算放不下時，用原日文字數推回原字級並把框分行。
+//!
+//! 起因（P7 第 1、2 件 10 處「縮到六成仍放不進」）：斜的兩行手寫字、兩行小字說明、
+//! 兩行大標題，OCR／筆畫分行切不開，整段只有一個框；字級照「框高＝一行字」推算，
+//! 比原字大 2～3 倍，譯文怎麼縮都放不下。原文在同樣的框裡排得下多少字，就能推回原字級。
+
+use super::mask::{components, dist};
+use super::typeset::{self, Align, Layout};
+use super::Rect;
+use ab_glyph::FontRef;
+use image::RgbaImage;
+
+/// 原文多行時的行距（字級的倍數）；日文說明字實測約 1.2～1.5
+const LINE_PITCH: f32 = 1.3;
+/// 推回的字級下限（像素）；再小就算放不下
+const MIN_PX: f32 = 6.0;
+/// 推回的原字級小於這個就不重畫（原圖太小，中文排上去看不清；照舊列為放不下，由使用者選用原圖）
+const MIN_DRAW_PX: f32 = 13.0;
+
+/// 原日文的字寬（全形字＝1、半形英數與半形片假名＝0.5、空白不算）
+pub fn ja_em(text: &str) -> f32 {
+    text.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c.is_ascii() || ('\u{FF61}'..='\u{FF9F}').contains(&c) { 0.5 } else { 1.0 })
+        .sum()
+}
+
+/// 字級 px 時一個框分成幾行（至少一行）
+fn rows(b: &Rect, px: f32) -> usize {
+    ((b.height() as f32 / (px * LINE_PITCH)).floor() as usize).max(1)
+}
+
+/// 字級 px 時這些框排得下幾個全形字
+fn capacity(boxes: &[Rect], px: f32) -> f32 {
+    boxes.iter().map(|b| rows(b, px) as f32 * (b.width() as f32 / px).floor()).sum()
+}
+
+/// 原文 `em` 個字排得進這些框的最大字級（原字級的估計）；排不進 MIN_PX 回 None
+pub fn original_px(boxes: &[Rect], em: f32) -> Option<f32> {
+    if em <= 0.0 || boxes.is_empty() {
+        return None;
+    }
+    let top = boxes.iter().map(|b| b.height()).max().unwrap_or(0) as f32;
+    // 字級越大排得越少，由大往小找第一個排得下的（每次 2%，誤差在半個像素內）
+    let mut px = top;
+    while px >= MIN_PX {
+        if capacity(boxes, px) >= em {
+            return Some(px);
+        }
+        px *= 0.98;
+    }
+    None
+}
+
+/// 每個框依字級切成等高的幾行
+fn split(boxes: &[Rect], px: f32) -> Vec<Rect> {
+    boxes.iter().flat_map(|b| even_rows(b, rows(b, px) as i32)).collect()
+}
+
+/// 框上下等分成 n 行
+fn even_rows(b: &Rect, n: i32) -> Vec<Rect> {
+    (0..n).map(|i| Rect { x0: b.x0, y0: b.y0 + b.height() * i / n, x1: b.x1, y1: b.y0 + b.height() * (i + 1) / n }).collect()
+}
+
+/// 上下重疊超過較矮框這個比例的框算同一塊（斜體字兩行的 OCR 框互相疊到，分開排會兩行擠在一起）
+const OVERLAP_SHARE: f32 = 0.3;
+/// 推回的原字級不到最矮框高的這個比例，才算「多行字擠在一個框」
+const DENSE_RATIO: f32 = 0.7;
+/// 嚴格擦字：連通塊的寬或高超過原字級這個倍數就不是字（箭頭、括號線、格線）
+const MAX_GLYPH: f32 = 2.2;
+
+/// 上下互相重疊的框併成一個（依序比較相鄰兩框）
+fn merged(boxes: &[Rect]) -> Vec<Rect> {
+    let overlaps = boxes.windows(2).any(|w| {
+        let o = w[0].y1.min(w[1].y1) - w[0].y0.max(w[1].y0);
+        o as f32 > w[0].height().min(w[1].height()) as f32 * OVERLAP_SHARE
+    });
+    if !overlaps {
+        return boxes.to_vec();
+    }
+    let u = boxes.iter().skip(1).fold(boxes[0], |a, b| Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) });
+    vec![u]
+}
+
+/// 可以改用多行擠一框排法的段：回傳推回的原字級；一般一行一框、或有多個分開的框的段回 None
+pub fn candidate(g: &super::Group) -> Option<f32> {
+    if g.unchanged || g.slant.is_some() || g.run.is_some() || !g.pieces.is_empty() || !g.glyphs.is_empty() {
+        return None;
+    }
+    // 只限一個框（或上下重疊併成一個）：second_pass 只縮一個框，多個分開的框會被丟掉（P7f r1 審查問題 1；裁示：限單一框）
+    let [b] = merged(&g.boxes)[..] else {
+        return None;
+    };
+    let px = original_px(&[b], g.ja_em?).filter(|p| *p >= MIN_DRAW_PX)?;
+    (px < b.height() as f32 * DENSE_RATIO).then_some(px)
+}
+
+/// 嚴格擦字的筆畫與字色：只留很接近字色的像素（格線、底牌的顏色差得多），丟掉不像字的連通塊；
+/// 新字的顏色用留下的筆畫裡離背景最遠的三成重取（原本的字色可能被灰格線拉偏、畫出來太淡）
+pub fn text_strokes(img: &RgbaImage, strokes: &[(i32, i32, f32)], text: [u8; 3], bg: [u8; 3], char_px: f32) -> (Vec<(i32, i32, f32)>, [u8; 3]) {
+    // 框內灰格線的像素比細細的粉紅手寫字多時，字色會取成灰色：飽和筆畫夠多就也拿它的顏色試，留下像字的筆畫多的那個
+    let vivid: Vec<(i32, i32, f32)> = strokes.iter().copied().filter(|&(x, y, _)| saturation(img.get_pixel(x as u32, y as u32).0) > VIVID).collect();
+    let first = std::iter::once(Some(text))
+        .chain(std::iter::once((vivid.len() >= VIVID_MIN).then(|| median_of(img, &vivid)).flatten()))
+        .flatten()
+        .map(|c| glyph_like(img, strokes, c, bg, char_px))
+        .max_by_key(|kept| kept.len())
+        .unwrap_or_default();
+    let mut core = first.clone();
+    core.sort_by(|a, b| b.2.total_cmp(&a.2));
+    core.truncate((core.len() * 3 / 10).max(1));
+    let color = median_of(img, &core).unwrap_or(text);
+    (first, color)
+}
+
+/// 離留下的字筆畫超過這麼多像素的其他筆畫（箭頭、格線、大括號、底牌邊）要保護，光暈不可擦到它們
+const GUARD_GAP: i32 = 2;
+
+/// 嚴格擦字要保護的像素：是筆畫（離背景夠遠）但不是字、也不貼著字
+pub fn guard(strokes: &[(i32, i32, f32)], kept: &[(i32, i32, f32)]) -> Vec<(i32, i32)> {
+    let text: std::collections::HashSet<(i32, i32)> = kept.iter().map(|p| (p.0, p.1)).collect();
+    let close = |x: i32, y: i32| (-GUARD_GAP..=GUARD_GAP).any(|dy| (-GUARD_GAP..=GUARD_GAP).any(|dx| text.contains(&(x + dx, y + dy))));
+    strokes.iter().filter(|p| !close(p.0, p.1)).map(|p| (p.0, p.1)).collect()
+}
+
+/// 飽和度超過這個算有顏色的筆畫（粉紅、橘）
+const VIVID: u8 = 70;
+/// 有顏色的筆畫至少要這麼多像素才拿來試字色
+const VIVID_MIN: usize = 30;
+
+fn saturation(p: [u8; 4]) -> u8 {
+    p[..3].iter().max().unwrap_or(&0) - p[..3].iter().min().unwrap_or(&0)
+}
+
+fn median_of(img: &RgbaImage, pts: &[(i32, i32, f32)]) -> Option<[u8; 3]> {
+    if pts.is_empty() {
+        return None;
+    }
+    let mut ch: [Vec<u8>; 3] = Default::default();
+    for &(x, y, _) in pts {
+        let p = img.get_pixel(x as u32, y as u32).0;
+        (0..3).for_each(|k| ch[k].push(p[k]));
+    }
+    Some([0, 1, 2].map(|k| {
+        ch[k].sort_unstable();
+        ch[k][ch[k].len() / 2]
+    }))
+}
+
+/// 離字色不到「字色與背景距離」的這個比例才算字的像素
+const NEAR_TEXT: f32 = 0.5;
+
+fn glyph_like(img: &RgbaImage, strokes: &[(i32, i32, f32)], text: [u8; 3], bg: [u8; 3], char_px: f32) -> Vec<(i32, i32, f32)> {
+    let gap = dist(&image::Rgba([bg[0], bg[1], bg[2], 255]), text);
+    let near: Vec<(i32, i32, f32)> = strokes
+        .iter()
+        .copied()
+        .filter(|&(x, y, _)| dist(img.get_pixel(x as u32, y as u32), text) < gap * NEAR_TEXT)
+        .collect();
+    let (Some(x0), Some(y0)) = (near.iter().map(|p| p.0).min(), near.iter().map(|p| p.1).min()) else {
+        return near;
+    };
+    let w = (near.iter().map(|p| p.0).max().unwrap_or(x0) - x0 + 1) as usize;
+    let h = (near.iter().map(|p| p.1).max().unwrap_or(y0) - y0 + 1) as usize;
+    let mut all = vec![false; w * h];
+    near.iter().for_each(|p| all[(p.1 - y0) as usize * w + (p.0 - x0) as usize] = true);
+    let keep = text_pixels(&all, w, h, char_px);
+    near.into_iter().filter(|p| keep[(p.1 - y0) as usize * w + (p.0 - x0) as usize]).collect()
+}
+
+/// 一個連通塊：像素、外框（格子座標 x0, y0, x1, y1）、是否貼著被拿掉的線
+struct Blob {
+    pixels: Vec<usize>,
+    bbox: (usize, usize, usize, usize),
+    touches_line: bool,
+}
+
+fn blobs(all: &[bool], on: &[bool], w: usize, h: usize) -> Vec<Blob> {
+    let is_line = |i: usize| all[i] && !on[i];
+    let touches = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)]
+            .into_iter()
+            .flatten()
+            .any(is_line)
+    };
+    components(on, w, h)
+        .into_iter()
+        .map(|pixels| {
+            let xs = || pixels.iter().map(|i| i % w);
+            let ys = || pixels.iter().map(|i| i / w);
+            let bbox = (xs().min().unwrap_or(0), ys().min().unwrap_or(0), xs().max().unwrap_or(0), ys().max().unwrap_or(0));
+            let touches_line = pixels.iter().any(|i| touches(*i));
+            Blob { pixels, bbox, touches_line }
+        })
+        .collect()
+}
+
+/// 細長的塊（長度超過一個字、粗不到長度的 1/LINE_ASPECT）是線段：格線交叉處切斷的箭頭桿
+const LINE_ASPECT: usize = 6;
+/// 字的範圍往外放寬原字級的這個比例
+const TEXT_AREA_MARGIN: f32 = 0.15;
+/// 長邊超過原字級這個倍數、像素又少到像一筆畫的塊是線（大括號的弧、斜的箭頭桿），不是字
+const STROKE_LONG: f32 = 1.2;
+/// 一筆畫的像素約是「長邊×筆畫寬」；少於這個倍數就當一筆畫
+const ONE_STROKE: f32 = 1.8;
+
+/// 是字的像素：先拿掉長直線；不貼線、大小像字、不是單一長筆畫的塊是確定的字，圈出字的範圍；
+/// 貼著線的塊（碰到箭頭的「す」）整塊在字的範圍內才算字；拿掉的長直線也只有在字的範圍內的才算（「一」的橫畫）
+fn text_pixels(all: &[bool], w: usize, h: usize, char_px: f32) -> Vec<bool> {
+    let on = without_long_runs(all, w, h, (char_px * LONG_RUN) as usize);
+    let limit = (char_px * MAX_GLYPH) as usize;
+    let len = char_px as usize;
+    let pen = stroke_width(all, w);
+    let glyph_sized = |b: &Blob| {
+        let (bw, bh) = (b.bbox.2 - b.bbox.0 + 1, b.bbox.3 - b.bbox.1 + 1);
+        let long = bw.max(bh) as f32;
+        let thin = (bw >= len && bh * LINE_ASPECT <= bw) || (bh >= len && bw * LINE_ASPECT <= bh);
+        let one_stroke = long >= char_px * STROKE_LONG && (b.pixels.len() as f32) < long * pen * ONE_STROKE;
+        // 「一」也是細長的：只有貼著線的細長塊才算線段
+        bw <= limit && bh <= limit && !(thin && b.touches_line) && !one_stroke
+    };
+    let found = blobs(all, &on, w, h);
+    // 扁平的細橫段（大括號的一小段、「一」）不能用來圈字的範圍，在範圍內才算字
+    let flat = |b: &Blob| {
+        let (bw, bh) = (b.bbox.2 - b.bbox.0 + 1, b.bbox.3 - b.bbox.1 + 1);
+        bh as f32 <= pen * 2.0 && bw >= bh * 3
+    };
+    let m = (char_px * TEXT_AREA_MARGIN) as usize;
+    let Some(a) = found
+        .iter()
+        .filter(|b| glyph_sized(b) && !b.touches_line && !flat(b))
+        .map(|b| b.bbox)
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+    else {
+        return vec![false; w * h];
+    };
+    let in_area = |x: usize, y: usize| x + m >= a.0 && y + m >= a.1 && x <= a.2 + m && y <= a.3 + m;
+    let mut keep = vec![false; w * h];
+    found
+        .iter()
+        .filter(|b| glyph_sized(b) && ((!b.touches_line && !flat(b)) || (in_area(b.bbox.0, b.bbox.1) && in_area(b.bbox.2, b.bbox.3))))
+        .for_each(|b| b.pixels.iter().for_each(|i| keep[*i] = true));
+    (0..w * h).filter(|&i| all[i] && !on[i] && in_area(i % w, i / w)).for_each(|i| keep[i] = true);
+    keep
+}
+
+/// 筆畫寬：所有橫向連續段長度的中位數（至少 1）
+fn stroke_width(on: &[bool], w: usize) -> f32 {
+    let mut runs = Vec::new();
+    for row in on.chunks(w) {
+        let mut n = 0;
+        for &v in row.iter().chain([false].iter()) {
+            if v {
+                n += 1;
+            } else if n > 0 {
+                runs.push(n);
+                n = 0;
+            }
+        }
+    }
+    runs.sort_unstable();
+    runs.get(runs.len() / 2).copied().unwrap_or(1).max(1) as f32
+}
+
+/// 直或橫連續超過原字級這個倍數的筆畫是線（箭頭桿、格線），不是手寫字
+const LONG_RUN: f32 = 1.5;
+
+/// 拿掉直向或橫向連續太長的像素：字碰到箭頭桿時，兩者才分得開
+fn without_long_runs(on: &[bool], w: usize, h: usize, limit: usize) -> Vec<bool> {
+    let mut long = vec![false; on.len()];
+    let mut mark = |idx: &[usize]| {
+        let mut start = 0;
+        for k in 0..=idx.len() {
+            if k == idx.len() || !on[idx[k]] {
+                if k - start > limit {
+                    idx[start..k].iter().for_each(|i| long[*i] = true);
+                }
+                start = k + 1;
+            }
+        }
+    };
+    (0..h).for_each(|y| mark(&(0..w).map(|x| y * w + x).collect::<Vec<_>>()));
+    (0..w).for_each(|x| mark(&(0..h).map(|y| y * w + x).collect::<Vec<_>>()));
+    on.iter().zip(&long).map(|(o, l)| *o && !l).collect()
+}
+
+/// 第二輪（第一輪照一般方式排不下）：多行擠一框的段記下推回的原字級（之後嚴格擦字、分行排），
+/// 框縮到實際手寫字的範圍（框是 Claude 估的，常含下面的大括號、旁邊的箭頭），新字才排在原字的位置、不壓到保留下來的線。
+/// 只給第一輪放不下的段用：原本排得下的段照舊（嚴格擦字會漏掉照片上的字、斜線上的字）
+pub fn second_pass(img: &RgbaImage, g: &super::Group) -> super::Group {
+    let Some(px) = candidate(g) else {
+        return g.clone();
+    };
+    let with_px = super::Group { text_px: Some(px), ..g.clone() };
+    let b = merged(&g.boxes)[0];
+    let mut scratch = image::GrayImage::new(img.width(), img.height());
+    let marked = super::mask::mark_text_strict(img, &b, super::mask::PAD, px as i32, px, &mut scratch);
+    let Some(tight) = marked.text_area else {
+        return with_px;
+    };
+    // 縮得太小（只抓到幾個點）就照舊用原框
+    if tight.width() < b.width() / 2 || tight.height() < b.height() / 3 {
+        return with_px;
+    }
+    super::Group { boxes: vec![tight], ..with_px }
+}
+
+/// 退回排法：原文推回的字級當上限、框照那個字級分行；用到的行比分出來的少時，
+/// 改分成實際用到的行數重排（字在框內上下置中，不擠在上面幾行）
+/// `text_px`：縮框時已推回的原字級（框只有字那麼高，行數用框高÷字級）
+pub fn layout(font: &FontRef, text: &str, boxes: &[Rect], align: Align, cap: f32, em: f32, text_px: Option<f32>) -> Option<Layout> {
+    let boxes = &merged(boxes);
+    let px = text_px.or_else(|| original_px(boxes, em)).filter(|p| *p >= MIN_DRAW_PX)?.min(cap);
+    let lines = match text_px {
+        Some(tp) => boxes.iter().flat_map(|b| even_rows(b, ((b.height() as f32 / tp).round() as i32).max(1))).collect(),
+        None => split(boxes, px),
+    };
+    let first = typeset::layout_wrapped(font, text, &lines, align, px)?;
+    if boxes.len() != 1 || first.lines_used >= lines.len() {
+        return Some(first);
+    }
+    let fewer = even_rows(&boxes[0], first.lines_used.max(1) as i32);
+    typeset::layout_wrapped(font, text, &fewer, align, first.px).or(Some(first))
+}
+
+#[cfg(test)]
+#[path = "density_tests.rs"]
+mod tests;
