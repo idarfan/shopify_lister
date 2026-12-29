@@ -34,3 +34,11 @@ fn short_bracketed_text_stays_on_one_line() {
     let s = allowed("在禮品訊息欄中輸入【雕刻內容】後確定訂單。");
     assert!(s.contains("【雕刻內容】"), "{s}");
 }
+
+/// P7i img140：「300mm～400mm」不從範圍符號兩邊換行；範圍前面可以換行
+#[test]
+fn number_range_stays_on_one_line() {
+    let s = allowed("耐水壓300mm～400mm");
+    assert!(s.contains("300mm～400mm"), "{s}");
+    assert!(s.contains("|3"), "範圍前可換行：{s}");
+}

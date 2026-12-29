@@ -33,6 +33,14 @@ fn inside_short_brackets(chars: &[char]) -> Vec<bool> {
     inside
 }
 
+/// 範圍符號（「300mm～400mm」）
+const TILDES: &str = "～〜~";
+
+/// P7i：範圍符號跟兩邊的英數字黏在一起，不從中間換行（「耐水壓300mm～／400mm」）
+fn range_join(prev: char, cur: char) -> bool {
+    (TILDES.contains(prev) && cur.is_ascii_alphanumeric()) || (prev.is_ascii_alphanumeric() && TILDES.contains(cur))
+}
+
 /// 每個字前面可不可以換行（第 0 個字恆為 false）
 pub fn breaks(chars: &[char]) -> Vec<bool> {
     let inside = inside_short_brackets(chars);
@@ -51,6 +59,7 @@ pub fn breaks(chars: &[char]) -> Vec<bool> {
                 && !NO_LINE_START.contains(*ch)
                 && !NO_LINE_END.contains(chars[i - 1])
                 && !inside[i]
+                && !range_join(chars[i - 1], *ch)
         })
         .collect()
 }

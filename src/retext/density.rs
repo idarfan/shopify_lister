@@ -303,6 +303,54 @@ pub fn multi_row_block(g: &super::Group) -> bool {
     merged(&g.boxes).first().is_some_and(|b| b.height() <= b.width() * 2 && rows(b, px) >= 2)
 }
 
+/// 底牌形狀量測的細帶高（像素）
+const PLATE_STRIP: i32 = 4;
+/// 一欄在細帶裡至少這個比例的像素是底牌色或字筆畫，才算在底牌內
+const PLATE_SHARE: f32 = 0.6;
+/// 擦字遮罩裡算字筆畫的值（PROTECTED=128 是保護，不算）
+const STROKE_MARK: u8 = 200;
+/// 接近底牌色的色差上限
+const PLATE_NEAR: f32 = 40.0;
+
+/// P7i：量 `b` 範圍內底牌的形狀：每條細帶取包含框中心、接近底牌色（框內像素中位數）或已標為字筆畫（`strokes` 遮罩）的連續欄。
+/// 每條都跟框一樣寬（方形底、格線紙）回空，排字照舊
+pub fn plate_shape(img: &RgbaImage, b: &Rect, strokes: &image::GrayImage) -> Vec<Rect> {
+    let pts: Vec<(i32, i32, f32)> = (b.y0..b.y1).flat_map(|y| (b.x0..b.x1).map(move |x| (x, y, 0.0))).collect();
+    let Some(color) = median_of(img, &pts) else { return Vec::new() };
+    let mid = (b.x0 + b.x1) / 2;
+    let strips: Vec<Rect> = (b.y0..b.y1)
+        .step_by(PLATE_STRIP as usize)
+        .map(|y0| {
+            let y1 = (y0 + PLATE_STRIP).min(b.y1);
+            let on = |x: i32| {
+                let near = (y0..y1)
+                    .filter(|y| strokes.get_pixel(x as u32, *y as u32).0[0] > STROKE_MARK || dist(img.get_pixel(x as u32, *y as u32), color) < PLATE_NEAR)
+                    .count();
+                near as f32 >= (y1 - y0) as f32 * PLATE_SHARE
+            };
+            let x0 = (b.x0..mid).rev().find(|x| !on(*x)).map_or(b.x0, |x| x + 1);
+            let x1 = (mid..b.x1).find(|x| !on(*x)).unwrap_or(b.x1);
+            Rect { x0, y0, x1, y1 }
+        })
+        .collect();
+    if strips.iter().all(|s| s.x0 == b.x0 && s.x1 == b.x1) {
+        return Vec::new();
+    }
+    strips
+}
+
+/// 每行左右裁到這行高度內所有細帶的底牌範圍（取最窄）；沒有形狀或裁完太窄就照原行
+fn clip_rows(rows: &[Rect], plate: &[Rect]) -> Vec<Rect> {
+    rows.iter()
+        .map(|r| {
+            let over: Vec<&Rect> = plate.iter().filter(|s| s.y1 > r.y0 && s.y0 < r.y1).collect();
+            let x0 = over.iter().map(|s| s.x0).max().map_or(r.x0, |x| x.max(r.x0));
+            let x1 = over.iter().map(|s| s.x1).min().map_or(r.x1, |x| x.min(r.x1));
+            if x1 - x0 < r.width() / 2 { *r } else { Rect { x0, x1, ..*r } }
+        })
+        .collect()
+}
+
 pub fn second_pass(img: &RgbaImage, g: &super::Group) -> super::Group {
     let Some(px) = candidate(g) else {
         return g.clone();
@@ -318,13 +366,21 @@ pub fn second_pass(img: &RgbaImage, g: &super::Group) -> super::Group {
     if tight.width() < b.width() / 2 || tight.height() < b.height() / 3 {
         return with_px;
     }
-    super::Group { boxes: vec![tight], ..with_px }
+    super::Group { boxes: vec![tight], plate: plate_shape(img, &tight, &scratch), ..with_px }
 }
 
 /// 退回排法：原文推回的字級當上限、框照那個字級分行；用到的行比分出來的少時，
 /// 改分成實際用到的行數重排（字在框內上下置中，不擠在上面幾行）
 /// `text_px`：縮框時已推回的原字級（框只有字那麼高，行數用框高÷字級）
-pub fn layout(font: &FontRef, text: &str, boxes: &[Rect], align: Align, cap: f32, em: f32, text_px: Option<f32>) -> Option<Layout> {
+/// 推回原字級排字的條件：已推回的字級（P7f），與底牌形狀（P7i，空＝不限）
+#[derive(Clone, Copy, Default)]
+pub struct Fit<'a> {
+    pub text_px: Option<f32>,
+    pub plate: &'a [Rect],
+}
+
+pub fn layout(font: &FontRef, text: &str, boxes: &[Rect], align: Align, cap: f32, em: f32, fit: Fit) -> Option<Layout> {
+    let Fit { text_px, plate } = fit;
     let boxes = &merged(boxes);
     let px = text_px.or_else(|| original_px(boxes, em)).filter(|p| *p >= MIN_DRAW_PX)?.min(cap);
     let lines = match text_px {
@@ -332,11 +388,65 @@ pub fn layout(font: &FontRef, text: &str, boxes: &[Rect], align: Align, cap: f32
         None => split(boxes, px),
     };
     let first = typeset::layout_wrapped(font, text, &lines, align, px)?;
-    if boxes.len() != 1 || first.lines_used >= lines.len() {
+    if boxes.len() != 1 {
         return Some(first);
     }
-    let fewer = even_rows(&boxes[0], first.lines_used.max(1) as i32);
-    typeset::layout_wrapped(font, text, &fewer, align, first.px).or(Some(first))
+    let best = if first.lines_used >= lines.len() {
+        first
+    } else {
+        let fewer = even_rows(&boxes[0], first.lines_used.max(1) as i32);
+        typeset::layout_wrapped(font, text, &fewer, align, first.px).unwrap_or(first)
+    };
+    if plate.is_empty() {
+        return Some(best);
+    }
+    // P7i：行數照不裁時排出的，每行再裁到底牌內，放不下就縮字（不多分一行，免得「300mm～400mm」被拆開）
+    let in_plate = |n: usize| {
+        let free = even_rows(&boxes[0], n.max(1) as i32);
+        let rows = clip_rows(&free, plate);
+        typeset::layout_wrapped(font, text, &rows, align, best.px).map(|l| if align == Align::Center { keep_axis(font, l, &free, &rows) } else { l })
+    };
+    let Some(clipped) = in_plate(best.lines_used) else {
+        return Some(best);
+    };
+    // 裁窄後縮了字、用的行數變少：照實際行數重分，上下才置中
+    if clipped.lines_used < best.lines_used {
+        return in_plate(clipped.lines_used).or(Some(clipped));
+    }
+    Some(clipped)
+}
+
+/// P7i 質詢 1：置中的行照整框的中軸置中（各行對齊同一條中軸，跟原圖一樣），
+/// 碰到底牌邊（圓角）才往內推，只推需要的距離；`rows[k]` 是第 k 行裁過的範圍、`free[k]` 是沒裁的
+fn keep_axis(font: &FontRef, l: Layout, free: &[Rect], rows: &[Rect]) -> Layout {
+    use ab_glyph::{Font, ScaleFont};
+    let mut bases: Vec<f32> = l.glyphs.iter().map(|g| g.baseline).collect();
+    bases.sort_by(f32::total_cmp);
+    bases.dedup();
+    let adv = |g: &typeset::Placed| font.as_scaled(g.size.unwrap_or(l.px)).h_advance(font.glyph_id(g.ch));
+    let shift: Vec<(f32, f32)> = bases
+        .iter()
+        .enumerate()
+        .filter_map(|(k, b)| {
+            let (row, whole) = (rows.get(k)?, free.get(k)?);
+            let line: Vec<&typeset::Placed> = l.glyphs.iter().filter(|g| g.baseline == *b).collect();
+            let left = line.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+            let right = line.iter().map(|g| g.x + adv(g)).fold(f32::MIN, f32::max);
+            let w = right - left;
+            let axis = (whole.x0 + whole.x1) as f32 / 2.0;
+            let start = (axis - w / 2.0).min(row.x1 as f32 - w).max(row.x0 as f32);
+            Some((*b, start - left))
+        })
+        .collect();
+    let glyphs = l
+        .glyphs
+        .iter()
+        .map(|g| {
+            let d = shift.iter().find(|(b, _)| *b == g.baseline).map_or(0.0, |s| s.1);
+            typeset::Placed { x: g.x + d, ..g.clone() }
+        })
+        .collect();
+    Layout { glyphs, ..l }
 }
 
 #[cfg(test)]

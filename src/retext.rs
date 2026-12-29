@@ -96,6 +96,9 @@ pub struct Group {
     /// P7f：多行擠一框的段縮到實際手寫字範圍後，推回的原字級（縮框後框高只有字的行數那麼高，不能再用框推字級）
     #[serde(skip)]
     pub text_px: Option<f32>,
+    /// P7i：推回原字級的段所在底牌的形狀（每條細帶在底牌內的左右範圍）；圓角白框的角落不排字。空＝不限
+    #[serde(skip)]
+    pub plate: Vec<Rect>,
 }
 
 /// 表格的一格譯文
@@ -933,7 +936,7 @@ pub fn render_text_over(
         // P7f：第一輪放不下、改用多行擠一框排法的段（見 density::second_pass）：照原文字數推回的字級分行排
         let dense = g.text_px.and_then(|_| {
             // 段落字級一致是用框高分群，框高在這裡不準（多行擠一框），不套用
-            density::layout(&font, &g.zh, &g.boxes, g.align, mixed::glyph_cap(&g.glyphs), g.ja_em.unwrap_or(0.0), g.text_px)
+            density::layout(&font, &g.zh, &g.boxes, g.align, mixed::glyph_cap(&g.glyphs), g.ja_em.unwrap_or(0.0), density::Fit { text_px: g.text_px, plate: &g.plate })
         });
         match dense.or(mixed).or_else(|| {
             typeset::layout_measured(

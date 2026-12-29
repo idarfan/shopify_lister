@@ -76,7 +76,7 @@ mod tests {
             slant: None,
             run: None,
             second_color: None, ink_height: None, ink_center: None, light: false, number_bold: false,
-            carry: Some(Rect { x0: 100 + GAP, y0: 5, x1: 140, y1: 45 }), ja_em: None, text_px: None,
+            carry: Some(Rect { x0: 100 + GAP, y0: 5, x1: 140, y1: 45 }), ja_em: None, text_px: None, plate: Vec::new(),
         };
         carry_units(&mut layer, &original, &mask, &[g], &[]);
         // 位移 80－100＝－20：單位筆畫移到 90～110

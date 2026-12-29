@@ -54,7 +54,7 @@ fn short_translation_fits_and_is_centered() {
     let fonts = Fonts::load(Path::new(FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
     let font = fonts.get(Face::Sans, false).unwrap();
     let b = rect(308, 945, 420, 1000);
-    let l = layout(&font, "減少這麼多", &[b], Align::Center, f32::INFINITY, 10.0, None).expect("要排得下");
+    let l = layout(&font, "減少這麼多", &[b], Align::Center, f32::INFINITY, 10.0, Fit::default()).expect("要排得下");
     assert!(l.px <= original_px(&[b], 10.0).unwrap());
     assert_eq!(l.lines_used, 1);
     let mid = (b.y0 + b.y1) as f32 / 2.0;
@@ -67,7 +67,7 @@ fn short_translation_fits_and_is_centered() {
 fn two_line_heading_wraps() {
     let fonts = Fonts::load(Path::new(FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
     let font = fonts.get(Face::Sans, true).unwrap();
-    let l = layout(&font, "電量顯示，一目瞭然", &[rect(640, 364, 900, 476)], Align::Left, f32::INFINITY, ja_em("電量表示で、一目瞭然"), None).expect("要排得下");
+    let l = layout(&font, "電量顯示，一目瞭然", &[rect(640, 364, 900, 476)], Align::Left, f32::INFINITY, ja_em("電量表示で、一目瞭然"), Fit::default()).expect("要排得下");
     assert_eq!(l.lines_used, 2);
     assert!(l.px > 30.0, "{}", l.px);
 }
@@ -124,7 +124,7 @@ fn plain(zh: &str, b: Rect, em: f32) -> crate::retext::Group {
         zh: zh.to_owned(),
         align: Align::Center,
         face: Face::Sans,
-        light: false, number_bold: false, carry: None, ja_em: Some(em), text_px: None,
+        light: false, number_bold: false, carry: None, ja_em: Some(em), text_px: None, plate: Vec::new(),
         bold: false, region: false, pieces: Vec::new(), box_colors: Vec::new(), keep: Vec::new(), glyphs: Vec::new(),
         unchanged: false, slant: None, run: None, second_color: None, ink_height: None, ink_center: None,
     }
@@ -205,4 +205,65 @@ fn region_group_gets_original_px_before_first_pass() {
     let out = crate::retext::files::prepared(&img, &[region, base]);
     assert!(out[0].text_px.is_some(), "整塊區域的段要推回原字級");
     assert!(out[1].text_px.is_none(), "一般段第一輪不改");
+}
+
+/// 深底上的白框，右下角是圓角（越往下右緣越往左縮）；框裡兩排黑字
+fn rounded_plate() -> (RgbaImage, image::GrayImage, Rect) {
+    let (w, h) = (300u32, 200u32);
+    let mut img = RgbaImage::from_pixel(w, h, image::Rgba([50, 60, 60, 255]));
+    let mut strokes = image::GrayImage::new(w, h);
+    for y in 20..180u32 {
+        let right = if y < 120 { 280 } else { 280 - (y - 120) * 2 };
+        (20..right).for_each(|x| img.put_pixel(x, y, image::Rgba([255, 255, 255, 255])));
+    }
+    for (x0, y0) in [(40u32, 40u32), (80, 40), (120, 40), (40, 100), (80, 100)] {
+        for y in y0..y0 + 30 {
+            for x in x0..x0 + 30 {
+                img.put_pixel(x, y, image::Rgba([20, 20, 20, 255]));
+                strokes.put_pixel(x, y, image::Luma([255]));
+            }
+        }
+    }
+    (img, strokes, rect(30, 30, 270, 170))
+}
+
+/// P7i img140：量得到白框的圓角；字的筆畫不會讓那一條被當成框外
+#[test]
+fn plate_shape_follows_rounded_corner() {
+    let (img, strokes, b) = rounded_plate();
+    let plate = plate_shape(&img, &b, &strokes);
+    let at = |y: i32| plate.iter().find(|s| s.y0 <= y && y < s.y1).copied().unwrap();
+    assert_eq!((at(50).x0, at(50).x1), (b.x0, b.x1), "穿過字的那條仍是整框寬");
+    assert!(at(160).x1 <= 200, "圓角那條右緣內縮：{:?}", at(160));
+    let square = RgbaImage::from_pixel(300, 200, image::Rgba([255, 255, 255, 255]));
+    assert!(plate_shape(&square, &b, &image::GrayImage::new(300, 200)).is_empty(), "方形底不限");
+}
+
+/// P7i img140：有圓角時行數不變，最後一行縮到圓角內；數字範圍不拆
+#[test]
+fn layout_keeps_last_line_inside_rounded_plate() {
+    let fonts = Fonts::load(Path::new(FONT_DIR)).expect("先執行 tools/fetch_fonts.sh 下載字型");
+    let font = fonts.get(Face::Sans, false).unwrap();
+    let (img, strokes, b) = rounded_plate();
+    let plate = plate_shape(&img, &b, &strokes);
+    let text = "防霉・防水加工、耐水壓300mm～400mm";
+    let free = layout(&font, text, &[b], Align::Center, f32::INFINITY, 19.0, Fit { text_px: Some(30.0), plate: &[] }).expect("要排得下");
+    let clipped = layout(&font, text, &[b], Align::Center, f32::INFINITY, 19.0, Fit { text_px: Some(30.0), plate: &plate }).expect("要排得下");
+    assert!(clipped.lines_used <= free.lines_used, "不多分一行");
+    let first = clipped.glyphs.iter().map(|g| g.baseline).fold(f32::MAX, f32::min);
+    let last_line = clipped.glyphs.iter().map(|g| g.baseline).fold(f32::MIN, f32::max);
+    let centre = (first + last_line) / 2.0 - clipped.px * 0.38;
+    assert!((centre - (b.y0 + b.y1) as f32 / 2.0).abs() < clipped.px * 0.6, "上下置中：{centre}");
+    let last = clipped.glyphs.iter().map(|g| g.baseline).fold(f32::MIN, f32::max);
+    // 最後一行的行框（跟 layout 一樣：整框等分成用到的行數），裁到底牌內的右緣
+    let row = even_rows(&b, clipped.lines_used as i32)[clipped.lines_used - 1];
+    let row_right = clip_rows(&[row], &plate)[0].x1;
+    let adv = |c: char| { use ab_glyph::{Font, ScaleFont}; font.as_scaled(clipped.px).h_advance(font.glyph_id(c)) };
+    let ends = clipped.glyphs.iter().filter(|g| g.baseline == last).map(|g| g.x + adv(g.ch)).fold(0.0, f32::max);
+    assert!(ends <= row_right as f32 + 1.0, "最後一行在圓角內：{ends} > {row_right}");
+    // 質詢 1：各行對同一條中軸置中，最後一行只在碰到圓角時往左推（字尾貼著圓角）
+    let axis = (b.x0 + b.x1) as f32 / 2.0;
+    let starts = clipped.glyphs.iter().filter(|g| g.baseline == last).map(|g| g.x).fold(f32::MAX, f32::min);
+    let centred = ((starts + ends) / 2.0 - axis).abs() < 1.0;
+    assert!(centred || (row_right as f32 - ends) < 1.5, "最後一行要對中軸或貼著圓角：{starts}..{ends}，軸 {axis}，右緣 {row_right}");
 }

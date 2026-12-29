@@ -143,7 +143,7 @@ pub fn groups(items: &[(String, BlockStyle)]) -> Vec<Group> {
             unchanged: s.unchanged || is_vertical(s),
             slant: s.slant,
             run: s.run,
-            second_color: None, ink_height: s.ink_height, ink_center: s.ink_center, light: false, number_bold: false, carry: s.carry, ja_em: s.ja_em, text_px: None,
+            second_color: None, ink_height: s.ink_height, ink_center: s.ink_center, light: false, number_bold: false, carry: s.carry, ja_em: s.ja_em, text_px: None, plate: Vec::new(),
         })
         .collect()
 }
@@ -289,7 +289,7 @@ mod restore_tests {
             unchanged: false,
             slant: None,
             run: None,
-            second_color: None, ink_height: None, ink_center: None, light: false, number_bold: false, carry: None, ja_em: None, text_px: None,
+            second_color: None, ink_height: None, ink_center: None, light: false, number_bold: false, carry: None, ja_em: None, text_px: None, plate: Vec::new(),
         }
     }
 
