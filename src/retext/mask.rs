@@ -733,7 +733,10 @@ fn mark_text_with(
             [p[0], p[1], p[2]]
         })
         .collect();
-    let second_color = if mixed_color {
+    // P7h：嚴格擦字只認一種字色；第二色是用篩選前的筆畫算的，會把色塊（圖 4 紅圓）當成數字的字色，「20秒」被畫成淡粉紅
+    let second_color = if strict.is_some() {
+        None
+    } else if mixed_color {
         Some(median_color(vivid))
     } else {
         (second.len() >= 20 && second.len() * 20 >= strokes.len()).then(|| median_color(second))

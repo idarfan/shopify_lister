@@ -670,3 +670,16 @@ fn bracketed_words_and_closing_brackets_stay_together() {
     let first: String = lay.glyphs.iter().filter(|g| g.baseline <= 690.0).map(|g| g.ch).collect();
     assert!(first.contains("【雕刻內容】") || second.contains("【雕刻內容】"), "{all}：第一行 {first}");
 }
+
+/// P7h 圖 5「長期保存…」：多行段落不吸收別欄的碎段（左邊「鋁箔包裝，」的「，」），框不伸過去、三行照排
+#[test]
+fn multi_line_paragraph_does_not_absorb_far_fragment() {
+    let para = Group {
+        boxes: vec![Rect { x0: 566, y0: 1312, x1: 959, y1: 1331 }, Rect { x0: 566, y0: 1346, x1: 960, y1: 1366 }, Rect { x0: 565, y0: 1380, x1: 938, y1: 1400 }],
+        ..measure_group("長期保存的重點在於包裝的材質。透明的PP（聚丙烯）容易劣化，因此無法長期保存。", Rect { x0: 0, y0: 0, x1: 1, y1: 1 }, false)
+    };
+    let comma = measure_group("，", Rect { x0: 273, y0: 1380, x1: 296, y1: 1403 }, false);
+    let out = absorb_duplicate_segments(&[para.clone(), comma]);
+    assert_eq!(out[0].boxes, para.boxes, "段落的三個框不變");
+    assert!(!out[1].unchanged, "「，」照舊自己排");
+}

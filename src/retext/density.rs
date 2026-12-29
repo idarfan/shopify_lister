@@ -66,6 +66,8 @@ fn even_rows(b: &Rect, n: i32) -> Vec<Rect> {
 const OVERLAP_SHARE: f32 = 0.3;
 /// 推回的原字級不到最矮框高的這個比例，才算「多行字擠在一個框」
 const DENSE_RATIO: f32 = 0.7;
+/// 細直段：寬不到原字級這個比例、高至少是寬的 3 倍（箭頭直桿被格線切開的一段）
+const STICK_W: f32 = 0.35;
 /// 嚴格擦字：連通塊的寬或高超過原字級這個倍數就不是字（箭頭、括號線、格線）
 const MAX_GLYPH: f32 = 2.2;
 
@@ -156,6 +158,11 @@ fn glyph_like(img: &RgbaImage, strokes: &[(i32, i32, f32)], text: [u8; 3], bg: [
         .iter()
         .copied()
         .filter(|&(x, y, _)| dist(img.get_pixel(x as u32, y as u32), text) < gap * NEAR_TEXT)
+        // P7h：字色鮮豔時，飽和度不到字色一半的不算字（粉紅手寫字貼著的棕色斜線：圖 5「差這麼多」斜線被擦）
+        .filter(|&(x, y, _)| {
+            let ts = saturation([text[0], text[1], text[2], 255]) as u32;
+            ts <= VIVID as u32 || saturation(img.get_pixel(x as u32, y as u32).0) as u32 * 2 >= ts
+        })
         .collect();
     let (Some(x0), Some(y0)) = (near.iter().map(|p| p.0).min(), near.iter().map(|p| p.1).min()) else {
         return near;
@@ -221,10 +228,11 @@ fn text_pixels(all: &[bool], w: usize, h: usize, char_px: f32) -> Vec<bool> {
         bw <= limit && bh <= limit && !(thin && b.touches_line) && !one_stroke
     };
     let found = blobs(all, &on, w, h);
-    // 扁平的細橫段（大括號的一小段、「一」）不能用來圈字的範圍，在範圍內才算字
+    // 扁平的細橫段（大括號的一小段、「一」）不能用來圈字的範圍，在範圍內才算字；
+    // P7h：細直段也一樣（箭頭的直桿被格線切成一段段，每段跟字一樣高：圖 5「差這麼多」範圍被撐到箭頭、箭頭被擦）
     let flat = |b: &Blob| {
         let (bw, bh) = (b.bbox.2 - b.bbox.0 + 1, b.bbox.3 - b.bbox.1 + 1);
-        bh as f32 <= pen * 2.0 && bw >= bh * 3
+        (bh as f32 <= pen * 2.0 && bw >= bh * 3) || ((bw as f32) <= char_px * STICK_W && bh >= bw * 3)
     };
     let m = (char_px * TEXT_AREA_MARGIN) as usize;
     let Some(a) = found
@@ -288,6 +296,13 @@ fn without_long_runs(on: &[bool], w: usize, h: usize, limit: usize) -> Vec<bool>
 /// 第二輪（第一輪照一般方式排不下）：多行擠一框的段記下推回的原字級（之後嚴格擦字、分行排），
 /// 框縮到實際手寫字的範圍（框是 Claude 估的，常含下面的大括號、旁邊的箭頭），新字才排在原字的位置、不壓到保留下來的線。
 /// 只給第一輪放不下的段用：原本排得下的段照舊（嚴格擦字會漏掉照片上的字、斜線上的字）
+/// P7h：整塊區域的段第一輪就推回原字級的條件：推回後原文至少兩行、而且不是直書的窄長框
+/// （一行的標籤推回只會把字縮小：圖 6「低亮度モード」；直書「コンパクトヘッド」會被拆成橫的兩截）
+pub fn multi_row_block(g: &super::Group) -> bool {
+    let Some(px) = candidate(g) else { return false };
+    merged(&g.boxes).first().is_some_and(|b| b.height() <= b.width() * 2 && rows(b, px) >= 2)
+}
+
 pub fn second_pass(img: &RgbaImage, g: &super::Group) -> super::Group {
     let Some(px) = candidate(g) else {
         return g.clone();

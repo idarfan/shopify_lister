@@ -159,3 +159,50 @@ fn overlapping_boxes_merge_into_one_candidate() {
     g.boxes.push(rect(76, 197, 359, 274));
     assert!(candidate(&g).is_some());
 }
+
+/// P7h 圖 5「差這麼多」：箭頭直桿被格線切成一段段（每段跟字差不多高），不能撐大字的範圍、不擦
+#[test]
+fn arrow_shaft_pieces_do_not_widen_text_area() {
+    let (w, h) = (90, 40);
+    let mut rects = vec![(5, 4, 17, 16), (20, 4, 32, 16), (35, 4, 47, 16)];
+    rects.extend([(70, 0, 73, 12), (70, 14, 73, 26), (70, 28, 73, 40)]);
+    let on = grid_with(w, h, &rects);
+    let keep = text_pixels(&on, w, h, 14.0);
+    assert!(keep[10 * w + 10] && keep[10 * w + 40], "字要擦");
+    assert!((0..h).all(|y| !keep[y * w + 71]), "箭頭桿不擦");
+}
+
+/// P7h 圖 5「差這麼多」：粉紅手寫字貼著的棕色斜線（飽和度低）不算字
+#[test]
+fn dull_line_touching_vivid_text_is_not_text() {
+    let (pink, brown, white) = ([214u8, 117, 136], [140u8, 115, 95], [255u8, 255, 255]);
+    let mut img = RgbaImage::from_pixel(60, 30, image::Rgba([255, 255, 255, 255]));
+    let mut put = |x0: u32, y0: u32, x1: u32, y1: u32, c: [u8; 3]| {
+        (y0..y1).for_each(|y| (x0..x1).for_each(|x| img.put_pixel(x, y, image::Rgba([c[0], c[1], c[2], 255]))));
+    };
+    put(4, 8, 16, 20, pink);
+    put(20, 8, 32, 20, pink);
+    put(32, 2, 34, 28, brown);
+    let strokes: Vec<(i32, i32, f32)> =
+        (0..30).flat_map(|y| (0..60).map(move |x| (x, y))).filter(|&(x, y)| img.get_pixel(x as u32, y as u32).0[..3] != white).map(|(x, y)| (x, y, 1.0)).collect();
+    let kept = glyph_like(&img, &strokes, pink, white, 14.0);
+    assert!(kept.iter().any(|p| (p.0, p.1) == (10, 14)), "字要擦");
+    assert!(kept.iter().all(|p| p.0 < 32), "斜線不擦");
+}
+
+/// P7h：Claude 標成整塊區域、兩行字擠在一個框的段，第一輪就推回原字級；不是整塊區域的照舊
+#[test]
+fn region_group_gets_original_px_before_first_pass() {
+    let mut img = RgbaImage::from_pixel(200, 120, image::Rgba([255, 255, 255, 255]));
+    // 兩行字上下緊貼（手寫字行距窄，切不成兩列）
+    for (y0, n) in [(20u32, 5u32), (44, 4)] {
+        for k in 0..n {
+            (y0..y0 + 24).for_each(|y| (20 + k * 30..20 + k * 30 + 22).for_each(|x| img.put_pixel(x, y, image::Rgba([200, 40, 90, 255]))));
+        }
+    }
+    let base = plain("差這麼多", rect(15, 15, 175, 72), 9.0);
+    let region = crate::retext::Group { region: true, ..base.clone() };
+    let out = crate::retext::files::prepared(&img, &[region, base]);
+    assert!(out[0].text_px.is_some(), "整塊區域的段要推回原字級");
+    assert!(out[1].text_px.is_none(), "一般段第一輪不改");
+}

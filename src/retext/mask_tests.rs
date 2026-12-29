@@ -495,3 +495,17 @@ fn a_stroke_just_outside_the_box_is_not_a_rule() {
     let (_, cols) = drop_rules(&mut rule, &rect, &inner);
     assert_eq!(cols, vec![334]);
 }
+
+/// P7h 圖 4：紅圓上的白字，嚴格擦字不把紅圓當成第二種字色（「20秒」被畫成淡粉紅）
+#[test]
+fn strict_erase_has_no_second_color() {
+    let mut img = RgbaImage::from_pixel(200, 160, Rgba([30, 70, 170, 255]));
+    fill(&mut img, rect(20, 10, 180, 150), [230, 70, 40]);
+    for (x0, y0) in [(45, 40), (80, 40), (115, 40), (45, 85), (80, 85), (115, 85)] {
+        fill(&mut img, rect(x0, y0, x0 + 26, y0 + 4), [255, 255, 255]);
+        fill(&mut img, rect(x0 + 11, y0, x0 + 15, y0 + 30), [255, 255, 255]);
+    }
+    let mut m = GrayImage::new(200, 160);
+    let b = mark_text_strict(&img, &rect(35, 30, 150, 125), PAD, 31, 31.0, &mut m);
+    assert_eq!(b.second_color, None);
+}

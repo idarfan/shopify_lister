@@ -125,3 +125,19 @@ fn trailing_segment_outside_the_run_does_not_make_the_line_centred() {
     gs[0].boxes.push(r(830, 944, 888, 968));
     assert_eq!(align(&gs, &[1, 2]), Align::Left);
 }
+
+/// P7h 圖 5「抗菌と消臭を同時に行う！」：中間夾著保留原字的「消臭」，在那裡切開各排各的，不跨過去疊字
+#[test]
+fn run_splits_at_kept_segment_in_the_middle() {
+    let kept = |zh: &str, b: Rect| Group { unchanged: true, ..group(zh, b, Some(6)) };
+    let gs = vec![
+        kept("抗菌", r(239, 707, 358, 763)),
+        group("與", r(366, 724, 396, 760), Some(6)),
+        kept("消臭", r(401, 707, 520, 763)),
+        group("同時進行！", r(528, 709, 853, 763), Some(6)),
+    ];
+    assert_eq!(split_at_kept(&gs, 6, &members(&gs, 6)), vec![vec![1], vec![3]]);
+    // 保留段在兩端（沒夾在中間）就照舊合成一行
+    let ends = vec![kept("抗菌", r(239, 707, 358, 763)), group("與", r(366, 724, 396, 760), Some(6)), group("同時進行！", r(401, 709, 700, 763), Some(6))];
+    assert_eq!(split_at_kept(&ends, 6, &members(&ends, 6)), vec![vec![1, 2]]);
+}

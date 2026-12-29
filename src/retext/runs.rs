@@ -112,14 +112,55 @@ pub fn draw(
     first: usize,
     cap: f32,
 ) -> Vec<usize> {
-    let Ok(font) = fonts.for_group(&groups[first]) else {
-        return members(groups, groups[first].run.unwrap_or(0));
-    };
-    let font = &font;
     let Some(run) = groups[first].run else {
         return Vec::new();
     };
-    let idx = members(groups, run);
+    let chunks = split_at_kept(groups, run, &members(groups, run));
+    if chunks.len() > 1 {
+        return chunks.iter().flat_map(|c| draw_chunk(layer, fonts, groups, colors, c, cap)).collect();
+    }
+    draw_chunk(layer, fonts, groups, colors, &chunks[0], cap)
+}
+
+/// P7h：同一行中間夾著保留原字的段（譯文跟原文一樣，例：「抗菌と消臭を同時に行う！」的「消臭」），
+/// 合成一行排會跨過保留的字、疊上去；在保留段的位置切開，各組排在自己的框裡
+pub(super) fn split_at_kept(groups: &[Group], run: u32, idx: &[usize]) -> Vec<Vec<usize>> {
+    let kept: Vec<i32> = groups
+        .iter()
+        .filter(|g| g.run == Some(run) && g.unchanged)
+        .flat_map(|g| g.boxes.iter().map(|b| (b.x0 + b.x1) / 2))
+        .collect();
+    let right = |i: usize| groups[i].boxes.iter().map(|b| b.x1).max().unwrap_or(0);
+    let left = |i: usize| groups[i].boxes.iter().map(|b| b.x0).min().unwrap_or(0);
+    let mut out: Vec<Vec<usize>> = vec![Vec::new()];
+    for (k, i) in idx.iter().enumerate() {
+        if k > 0 && kept.iter().any(|c| *c > right(idx[k - 1]) && *c < left(*i)) {
+            out.push(Vec::new());
+        }
+        if let Some(v) = out.last_mut() {
+            v.push(*i);
+        }
+    }
+    out
+}
+
+/// 排一組相鄰的段（字級一致）；放不下回這組的段序號
+fn draw_chunk(
+    layer: &mut RgbaImage,
+    fonts: &Fonts,
+    groups: &[Group],
+    colors: &[[u8; 3]],
+    idx: &[usize],
+    cap: f32,
+) -> Vec<usize> {
+    let Some(&head) = idx.first() else {
+        return Vec::new();
+    };
+    let Ok(font) = fonts.for_group(&groups[head]) else {
+        return idx.to_vec();
+    };
+    let font = &font;
+    let idx = idx.to_vec();
     let texts: Vec<&str> = idx.iter().map(|i| groups[*i].zh.as_str()).collect();
     let all_zh = || idx.clone();
     let Some(rect) = union(groups, &idx) else {

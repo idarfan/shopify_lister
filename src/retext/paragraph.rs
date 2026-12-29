@@ -26,7 +26,8 @@ fn plain(g: &Group) -> bool {
 /// 參與字級一致的單行段（含大小字混排：規格清單每列數字比標籤大，
 /// 排除混排會讓整份清單字級一致完全沒套用，各列大小不一）
 fn sized(g: &Group) -> bool {
-    !g.unchanged && g.pieces.is_empty() && !g.region && g.slant.is_none() && g.boxes.len() == 1
+    // P7h：照原字數推回字級分行排的段（text_px）自己排，不併進同列的行（圖 4「安裝20秒」被併進「緊急廁所」那行、畫到圓外）
+    !g.unchanged && g.pieces.is_empty() && !g.region && g.slant.is_none() && g.boxes.len() == 1 && g.text_px.is_none()
 }
 
 fn similar(a: &Rect, b: &Rect) -> bool {

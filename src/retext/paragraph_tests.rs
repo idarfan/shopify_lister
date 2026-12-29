@@ -481,3 +481,13 @@ fn centred_title_is_not_capped_by_the_line_below() {
     let caps = caps(&gs, &fonts);
     assert!(caps[0] > 26.0, "標題字級上限 {:?}", caps);
 }
+
+/// P7h 圖 4：推回原字級分行排的段（圓形徽章「安裝20秒」）不併進同列的大標題
+#[test]
+fn text_px_group_is_not_joined_into_row() {
+    let plain = group("安裝20秒", r(41, 40, 140, 120), true);
+    let title = group("緊急廁所", r(150, 40, 400, 120), true);
+    assert!(auto_runs(&[plain.clone(), title.clone()])[0].run.is_some(), "對照：一般段會併進同列");
+    let badge = Group { text_px: Some(31.0), ..plain };
+    assert_eq!(auto_runs(&[badge, title])[0].run, None, "徽章自己排");
+}

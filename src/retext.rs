@@ -272,6 +272,11 @@ fn absorb_duplicate_segments(groups: &[Group]) -> Vec<Group> {
             {
                 continue;
             }
+            // P7h：多行段落（框不只一個，同列的框已在 collapse_same_row_boxes 併好）不吸收：
+            // 聯集框高是好幾行，距離上限跟著放大，左邊別欄的「，」被吸進來，框伸進照片、前兩行沒畫（圖 5「長期保存…」）
+            if out[a].boxes.len() > 1 {
+                continue;
+            }
             // 已吸收過碎段的整行段用目前聯集框續算，多個碎段全吸收
             let Some(ab) = union_rect(&out[a].boxes) else {
                 continue;

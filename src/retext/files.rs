@@ -234,11 +234,23 @@ fn pass(img: &RgbaImage, refined: &[Group], fonts: &Fonts) -> Result<Pass> {
 }
 
 /// 第一次換字：去字、修補、排字、合成（約數秒；有段放不下又能改排法時多做一輪）
+/// 校正字框；Claude 標成整塊區域、原文多行的段先照 P7f 推回原字級、縮到字筆畫的範圍（P7h）
+pub(crate) fn prepared(img: &RgbaImage, before: &[Group]) -> Vec<Group> {
+    refine(img, before)
+        .iter()
+        .zip(before)
+        .map(|(g, b)| if b.region && super::density::multi_row_block(g) { super::density::second_pass(img, g) } else { g.clone() })
+        .collect()
+}
+
 pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Result<Built> {
     let fonts = fonts()?;
     // P43：照 EXIF 轉正，跟 OCR 字框同一個方向；換字圖存成 PNG 不帶 EXIF
     let img = crate::image_upright::open(original).with_context(|| format!("讀不到原圖 {}", original.display()))?.to_rgba8();
-    let refined = refine(&img, &groups(items));
+    let before = groups(items);
+    // P7h：Claude 標成整塊區域的段（手寫字、圓形徽章）常是多行字擠在一個框，第一輪就照 P7f 分行排、只擦字筆畫，
+    // 框裡的斜線、箭頭、色塊才不會被整塊擦掉（圖 5「差這麼多」、圖 4「安裝20秒」）
+    let refined = prepared(&img, &before);
     let first = pass(&img, &refined, fonts)?;
     // P7f：第一輪放不下的段若是單一框、多行字擠在裡面，改成只擦字筆畫、照原文字數推回字級分行排，整張再做一次。
     // 其他段的擦字範圍、字級、位置不變；但修補（含照片 AI 修補）是看整張遮罩做的，改了一段的遮罩，
@@ -246,7 +258,7 @@ pub fn build(original: &Path, idx: i64, items: &[(String, BlockStyle)]) -> Resul
     let retry: Vec<Group> = refined
         .iter()
         .enumerate()
-        .map(|(i, g)| if first.overflow.contains(&i) { super::density::second_pass(&img, g) } else { g.clone() })
+        .map(|(i, g)| if first.overflow.contains(&i) && g.text_px.is_none() { super::density::second_pass(&img, g) } else { g.clone() })
         .collect();
     let Pass { background, text, overflow, gs, colors, warnings } =
         if retry.iter().any(|g| g.text_px.is_some()) { pass(&img, &retry, fonts)? } else { first };
