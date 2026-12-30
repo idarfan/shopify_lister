@@ -2,7 +2,7 @@
 
 use crate::cdp;
 use crate::models::ListedProduct;
-use crate::shopify::{cleanup_pending_on_startup, fill_new_product_page, pending_cleanup_count, FillProgress};
+use crate::shopify::{cleanup_pending_on_startup, fill_new_product_page, pending_cleanup_count, FillProgress, Later};
 use crate::bridge::WorkerMsg;
 use chromiumoxide::browser::Browser;
 use std::sync::mpsc::Sender;
@@ -36,9 +36,15 @@ pub async fn create_by_web_fill(
         .map_err(|e| format!("{:#}", e))?;
     if let Some(later) = done.later {
         // 存好後的背景工作（記商品 ID、改回草稿、補既有標籤、寫類別），結果另外送到狀態列（使用者裁示 12-17、P2）
+        // P7l：使用者按了「捨棄」時改送 FillDiscarded，由主程式刪掉這次寫的本機已上架紀錄（沒有商品 ID 的才刪）
+        let listed_id = product.id.clone();
         tokio::spawn(async move {
-            let text = later.await.unwrap_or_else(|e| format!("⚠️ 存好後的背景工作（記商品 ID、補既有標籤、寫類別）中斷：{}", e));
-            let _ = later_tx.send(WorkerMsg::Status(text));
+            let msg = match later.await {
+                Ok(Later { status, discarded: true }) => WorkerMsg::FillDiscarded { listed_id, status },
+                Ok(Later { status, .. }) => WorkerMsg::Status(status),
+                Err(e) => WorkerMsg::Status(format!("⚠️ 存好後的背景工作（記商品 ID、補既有標籤、寫類別）中斷：{}", e)),
+            };
+            let _ = later_tx.send(msg);
         });
     }
     // P3：網址代碼撞名改成 -2、-3（或去掉了編號）時寫回 #01，存檔記下的網址代碼才和網頁上一致

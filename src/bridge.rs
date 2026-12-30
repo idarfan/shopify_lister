@@ -46,6 +46,8 @@ pub enum WorkerMsg {
     Connected(bool, String),
     RateFetched(Result<(f64, bool), String>),
     Status(String),
+    /// P7l：「建立」填好後使用者按了「捨棄」：主程式刪掉這次寫的本機已上架紀錄（沒有商品 ID 的才刪）
+    FillDiscarded { listed_id: String, status: String },
     Scraped {
         /// (商品, 快取時間（命中快取時）, 提示（只抓到主圖、重量未知等）)
         res: Result<(ScrapedProduct, Option<String>, Vec<String>), String>,

@@ -449,6 +449,20 @@ image_text_blocks(
         - 問題 1：強制重抓在網址檢查還沒回來或失敗時，`urlCheck.error` 是空字串，原因成了空的，按鈕變成可按，會真的抓取。改為沒過檢查一律給原因（「網址檢查中，稍後再按」）。
         - 質詢 1：X／Threads 預覽是彈出視窗，蓋住了狀態列，視窗裡的停用按鈕（運費晶片、X 填入、Threads 填入、產生開場白）點了看不到原因。改為：在彈出視窗（`role="dialog"`）裡點停用按鈕時，狀態列照寫，另外在按鈕下方顯示一行原因（`.block-note`），6 秒後消失。主畫面的按鈕照舊只寫狀態列。
       - 狀態：完成——2c2913a 審查 r2 PASS（r1 FAIL 1 次）；v0.15.51（79cbc52）12-30 已安裝（DisplayVersion 0.15.51、視窗標題 v0.15.51；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。
+    - P7l（2026-12-30 使用者：「修只填不存留本機紀錄」）：P7 報告第 7 項。「建立」填好網頁就寫一筆本機已上架紀錄（沒有商品 ID，按儲存後才補 ID）；使用者按「捨棄」時紀錄留著，「已上架商品」清單變多（測試版 9→13）。
+      - 使用者裁示（AskUserQuestion）：偵測到按「捨棄」就刪這筆；既有紀錄（測試版 12-28 留下的 4 筆、正式 DB 3 筆沒有商品 ID 的舊紀錄）都不動。
+      - 做法：
+        - `tag_patch::run` 盯分頁的結果回傳 `Later { status, discarded }`。只有分頁回到商品列表（`TabOutcome::ProductList`，按「捨棄」後的實測行為，S2b 圖片清理也用這個判斷）才算捨棄；關分頁、導到別頁、30 分鐘沒動靜都不算。
+        - `worker_web_fill`：捨棄時改送 `WorkerMsg::FillDiscarded { listed_id, status }`（listed_id 是這次「建立」新產生的紀錄 ID）。
+        - 主程式 `fill_discarded_payload`：用 `category_store::delete_unsaved_listed` 刪這筆，只刪沒有商品 ID 的（有 ID 表示已儲存，不刪）。狀態列加上「已移除這次填寫的本機已上架紀錄」，「已上架商品」清單跟著更新。
+      - 不改：重新上架、匯出 CSV 寫的紀錄（不經過新增商品頁）；圖片清理的判斷。
+      - 審查 r1 PASS，附質詢 1（使用者裁示「刪前先查商店」）：
+        - 問題：網址 2 秒才讀一次，按儲存後很快點回商品列表，也會被看成「回到商品列表」，誤刪已儲存商品的本機紀錄。
+        - 修法：回到商品列表後，先等 5 秒（`DISCARD_SETTLE`），再用 Admin API（唯讀 `productByIdentifier`）以這次的網址代碼查商店（`tag_patch::check_store`、`discard_check`）：
+          - 沒有：算捨棄，刪本機紀錄。
+          - 有：當成已儲存，照存好後的流程記商品 ID。`after_saved` 會再核對 handle 與建立時間是不是這次填的商品。
+          - 查不到商店（網路、權杖）：不能當成沒有。本機紀錄先保留，狀態列說明可以手動刪除。
+      - 狀態：r1 PASS（附質詢）；r2 PASS。
     - 狀態：完成——3facedf 審查 r1 PASS；v0.15.44（aec2c79）12-28 已安裝（DisplayVersion 0.15.44、視窗標題 v0.15.44；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。r1 質詢 1（測試版「已上架商品」9→11）留到 P7 報告回答：兩次只填不存測試（S4 的 B084DRZ4JQ、P7 第 3 件）各寫一筆無商品 ID 的本機紀錄（`created_payload` 填好就 `upsert_product`，既有設計，P3 防重複第 2 條處理）；Shopify 端查兩個網址代碼皆無商品，最新商品仍是 12-25。
 
 ---

@@ -92,3 +92,22 @@ fn schema_is_idempotent_and_only_adds() {
     assert_eq!(cols.iter().filter(|c| *c == "shopify_product_id").count(), 1);
     assert!(cols.contains(&"shopify_handle".to_owned()), "既有欄位都還在");
 }
+
+#[test]
+fn unsaved_listed_is_deleted_but_one_with_product_id_is_kept() {
+    let conn = fresh_db("unsaved");
+    seed_listed(&conn, "fill-only");
+    seed_listed(&conn, "saved");
+    seed_listed(&conn, "blank-id");
+    save_product_id(&conn, "saved", "gid://shopify/Product/1").unwrap();
+    conn.execute("UPDATE listed_products SET shopify_product_id = '  ' WHERE id = 'blank-id'", []).unwrap();
+    // P7l：只填不存（按捨棄）的那筆沒有商品 ID → 刪；已儲存（有 ID）的不刪
+    assert!(delete_unsaved_listed(&conn, "fill-only").unwrap());
+    assert!(!delete_unsaved_listed(&conn, "saved").unwrap());
+    assert!(delete_unsaved_listed(&conn, "blank-id").unwrap(), "空白 ID 也算沒有");
+    assert!(!delete_unsaved_listed(&conn, "no-such").unwrap());
+    let left: Vec<String> = conn
+        .prepare("SELECT id FROM listed_products ORDER BY id").unwrap()
+        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(left, vec!["saved".to_owned()]);
+}

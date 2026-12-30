@@ -429,6 +429,7 @@ fn forward_worker_msgs(app: AppHandle, msg_rx: std::sync::mpsc::Receiver<WorkerM
                 }
                 WorkerMsg::RateFetched(Err(e)) => json!({ "type": "rate", "ok": false, "error": e }),
                 WorkerMsg::Status(text) => json!({ "type": "status", "text": text }),
+                WorkerMsg::FillDiscarded { listed_id, status } => fill_discarded_payload(&listed_id, &status),
                 WorkerMsg::Scraped { res, cache_count } => match res {
                     Ok((p, cached_at, notes)) => json!({
                         "type": "scraped", "ok": true, "cache_count": cache_count,
@@ -484,6 +485,23 @@ fn opener_payload(product_key: String, res: Result<shopify_lister::translate::op
         Err(e) => (None, format!("⚠️ 開場白沒寫成：{}", e.trim_start_matches(['❌', ' ']))),
     };
     json!({ "type": "opener_generated", "product_key": product_key, "ok": text.is_some(), "text": text, "status": status })
+}
+
+/// P7l：使用者在新增商品頁按了「捨棄」：刪掉這次「建立」寫的本機已上架紀錄（有商品 ID 的不刪），清單跟著更新
+fn fill_discarded_payload(listed_id: &str, status: &str) -> Value {
+    let removed = shopify_lister::db::open_db(std::path::Path::new(shopify_lister::db::DB_PATH))
+        .and_then(|conn| shopify_lister::db::category_store::delete_unsaved_listed(&conn, listed_id));
+    let note = match removed {
+        Ok(true) => "已移除這次填寫的本機已上架紀錄（沒有儲存到商店）".to_owned(),
+        Ok(false) => "本機沒有要移除的紀錄".to_owned(),
+        Err(e) => format!("⚠️ 本機已上架紀錄沒移除成功（{:#}），可到「已上架商品」手動刪除", e),
+    };
+    json!({
+        "type": "fill_discarded",
+        "text": format!("{}；{}", status, note),
+        "listed_products": listed_list_json(&get_all_products().unwrap_or_default()),
+        "listed_sites": listed_source_sites(),
+    })
 }
 
 fn created_payload(kind: &str, res: Result<(ListedProduct, String), String>) -> Value {

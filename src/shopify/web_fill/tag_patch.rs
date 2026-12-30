@@ -366,17 +366,71 @@ async fn after_saved(gid: &str, job: &Job, target: &Target) -> Vec<String> {
     out
 }
 
-pub(super) async fn run(page: Page, new_product_url: String, job: Job, target: Target, wait: Duration) -> String {
-    let lines = match timeout(wait, wait_tab_done(&page, &new_product_url)).await {
-        Err(_) => part_messages(&PatchOutcome::TimedOut, &job),
-        Ok(TabOutcome::Saved(gid)) => after_saved(&gid, &job, &target).await,
-        Ok(other) => part_messages(&PatchOutcome::NotSaved(other.describe()), &job),
-    };
-    lines.join("；")
+/// 背景工作的結果：狀態列文字，以及使用者是不是按了「捨棄」（P7l：要刪這次寫的本機已上架紀錄）
+#[derive(Debug, Clone, PartialEq)]
+pub struct Later {
+    pub status: String,
+    pub discarded: bool,
 }
 
-/// 背景盯分頁、存好後記商品 ID、補標籤、寫類別；JoinHandle 完成時回傳狀態列文字
-pub(super) fn spawn(page: Page, new_product_url: String, job: Job, target: Target) -> JoinHandle<String> {
+/// 按「捨棄」才算：回到商品列表（實測行為）。關分頁、導到別頁無法確定沒存，不算（使用者裁示）
+pub(super) fn discarded(outcome: &TabOutcome) -> bool {
+    matches!(outcome, TabOutcome::ProductList)
+}
+
+/// 回到商品列表後先等這麼久再查商店（剛按的儲存要先完成）
+const DISCARD_SETTLE: Duration = Duration::from_secs(5);
+
+/// P7l r1 質詢：網址 2 秒才讀一次，按儲存後很快點回商品列表也會看成「回到商品列表」。
+/// 刪本機紀錄前先用網址代碼查商店：沒有才算捨棄；有就當成已儲存；查不到不能當成沒有
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum DiscardCheck {
+    NotInStore,
+    Saved(String),
+    Unsure(String),
+}
+
+pub(super) fn discard_check(lookup: Result<Option<super::admin_api::StoreProduct>, String>) -> DiscardCheck {
+    match lookup {
+        Ok(None) => DiscardCheck::NotInStore,
+        Ok(Some(p)) => DiscardCheck::Saved(p.gid),
+        Err(e) => DiscardCheck::Unsure(e),
+    }
+}
+
+pub(super) fn unsure_line(why: &str) -> String {
+    format!("⚠️ 查不到商店確認有沒有儲存（{}），本機已上架紀錄先保留；確定沒存可到「已上架商品」手動刪除", why)
+}
+
+async fn check_store(target: &Target) -> DiscardCheck {
+    tokio::time::sleep(DISCARD_SETTLE).await;
+    let lookup = match AdminApi::from_env().await {
+        Ok(api) => api.product_by_handle(&target.handle).await.map_err(|e| format!("{:#}", e)),
+        Err(e) => Err(format!("{:#}", e)),
+    };
+    discard_check(lookup)
+}
+
+pub(super) async fn run(page: Page, new_product_url: String, job: Job, target: Target, wait: Duration) -> Later {
+    let (lines, discarded) = match timeout(wait, wait_tab_done(&page, &new_product_url)).await {
+        Err(_) => (part_messages(&PatchOutcome::TimedOut, &job), false),
+        Ok(TabOutcome::Saved(gid)) => (after_saved(&gid, &job, &target).await, false),
+        Ok(other) if discarded(&other) => {
+            let not_saved = || part_messages(&PatchOutcome::NotSaved(other.describe()), &job);
+            match check_store(&target).await {
+                DiscardCheck::NotInStore => (not_saved(), true),
+                // 其實已儲存：照存好後的流程記商品 ID（after_saved 會再核對是不是這次填的商品）
+                DiscardCheck::Saved(gid) => (after_saved(&gid, &job, &target).await, false),
+                DiscardCheck::Unsure(why) => ([not_saved(), vec![unsure_line(&why)]].concat(), false),
+            }
+        }
+        Ok(other) => (part_messages(&PatchOutcome::NotSaved(other.describe()), &job), false),
+    };
+    Later { status: lines.join("；"), discarded }
+}
+
+/// 背景盯分頁、存好後記商品 ID、補標籤、寫類別；JoinHandle 完成時回傳狀態列文字與是否捨棄
+pub(super) fn spawn(page: Page, new_product_url: String, job: Job, target: Target) -> JoinHandle<Later> {
     tokio::spawn(run(page, new_product_url, job, target, TAG_PATCH_WAIT))
 }
 

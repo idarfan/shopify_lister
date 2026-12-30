@@ -127,7 +127,7 @@ async fn e2e_existing_tag_added_after_save() {
         println!("已刪除測試商品 {}", gid);
     }
     let _ = browser.execute(CloseTargetParams::new(page.target_id().clone())).await;
-    let msg = msg.expect("3 分鐘內沒有補完").expect("背景工作中斷");
+    let msg = msg.expect("3 分鐘內沒有補完").expect("背景工作中斷").status;
     println!("狀態列：{}", msg);
     assert_eq!(saved, "saved");
     assert!(gid.is_some(), "沒有存成商品：{}", href);
@@ -224,7 +224,7 @@ async fn e2e_existing_product_opened_from_search_is_not_written() {
     let msg = tokio::time::timeout(Duration::from_secs(300), later).await;
     let href: String = page.evaluate_expression("location.href").await.unwrap().into_value().unwrap();
     let _ = browser.execute(CloseTargetParams::new(page.target_id().clone())).await;
-    let msg = msg.expect("5 分鐘內分頁沒有離開新增商品頁").expect("背景工作中斷");
+    let msg = msg.expect("5 分鐘內分頁沒有離開新增商品頁").expect("背景工作中斷").status;
     println!("分頁最後網址：{}", redact_url(&href));
     println!("狀態列：{}", msg);
     assert!(msg.contains("不是這次填的商品") && msg.contains("不補"), "{}", msg);

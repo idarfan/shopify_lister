@@ -1144,6 +1144,14 @@ async function onWorkerMsg(p) {
     case "status":
       setStatus(p.text);
       break;
+    case "fill_discarded":
+      // P7l：新增商品頁按了「捨棄」，這次「建立」寫的本機已上架紀錄已刪，清單跟著更新
+      S.listedProducts = p.listed_products;
+      S.listedSites = p.listed_sites;
+      setStatus(p.text);
+      renderEditorMeta();
+      if (S.tab === "listed") renderListed();
+      break;
     case "scraped": {
       S.isBusy = false;
       S.scraping = false;

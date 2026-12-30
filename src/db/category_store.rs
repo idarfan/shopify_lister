@@ -94,6 +94,18 @@ pub fn save_product_id(conn: &Connection, listed_id: &str, product_gid: &str) ->
     Ok(changed > 0)
 }
 
+/// P7l：「建立」只填不存、使用者按了捨棄時，刪掉這次寫的本機已上架紀錄。
+/// 只刪沒有商品 ID 的（有 ID 表示已儲存到商店，不刪）；回傳有沒有刪
+pub fn delete_unsaved_listed(conn: &Connection, listed_id: &str) -> Result<bool> {
+    let n = conn
+        .execute(
+            "DELETE FROM listed_products WHERE id = ?1 AND (shopify_product_id IS NULL OR trim(shopify_product_id) = '')",
+            params![listed_id],
+        )
+        .context("刪除沒儲存的本機已上架紀錄失敗")?;
+    Ok(n > 0)
+}
+
 /// 這件商品存下的 Shopify 商品 ID；沒有回 None
 pub fn product_id(conn: &Connection, listed_id: &str) -> Result<Option<String>> {
     let v: Option<Option<String>> = conn

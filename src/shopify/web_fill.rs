@@ -45,6 +45,7 @@ mod media_order;
 mod scrub_payload;
 mod square_pad;
 mod tag_patch;
+pub use tag_patch::Later;
 
 use super::store_products_url;
 use crate::amazon::{download_images_cached, CachedImage, IMAGE_CACHE_DIR};
@@ -436,8 +437,8 @@ struct CleanupConfig {
 struct FillOutcome {
     report: FillReport,
     cleanup: Option<JoinHandle<Result<CleanupReport>>>,
-    /// 既有標籤：存好後用 Admin API 補（完成時回傳狀態列文字）
-    tag_patch: Option<JoinHandle<String>>,
+    /// 既有標籤：存好後用 Admin API 補（完成時回傳狀態列文字與是否捨棄）
+    tag_patch: Option<JoinHandle<tag_patch::Later>>,
 }
 
 /// FILL_JS 回傳的一欄；標籤欄可能帶頁面加不進去的既有標籤
@@ -453,7 +454,7 @@ struct RawFieldResult {
 /// 網頁填完後的結果：逐欄報告，加上背景補標籤工作（完成時回傳要顯示在狀態列的文字）
 pub struct FillDone {
     pub report: FillReport,
-    pub later: Option<JoinHandle<String>>,
+    pub later: Option<JoinHandle<tag_patch::Later>>,
     /// P3：網址代碼撞名改成 -2、-3（或去掉了編號）時的新值；呼叫端要寫回 #01 覆寫，存檔時才會記到正確的網址代碼
     pub handle_override: Option<String>,
 }

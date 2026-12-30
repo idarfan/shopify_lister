@@ -259,3 +259,25 @@ fn may_go_live_only_after_every_step_succeeds() {
         assert!(part_messages(&o, &job).iter().all(|l| !l.contains("可上架")));
     }
 }
+
+#[test]
+fn only_back_to_product_list_counts_as_discarded() {
+    use super::super::cleanup::TabOutcome;
+    // P7l：按「捨棄」（回到商品列表）才刪本機紀錄；關分頁、導到別頁無法確定沒存，不刪
+    assert!(discarded(&TabOutcome::ProductList));
+    assert!(!discarded(&TabOutcome::Saved("gid://shopify/Product/1".into())));
+    assert!(!discarded(&TabOutcome::Closed));
+    assert!(!discarded(&TabOutcome::Left("/orders".into())));
+}
+
+#[test]
+fn discard_is_confirmed_only_when_store_has_no_product_with_this_handle() {
+    use super::super::admin_api::StoreProduct;
+    // P7l r1 質詢：回到商品列表前可能已按儲存（2 秒才讀一次網址）→ 刪本機紀錄前先查商店
+    assert_eq!(discard_check(Ok(None)), DiscardCheck::NotInStore);
+    let p = StoreProduct { gid: "gid://shopify/Product/9".into(), title: "t".into(), handle: "h".into(), status: "DRAFT".into() };
+    assert_eq!(discard_check(Ok(Some(p))), DiscardCheck::Saved("gid://shopify/Product/9".into()));
+    // 查不到商店（網路、權杖）：不能當成沒有，紀錄先保留
+    assert!(matches!(discard_check(Err("逾時".into())), DiscardCheck::Unsure(e) if e == "逾時"));
+    assert!(unsure_line("逾時").contains("先保留"));
+}
