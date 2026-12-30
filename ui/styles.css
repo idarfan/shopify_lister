@@ -71,7 +71,7 @@ button:disabled, button[aria-disabled="true"] { cursor: not-allowed; opacity: 0.
   padding: 9px 20px; border-radius: 999px; font-weight: 600;
   transition: background 0.15s, color 0.15s;
 }
-.tab:hover:not(:disabled) { color: var(--ink); }
+.tab:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--ink); }
 .tab.active { background: var(--card); color: var(--primary-dark); box-shadow: 0 1px 4px rgba(16,24,40,0.12); }
 
 .cache-box { margin-left: auto; display: flex; align-items: center; gap: 12px; color: var(--muted); }
@@ -133,26 +133,26 @@ main { max-width: 1480px; margin: 0 auto; padding: 24px 28px 48px; }
   font-weight: 600;
   transition: background 0.15s, border-color 0.15s, transform 0.05s;
 }
-.btn:hover:not(:disabled) { background: #f3f6f8; }
-.btn:active:not(:disabled) { transform: translateY(1px); }
+.btn:hover:not(:disabled):not([aria-disabled="true"]) { background: #f3f6f8; }
+.btn:active:not(:disabled):not([aria-disabled="true"]) { transform: translateY(1px); }
 .btn-sm { padding: 5px 12px; font-size: 0.88rem; }
 .btn-ghost { background: transparent; }
 .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
 .btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--primary-dark); }
 .btn-accent { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn-accent:hover:not(:disabled) { background: var(--accent-dark); }
+.btn-accent:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-dark); }
 .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
-.btn-danger:hover:not(:disabled) { background: #991b1b; }
+.btn-danger:hover:not(:disabled):not([aria-disabled="true"]) { background: #991b1b; }
 .btn-danger-outline { color: var(--danger); border-color: #efc2c2; }
 .btn-review { background: #e0e7ff; border-color: #c7d2fe; color: #3730a3; }
-.btn-review:hover:not(:disabled) { background: #d3ddff; }
+.btn-review:hover:not(:disabled):not([aria-disabled="true"]) { background: #d3ddff; }
 .btn-post-x { background: #111827; border-color: #111827; color: #fff; }
-.btn-post-x:hover:not(:disabled) { background: #000; }
+.btn-post-x:hover:not(:disabled):not([aria-disabled="true"]) { background: #000; }
 .btn-post-threads { background: #fff; border-color: #9ca3af; color: #111827; }
-.btn-post-threads:hover:not(:disabled) { background: #f3f4f6; }
+.btn-post-threads:hover:not(:disabled):not([aria-disabled="true"]) { background: #f3f4f6; }
 .btn-big { padding: 14px 28px; font-size: 1.08rem; border-radius: 12px; }
 .translate-btn { color: #fff; border-color: transparent; min-width: 220px; }
-.translate-btn:hover:not(:disabled) { filter: brightness(1.08); }
+.translate-btn:hover:not(:disabled):not([aria-disabled="true"]) { filter: brightness(1.08); }
 
 /* ── 表單 ─────────────────────────────────────────────── */
 .input {
@@ -397,7 +397,7 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
   border: 1.5px solid #cfd8e3; background: #fff; border-radius: 999px;
   padding: 7px 18px; font-weight: 700;
 }
-.chip-btn:hover:not(:disabled) { background: #f3f6f8; }
+.chip-btn:hover:not(:disabled):not([aria-disabled="true"]) { background: #f3f6f8; }
 .chip-include { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
 .chip-exclude { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
 .chip-on { background: var(--primary-soft); border-color: var(--primary); color: var(--primary-dark); }
@@ -442,7 +442,7 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
 }
 .editing-banner { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
 .btn-relist { background: #b45a14; border-color: #b45a14; color: #fff; }
-.btn-relist:hover:not(:disabled) { background: #9a4a0e; }
+.btn-relist:hover:not(:disabled):not([aria-disabled="true"]) { background: #9a4a0e; }
 
 /* SEO 字數提示（DESIGN.md 語意色：超標用 warn） */
 .char-hint { color: var(--muted, #6b7280); font-size: 0.85em; white-space: nowrap; }
@@ -465,3 +465,7 @@ input[type="range"] { accent-color: var(--primary); flex: 1; min-width: 120px; }
 .cat-list { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; font-size: 0.9em; }
 .cat-item { display: flex; gap: 6px; align-items: center; }
 .cat-parent { color: var(--muted, #6b7280); padding-left: 4px; }
+
+/* P7k：彈出視窗裡停用按鈕的原因（狀態列被視窗蓋住）；在 flex 列裡獨占一行 */
+.block-note { flex-basis: 100%; margin-top: 8px; padding: 8px 12px; border-radius: 8px;
+  background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; font-weight: 700; }

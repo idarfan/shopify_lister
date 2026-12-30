@@ -31,7 +31,7 @@
     const busy = openerPending.has(state.product_key);
     const hasText = (state.input.opener || "").trim() !== "";
     btn.textContent = busy ? "⏳ 寫開場白中…" : hasText ? "🔄 重寫開場白" : "✍️ 產生開場白";
-    btn.disabled = busy;
+    setBlocked(btn, busy ? "開場白寫作中，完成後再按" : null);
     // 寫的過程中欄位也停用：避免結果回來時把這段時間打的字蓋掉
     $(`${prefix}-opener`).disabled = busy;
     const hint = meta.error ? `⚠ ${meta.error}`
@@ -222,7 +222,7 @@
     const priceChips = priceOptions.map((o, i) =>
       `<button type="button" class="chip-btn${o.state === 1 ? " chip-include" : o.state === 2 ? " chip-exclude" : ""}" data-price="${i}">${esc(o.label)}</button>`).join("");
     const shipChips = shippingOptions.map((o, i) =>
-      `<button type="button" class="chip-btn${o.on ? " chip-on" : ""}" data-ship="${i}" ${o.enabled ? "" : "disabled"} title="${o.enabled ? "" : esc(o.reason)}">${esc(o.label)}</button>`).join("");
+      `<button type="button" class="chip-btn${o.on ? " chip-on" : ""}" data-ship="${i}" ${o.enabled ? "" : blockAttr(o.reason || "這個選項目前不能選")} title="${o.enabled ? "" : esc(o.reason)}">${esc(o.label)}</button>`).join("");
     return `<div class="option-row"><span class="option-label">價格說明（按一下切換：未選 → 含 → 不含）：</span>${priceChips}</div>
       <div class="option-row"><span class="option-label">寄送方式（按一下加入，再按移除）：</span>${shipChips}</div>`;
   }
@@ -255,7 +255,7 @@
       ${v.notes.map((n) => `<div class="post-notes">⚠ ${esc(n)}</div>`).join("")}
       ${v.blockers.map((b) => `<div class="post-blockers">❌ ${esc(b)}</div>`).join("")}
       <div style="margin-top:14px">
-        <button type="button" class="btn btn-post-x btn-big" id="x-fill" ${v.blockers.length === 0 && !X.filling ? "" : "disabled"}>
+        <button type="button" class="btn btn-post-x btn-big" id="x-fill" ${blockAttr(v.blockers.length > 0 ? v.blockers.join("；") : X.filling ? "正在填入 X，完成後再按" : null)}>
           🐦 填入 X 分頁（開新分頁填好就停，發佈請自己按）</button>
       </div>`;
     bindOptionRows($("x-eval"), s, afterOptions);
@@ -433,6 +433,16 @@
     bindOptionRows(root, s, rerenderThreads);
   }
 
+  // Threads「填入」不能按的原因（與下方 ❌ 清單同一套條件）
+  function threadsFillBlock(s, total, picked) {
+    if (total === 0) return "沒有可發的內容：請先確認譯文已送出、品名規格已填";
+    if (s.overIndex != null) return `第 ${s.overIndex + 1} 則超過 500 字，請縮短後再填入`;
+    if (s.linksOverIndex != null) return `第 ${s.linksOverIndex + 1} 則超過 ${s.limits.max_links} 個連結，請刪減後再填入`;
+    if (picked === 0) return "至少要勾 1 張圖";
+    if (T.filling) return "正在填入 Threads，完成後再按";
+    return null;
+  }
+
   function renderChunks() {
     const s = T.state;
     const total = s.chunks.length;
@@ -469,7 +479,7 @@
     }
     html += `<div style="margin-top:16px">
       <button type="button" class="btn btn-post-threads btn-big" id="t-fill"
-        ${s.overIndex == null && s.linksOverIndex == null && total > 0 && picked > 0 && !T.filling ? "" : "disabled"}>
+        ${blockAttr(threadsFillBlock(s, total, picked))}>
         🧵 填入 Threads 分頁（開新分頁逐則填好就停，發佈請自己按）</button>
     </div>`;
     $("t-chunks").innerHTML = html;

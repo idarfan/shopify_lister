@@ -189,6 +189,56 @@ function setStatus(text) {
   refreshGate();
 }
 
+/* ── P7k：停用的按鈕點了要有反應 ───────────────────────
+   按鈕不用 disabled（停用的按鈕點了完全沒反應，使用者以為按了），
+   改成 aria-disabled 看起來停用，原因放 data-block-reason，點了在狀態列說明（同 P7e 送出） */
+// 原因不加開頭符號：狀態列統一用「⚠️ 現在不能按「…」：原因」
+const BUSY_HINT = "正在處理（抓取、建立、匯出或填入中），完成後再按";
+// 原因可能有好幾行（X／Threads 門檻）：狀態列只有一行，換行改成「；」
+function oneLine(reason) {
+  return String(reason).split("\n").map((s) => s.trim()).filter(Boolean).join("；");
+}
+// 樣板字串用：有原因就輸出停用屬性
+function blockAttr(reason) {
+  return reason ? `aria-disabled="true" data-block-reason="${esc(oneLine(reason))}"` : "";
+}
+// 已存在的按鈕用：有原因就停用、沒有就恢復
+function setBlocked(btn, reason) {
+  if (!btn) return;
+  btn.disabled = false;
+  if (reason) {
+    btn.setAttribute("aria-disabled", "true");
+    btn.dataset.blockReason = oneLine(reason);
+  } else {
+    btn.removeAttribute("aria-disabled");
+    delete btn.dataset.blockReason;
+  }
+}
+// 捕獲階段先攔：停用的按鈕不執行原本的動作，只在狀態列說明原因
+// （沒有 data-block-reason 的 aria-disabled 按鈕照舊交給自己的處理，例：審閱頁送出）
+document.addEventListener("click", (e) => {
+  const b = e.target instanceof Element ? e.target.closest('button[aria-disabled="true"]') : null;
+  if (!b || !b.dataset.blockReason) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  setStatus(`⚠️ 現在不能按「${b.textContent.trim().slice(0, 20)}」：${b.dataset.blockReason}`);
+  showDialogBlockNote(b);
+}, true);
+
+// 彈出視窗（X／Threads 預覽）會蓋住狀態列：在視窗裡、按鈕下方另顯示一行原因，幾秒後消失（使用者裁示，審查 P7k r1 質詢 1）
+const BLOCK_NOTE_MS = 6000;
+function showDialogBlockNote(btn) {
+  const dialog = btn.closest('[role="dialog"]');
+  if (!dialog) return;
+  dialog.querySelectorAll(".block-note").forEach((n) => n.remove());
+  const note = document.createElement("div");
+  note.className = "block-note";
+  note.setAttribute("role", "status");
+  note.textContent = `⚠️ 現在不能按：${btn.dataset.blockReason}`;
+  btn.insertAdjacentElement("afterend", note);
+  setTimeout(() => note.remove(), BLOCK_NOTE_MS);
+}
+
 /* ── 通用確認框（確認後才執行，與舊版相同） ───────────── */
 let confirmResolve = null;
 function askConfirm(title, lines, yesLabel, noLabel) {
@@ -351,18 +401,22 @@ function renderEditorMeta() {
 }
 
 function renderSubmitRow() {
-  const canSubmit = !S.isBusy && !urlChanged() && S.title.trim() !== "";
+  const block = S.isBusy ? BUSY_HINT
+    : urlChanged() ? URL_CHANGED_NOTE.replace(/^⚠\s*/, "")
+    : S.title.trim() === "" ? (hasProductData() ? "標題是空的，先填標題" : NO_PRODUCT_HINT)
+    : null;
+  const dis = blockAttr(block);
   const row = $("submit-row");
   if (S.editingId && S.editingTitle) {
-    row.innerHTML = /* trusted：canSubmit 是內部布林值 */ `
-      <button type="button" class="btn btn-relist btn-big" id="btn-relist" ${canSubmit ? "" : "disabled"}>🔁 重新上架（把商店裡的草稿改回上架中）</button>
-      <button type="button" class="btn btn-big" id="btn-relist-csv" ${canSubmit ? "" : "disabled"} title="只更新標題、描述、廠商、類別、標籤、售價、SEO：圖片、銷售管道、庫存、重量、運送等設定都不動；空白欄位不帶；匯入後是草稿">📥 匯出覆寫 CSV（不動圖片）</button>`;
+    row.innerHTML = /* trusted：dis 由 blockAttr 跳脫 */ `
+      <button type="button" class="btn btn-relist btn-big" id="btn-relist" ${dis}>🔁 重新上架（把商店裡的草稿改回上架中）</button>
+      <button type="button" class="btn btn-big" id="btn-relist-csv" ${dis} title="只更新標題、描述、廠商、類別、標籤、售價、SEO：圖片、銷售管道、庫存、重量、運送等設定都不動；空白欄位不帶；匯入後是草稿">📥 匯出覆寫 CSV（不動圖片）</button>`;
     $("btn-relist").addEventListener("click", relistActivate);
     $("btn-relist-csv").addEventListener("click", relistCsv);
   } else {
     row.innerHTML = `
-      <button type="button" class="btn btn-primary btn-big" id="btn-create" ${canSubmit ? "" : "disabled"}>🛒 確認運費並開 Shopify 新增商品頁自動填寫</button>
-      <button type="button" class="btn btn-big" id="btn-csv" ${canSubmit ? "" : "disabled"}>📥 匯出 CSV（備用）</button>`;
+      <button type="button" class="btn btn-primary btn-big" id="btn-create" ${dis}>🛒 確認運費並開 Shopify 新增商品頁自動填寫</button>
+      <button type="button" class="btn btn-big" id="btn-csv" ${dis}>📥 匯出 CSV（備用）</button>`;
     $("btn-create").addEventListener("click", createShopify);
     $("btn-csv").addEventListener("click", exportCsv);
   }
@@ -375,7 +429,9 @@ function renderButtons() {
   // 抓取中鎖定網址欄與商品欄位（裁示 31）
   $("url-input").disabled = S.scraping;
   $("editor-fieldset").disabled = S.scraping;
-  $("force-scrape").disabled = !S.chromeConnected || busy || !S.urlCheck.ok;
+  setBlocked($("force-scrape"), !S.chromeConnected ? "Chrome 還沒連上，連上後才能強制重抓"
+    // 網址檢查還沒回來或失敗時 error 是空字串：一律給原因，不能讓按鈕變成可按（審查 P7k r1 問題 1）
+    : busy ? BUSY_HINT : !S.urlCheck.ok ? (S.urlCheck.error || "網址檢查中，稍後再按") : null);
   $("force-scrape").title = S.urlCheck.ok ? "" : S.urlCheck.error;
 
   const blocked = productBlockReason();
@@ -389,12 +445,16 @@ function renderButtons() {
     imgBtn.textContent = btns.image_look.label;
     imgBtn.style.background = `rgb(${btns.image_look.rgb.join(",")})`;
   }
-  textBtn.disabled = !canTranslate;
-  imgBtn.disabled = !(canTranslate && S.imageUrls.length > 0);
+  const translateBlock = busy ? BUSY_HINT
+    : translating ? ((btns && btns.running_hint) || "翻譯中，完成後再按")
+    : rerendering ? "重畫圖片中，完成後再按"
+    : blocked;
+  setBlocked(textBtn, canTranslate ? null : translateBlock);
+  setBlocked(imgBtn, !canTranslate ? translateBlock : S.imageUrls.length === 0 ? "這件商品沒有圖片" : null);
   const reviewBtn = $("btn-goto-review");
   reviewBtn.style.background = `rgb(${S.reviewRgb.join(",")})`;
   reviewBtn.style.color = "#fff";
-  reviewBtn.disabled = !!blocked;
+  setBlocked(reviewBtn, blocked);
   const lockHint = blocked || (btns ? btns.running_hint : null);
   // 不能按的原因已顯示在 X／Threads 按鍵旁邊，這裡只顯示「另一顆翻譯中」，
   // 免得同一句話出現三次（舊版鎖定原因只放 hover 提示）
@@ -408,7 +468,7 @@ function renderButtons() {
   for (const [btnId, reasonId] of [["btn-xpost", "x-gate-reason"], ["btn-threads", "threads-gate-reason"]]) {
     const btn = $(btnId);
     if (!btn.dataset.defaultTitle) btn.dataset.defaultTitle = btn.title;
-    btn.disabled = !gateOk || busy || translating;
+    setBlocked(btn, gateReason || (!gateOk ? "發文條件還在檢查，稍後再按" : busy ? BUSY_HINT : translating ? "翻譯中，完成後再按" : null));
     const el = $(reasonId);
     el.textContent = gateReason ? `⛔ ${gateReason.split("\n")[0]}` : "";
     btn.title = gateReason || btn.dataset.defaultTitle;
@@ -897,8 +957,7 @@ function newProductId() {
 // P3（P0 決定 5）：按下立即停用「建立」與「匯出 CSV」，忙碌中再按不送第二次
 function lockSubmitButtons() {
   for (const id of ["btn-create", "btn-csv"]) {
-    const b = $(id);
-    if (b) b.disabled = true;
+    setBlocked($(id), "已經按過，處理中，完成前不能再按");
   }
 }
 function createShopify() {
