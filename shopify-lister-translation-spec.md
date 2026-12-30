@@ -448,7 +448,7 @@ image_text_blocks(
       - 審查 r1 FAIL（使用者裁示：問題 1「照建議修」、質詢 1「彈出視窗裡另顯示原因」）：
         - 問題 1：強制重抓在網址檢查還沒回來或失敗時，`urlCheck.error` 是空字串，原因成了空的，按鈕變成可按，會真的抓取。改為沒過檢查一律給原因（「網址檢查中，稍後再按」）。
         - 質詢 1：X／Threads 預覽是彈出視窗，蓋住了狀態列，視窗裡的停用按鈕（運費晶片、X 填入、Threads 填入、產生開場白）點了看不到原因。改為：在彈出視窗（`role="dialog"`）裡點停用按鈕時，狀態列照寫，另外在按鈕下方顯示一行原因（`.block-note`），6 秒後消失。主畫面的按鈕照舊只寫狀態列。
-      - 狀態：r1 FAIL；r2 PASS。
+      - 狀態：完成——2c2913a 審查 r2 PASS（r1 FAIL 1 次）；v0.15.51（79cbc52）12-30 已安裝（DisplayVersion 0.15.51、視窗標題 v0.15.51；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。
     - 狀態：完成——3facedf 審查 r1 PASS；v0.15.44（aec2c79）12-28 已安裝（DisplayVersion 0.15.44、視窗標題 v0.15.44；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。r1 質詢 1（測試版「已上架商品」9→11）留到 P7 報告回答：兩次只填不存測試（S4 的 B084DRZ4JQ、P7 第 3 件）各寫一筆無商品 ID 的本機紀錄（`created_payload` 填好就 `upsert_product`，既有設計，P3 防重複第 2 條處理）；Shopify 端查兩個網址代碼皆無商品，最新商品仍是 12-25。
 
 ---
