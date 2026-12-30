@@ -58,7 +58,7 @@ fn split(boxes: &[Rect], px: f32) -> Vec<Rect> {
 }
 
 /// 框上下等分成 n 行
-fn even_rows(b: &Rect, n: i32) -> Vec<Rect> {
+pub(super) fn even_rows(b: &Rect, n: i32) -> Vec<Rect> {
     (0..n).map(|i| Rect { x0: b.x0, y0: b.y0 + b.height() * i / n, x1: b.x1, y1: b.y0 + b.height() * (i + 1) / n }).collect()
 }
 
@@ -99,20 +99,172 @@ pub fn candidate(g: &super::Group) -> Option<f32> {
 
 /// 嚴格擦字的筆畫與字色：只留很接近字色的像素（格線、底牌的顏色差得多），丟掉不像字的連通塊；
 /// 新字的顏色用留下的筆畫裡離背景最遠的三成重取（原本的字色可能被灰格線拉偏、畫出來太淡）
-pub fn text_strokes(img: &RgbaImage, strokes: &[(i32, i32, f32)], text: [u8; 3], bg: [u8; 3], char_px: f32) -> (Vec<(i32, i32, f32)>, [u8; 3]) {
+/// 筆畫像素（x, y, 色差）
+type Stroke = (i32, i32, f32);
+
+/// 嚴格擦字選出的字筆畫
+pub struct TextStrokes {
+    pub kept: Vec<(i32, i32, f32)>,
+    /// 字色（外框字是字身色）
+    pub color: [u8; 3],
+    /// P7j：外框字（獎牌的紅字包白邊）的外框色；字身與外框兩種筆畫一起擦
+    pub outline: Option<[u8; 3]>,
+    /// P7j：外框字的外框與外框外陰影（字身外 1..=外框寬＋`OUTLINE_SHADOW`）；一起擦，但不算進字的範圍
+    pub halo: Vec<(i32, i32, f32)>,
+}
+
+pub fn text_strokes(img: &RgbaImage, strokes: &[(i32, i32, f32)], text: [u8; 3], bg: [u8; 3], char_px: f32) -> TextStrokes {
     // 框內灰格線的像素比細細的粉紅手寫字多時，字色會取成灰色：飽和筆畫夠多就也拿它的顏色試，留下像字的筆畫多的那個
     let vivid: Vec<(i32, i32, f32)> = strokes.iter().copied().filter(|&(x, y, _)| saturation(img.get_pixel(x as u32, y as u32).0) > VIVID).collect();
-    let first = std::iter::once(Some(text))
+    let tried: Vec<([u8; 3], Vec<Stroke>)> = std::iter::once(Some(text))
         .chain(std::iter::once((vivid.len() >= VIVID_MIN).then(|| median_of(img, &vivid)).flatten()))
         .flatten()
-        .map(|c| glyph_like(img, strokes, c, bg, char_px))
-        .max_by_key(|kept| kept.len())
-        .unwrap_or_default();
-    let mut core = first.clone();
-    core.sort_by(|a, b| b.2.total_cmp(&a.2));
-    core.truncate((core.len() * 3 / 10).max(1));
-    let color = median_of(img, &core).unwrap_or(text);
-    (first, color)
+        .map(|c| (c, glyph_like(img, strokes, c, bg, char_px)))
+        .collect();
+    let color_of = |kept: &[(i32, i32, f32)], fallback: [u8; 3]| {
+        let mut core = kept.to_vec();
+        core.sort_by(|a, b| b.2.total_cmp(&a.2));
+        core.truncate((core.len() * 3 / 10).max(1));
+        median_of(img, &core).unwrap_or(fallback)
+    };
+    // P7j：外框字（獎牌紅字包白邊）：飽和色的字身外一圈是白邊，白邊也是字，一起擦；所有試過的顏色都擦（第三種顏色的小字）
+    // 字身色要跟框外背景色差得夠遠：橘圓、藍牌上的白字，飽和色那組是底牌不是字（白字會被當成外框）
+    let body_not_plate = |body: &[Stroke]| median_of(img, body).is_some_and(|c| dist(&image::Rgba([c[0], c[1], c[2], 255]), bg) > OUTLINE_BG_DIST);
+    // 飽和色那組也要是字的主體（像素數不少於主色的 `OUTLINE_BODY_SHARE`）：白字在橘底上的邊緣混色只有一小撮，不算字身
+    let main_len = tried.first().map_or(0, |t| t.1.len());
+    let is_body = |body: &[Stroke]| body.len() as f32 >= main_len as f32 * OUTLINE_BODY_SHARE && body_not_plate(body);
+    if let Some((_, body)) = tried.get(1).filter(|t| is_body(&t.1)) {
+        if let Some((r, ring_color)) = outline_ring(img, body, char_px) {
+            // 只擦紅字身，加上紅字下面小字範圍裡的暗色筆畫（獎牌 3 的黑色小字）；主色那組也會抓到月桂葉的深色邊，
+            // 整組擦掉會讓照片修補把葉子一起重畫（審查 P7j r1 問題 1）
+            let body_color = color_of(body, text);
+            let lower = stroke_box(strokes).and_then(|area| super::two_tone::split_area(img, &area, body_color).2);
+            let dark = |p: &Stroke| luma(img.get_pixel(p.0 as u32, p.1 as u32).0) < super::two_tone::DARK_LUMA;
+            let small = lower
+                .into_iter()
+                .flat_map(|l| strokes.iter().copied().filter(move |p| l.rect.contains(p.0, p.1)))
+                .filter(dark);
+            // 飽和色那組也含金色月桂葉：只留跟字身色接近的像素
+            let red = body.iter().copied().filter(|p| dist(img.get_pixel(p.0 as u32, p.1 as u32), body_color) < OUTLINE_BODY_DIST);
+            let mut kept: Vec<Stroke> = red.chain(small).collect();
+            kept.sort_by_key(|p| (p.0, p.1));
+            kept.dedup_by_key(|p| (p.0, p.1));
+            // 外框與陰影圍著這些字（下面另一色的小字也有白邊）
+            let reach = r + OUTLINE_SHADOW;
+            let (dist, x0, y0, w) = distance_from(&kept, reach);
+            let halo = dist
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| (1..=reach).contains(*d))
+                .map(|(k, _)| (k as i32 % w + x0, k as i32 / w + y0, 0.0))
+                .collect();
+            return TextStrokes { kept, color: body_color, outline: Some(ring_color), halo };
+        }
+    }
+    let first = tried.into_iter().map(|t| t.1).max_by_key(|kept| kept.len()).unwrap_or_default();
+    let color = color_of(&first, text);
+    TextStrokes { kept: first, color, outline: None, halo: Vec::new() }
+}
+
+/// 淺色（外框白）的飽和度上限與 RGB 總和下限
+const PALE_SAT: u8 = 40;
+const PALE_SUM: u32 = 600;
+/// 外框寬最多＝字級的這個比例
+const OUTLINE_MAX: f32 = 0.2;
+/// 外框字只擦跟字身色差在這以內的飽和色像素（金色月桂葉不擦）
+const OUTLINE_BODY_DIST: f32 = 90.0;
+/// 外框字的字身像素至少是主色的這個比例
+const OUTLINE_BODY_SHARE: f32 = 0.6;
+/// 外框字的字身色與框外背景色最小色差
+const OUTLINE_BG_DIST: f32 = 80.0;
+/// 外框外的陰影（像素）：一起擦，否則照片修補照陰影的字形補出殘影
+const OUTLINE_SHADOW: i32 = 3;
+/// 外框寬至少（像素）
+const OUTLINE_MIN_R: i32 = 2;
+/// 外框外再看這麼寬（像素），那裡要不是淺色（否則是白紙上的字）
+const OUTLINE_BEYOND: i32 = 3;
+/// 外框一圈至少這個比例是淺色
+const OUTLINE_RING: f32 = 0.4;
+/// 外框外那圈淺色比例上限
+const OUTLINE_OUTSIDE: f32 = 0.35;
+/// 字身至少這麼多像素才判（雜點不算）
+const OUTLINE_MIN: usize = 200;
+
+/// P7j：外框字（獎牌紅字包白邊）判定與白邊像素。字身往外逐圈（1 像素一圈）量淺色比例：
+/// 找一個外框寬 r，使字身外 1..=r 圈大多是淺色、再往外 `OUTLINE_BEYOND` 圈卻不是（金色獎牌）＝白邊；
+/// 白紙上的字（外面也是白）不算。回傳外框寬與白邊色
+fn outline_ring(img: &RgbaImage, body: &[(i32, i32, f32)], char_px: f32) -> Option<(i32, [u8; 3])> {
+    if body.len() < OUTLINE_MIN {
+        return None;
+    }
+    let max_r = ((char_px * OUTLINE_MAX).round() as i32).max(OUTLINE_MIN_R);
+    let reach = max_r + OUTLINE_BEYOND;
+    let (dist, x0, y0, w) = distance_from(body, reach);
+    let (iw, ih) = img.dimensions();
+    let pale = |x: i32, y: i32| {
+        x >= 0 && y >= 0 && (x as u32) < iw && (y as u32) < ih && {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            saturation(p) <= PALE_SAT && p[..3].iter().map(|v| *v as u32).sum::<u32>() >= PALE_SUM
+        }
+    };
+    // 每一圈的（像素數, 淺色數）
+    let mut rings = vec![(0usize, 0usize); reach as usize + 1];
+    for (k, &d) in dist.iter().enumerate() {
+        if (1..=reach).contains(&d) {
+            rings[d as usize].0 += 1;
+            rings[d as usize].1 += pale(k as i32 % w + x0, k as i32 / w + y0) as usize;
+        }
+    }
+    let share = |from: i32, to: i32| {
+        let (n, p) = (from..=to).fold((0, 0), |(n, p), d| (n + rings[d as usize].0, p + rings[d as usize].1));
+        p as f32 / n.max(1) as f32
+    };
+    let score = |r: i32| share(1, r) - share(r + 1, r + OUTLINE_BEYOND);
+    let r = (OUTLINE_MIN_R..=max_r)
+        .filter(|&r| share(1, r) >= OUTLINE_RING && share(r + 1, r + OUTLINE_BEYOND) <= OUTLINE_OUTSIDE)
+        .max_by(|&a, &b| score(a).total_cmp(&score(b)))?;
+    let at = |d: std::ops::RangeInclusive<i32>| {
+        dist.iter().enumerate().filter(move |(_, v)| d.contains(*v)).map(move |(k, _)| (k as i32 % w + x0, k as i32 / w + y0))
+    };
+    let ring: Vec<(i32, i32, f32)> = at(1..=r).filter(|&(x, y)| pale(x, y)).map(|(x, y)| (x, y, 0.0)).collect();
+    let color = median_of(img, &ring)?;
+    Some((r, color))
+}
+
+/// 筆畫的外框
+fn stroke_box(strokes: &[Stroke]) -> Option<Rect> {
+    let xs = || strokes.iter().map(|p| p.0);
+    let ys = || strokes.iter().map(|p| p.1);
+    Some(Rect { x0: xs().min()?, y0: ys().min()?, x1: xs().max()? + 1, y1: ys().max()? + 1 })
+}
+
+fn luma(p: [u8; 4]) -> f32 {
+    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+}
+
+/// 到字身的棋盤距離（逐圈往外擴，最遠 `reach`；更遠是 i32::MAX）。回傳（距離表, 左上 x, 左上 y, 寬）
+fn distance_from(body: &[(i32, i32, f32)], reach: i32) -> (Vec<i32>, i32, i32, i32) {
+    let x0 = body.iter().map(|p| p.0).min().unwrap_or(0) - reach;
+    let y0 = body.iter().map(|p| p.1).min().unwrap_or(0) - reach;
+    let w = body.iter().map(|p| p.0).max().unwrap_or(0) + reach + 1 - x0;
+    let h = body.iter().map(|p| p.1).max().unwrap_or(0) + reach + 1 - y0;
+    let mut d = vec![i32::MAX; (w * h) as usize];
+    let mut frontier: Vec<(i32, i32)> = body.iter().map(|p| (p.0 - x0, p.1 - y0)).collect();
+    frontier.iter().for_each(|&(x, y)| d[(y * w + x) as usize] = 0);
+    for step in 1..=reach {
+        let mut next = Vec::new();
+        for &(x, y) in &frontier {
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx >= 0 && ny >= 0 && nx < w && ny < h && d[(ny * w + nx) as usize] == i32::MAX {
+                    d[(ny * w + nx) as usize] = step;
+                    next.push((nx, ny));
+                }
+            }
+        }
+        frontier = next;
+    }
+    (d, x0, y0, w)
 }
 
 /// 離留下的字筆畫超過這麼多像素的其他筆畫（箭頭、格線、大括號、底牌邊）要保護，光暈不可擦到它們
@@ -363,8 +515,16 @@ pub fn second_pass(img: &RgbaImage, g: &super::Group) -> super::Group {
         return with_px;
     };
     // 縮得太小（只抓到幾個點）就照舊用原框
-    if tight.width() < b.width() / 2 || tight.height() < b.height() / 3 {
+    if marked.outline.is_none() && (tight.width() < b.width() / 2 || tight.height() < b.height() / 3) {
         return with_px;
+    }
+    if marked.outline.is_some() {
+        // P7j：外框字（獎牌）：字身只取紅字那幾列（上面的小字是別段），下面另一色的小字另外排
+        // 框照舊是整個擦字範圍（重畫時照框擦字）；新字排在 `text`
+        // 外框字不縮框：只擦字身後縮出來的框比原字小，重畫時照小框再擦一次會漏擦（審查 P7j r1 修正時發現）
+        let (upper, lines, lower) = super::two_tone::split_area(img, &b, marked.text_color);
+        let outline = marked.outline.map(|color| super::outline::Outline { color, area: b, text: upper, lines });
+        return super::Group { boxes: vec![b], outline, lower, ..with_px };
     }
     super::Group { boxes: vec![tight], plate: plate_shape(img, &tight, &scratch), ..with_px }
 }

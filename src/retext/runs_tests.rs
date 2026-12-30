@@ -9,6 +9,8 @@ fn group(zh: &str, b: Rect, run: Option<u32>) -> Group {
         align: Align::Justify,
         face: Face::Sans,
         light: false, number_bold: false, carry: None, ja_em: None, text_px: None, plate: Vec::new(),
+            outline: None,
+            lower: None,
         bold: true,
         region: false,
         pieces: Vec::new(),

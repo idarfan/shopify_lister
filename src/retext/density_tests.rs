@@ -125,6 +125,8 @@ fn plain(zh: &str, b: Rect, em: f32) -> crate::retext::Group {
         align: Align::Center,
         face: Face::Sans,
         light: false, number_bold: false, carry: None, ja_em: Some(em), text_px: None, plate: Vec::new(),
+            outline: None,
+            lower: None,
         bold: false, region: false, pieces: Vec::new(), box_colors: Vec::new(), keep: Vec::new(), glyphs: Vec::new(),
         unchanged: false, slant: None, run: None, second_color: None, ink_height: None, ink_center: None,
     }

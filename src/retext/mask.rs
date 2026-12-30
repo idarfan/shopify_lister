@@ -355,6 +355,8 @@ pub struct BoxMask {
     pub flat_shadow: Option<Rect>,
     /// P7f 嚴格擦字：留下來的字筆畫（未擴張）的外框；新字排在這裡，不壓到保留的線
     pub text_area: Option<Rect>,
+    /// P7j：外框字的外框色（獎牌紅字的白邊）；新字照樣畫外框
+    pub outline: Option<[u8; 3]>,
 }
 
 /// 在 `mask` 上標出這個框的筆畫（255），回傳字色與筆畫像素數
@@ -627,12 +629,18 @@ fn mark_text_with(
         median_color(core)
     };
     let mut guarded = Vec::new();
+    let mut outline = None;
+    // 字的範圍只算字身（外框字的外框、陰影也擦，但不算）
+    let mut area: Option<Vec<(i32, i32, f32)>> = None;
     let text_color = match strict {
         Some(char_px) => {
-            let (kept, color) = super::density::text_strokes(img, &strokes, text_color, background, char_px);
-            guarded = super::density::guard(&strokes, &kept);
-            strokes = kept;
-            color
+            let found = super::density::text_strokes(img, &strokes, text_color, background, char_px);
+            area = Some(found.kept.clone());
+            let erased: Vec<(i32, i32, f32)> = found.kept.into_iter().chain(found.halo).collect();
+            guarded = super::density::guard(&strokes, &erased);
+            strokes = erased;
+            outline = found.outline;
+            found.color
         }
         None => text_color,
     };
@@ -821,10 +829,12 @@ fn mark_text_with(
         second_stroke,
         flat_shadow: (shadow_reach > 0 && soft_light).then(|| rect.expand(pad + shadow_reach, w, h)),
         text_area: strict.and_then(|_| {
-            let xs = || strokes.iter().map(|p| p.0);
-            let ys = || strokes.iter().map(|p| p.1);
+            let body = area.as_deref().unwrap_or(&strokes);
+            let xs = || body.iter().map(|p| p.0);
+            let ys = || body.iter().map(|p| p.1);
             Some(Rect { x0: xs().min()?, y0: ys().min()?, x1: xs().max()? + 1, y1: ys().max()? + 1 })
         }),
+        outline,
     }
 }
 

@@ -10,6 +10,8 @@ fn group(zh: &str, b: Rect, bold: bool) -> Group {
         align: Align::Center,
         face: Face::Sans,
         light: false, number_bold: false, carry: None, ja_em: None, text_px: None, plate: Vec::new(),
+            outline: None,
+            lower: None,
         bold,
         region: false,
         pieces: Vec::new(),

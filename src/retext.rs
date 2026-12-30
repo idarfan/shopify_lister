@@ -12,6 +12,8 @@ pub mod inpaint;
 pub mod lama;
 mod lift;
 pub mod mask;
+mod outline;
+mod two_tone;
 pub mod mixed;
 pub mod ocr;
 pub mod paragraph;
@@ -99,6 +101,12 @@ pub struct Group {
     /// P7i：推回原字級的段所在底牌的形狀（每條細帶在底牌內的左右範圍）；圓角白框的角落不排字。空＝不限
     #[serde(skip)]
     pub plate: Vec<Rect>,
+    /// P7j：外框字的外框色（獎牌紅字的白邊）；有就畫外框，擦字後用照片修補補底
+    #[serde(skip)]
+    pub outline: Option<outline::Outline>,
+    /// P7j：外框字下面另一種顏色的小字（獎牌的黑色小字）；譯文切兩段，下段畫在這裡
+    #[serde(skip)]
+    pub lower: Option<two_tone::Lower>,
 }
 
 /// 表格的一格譯文
@@ -766,7 +774,9 @@ pub fn erase(original: &RgbaImage, groups: &[Group]) -> (GrayImage, RgbaImage, C
         let both = lama::inpaint(&background, &mask, &dim, lama::DIM_GROW).and_then(|d| lama::inpaint(&d, &mask, &bright, 0));
         match both {
             Ok(repaired) => {
-                background = keep_decorations(&repaired, &background, original, &mask, &photo_boxes);
+                // P7j：外框字的框裡全用 AI 修補（外框、陰影在舊修補沒動到，會被當裝飾放回）
+                let outlined: Vec<Rect> = groups.iter().filter_map(|g| g.outline.map(|o| o.area)).collect();
+                background = keep_decorations(&repaired, &background, original, &mask, &photo_boxes, &outlined);
             }
             Err(e) => colors.repair_failed = Some(format!("照片大字的 AI 修補失敗，改用一般修補（{e:#}）")),
         }
@@ -807,18 +817,24 @@ fn photo_boxes(original: &RgbaImage, groups: &[Group]) -> Vec<photo::PhotoStretc
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    photo::photo_regions(&measured)
+    // P7j：外框字（獎牌）擦字後整框用照片修補（使用者裁示：金底用照片 AI 修補）
+    let outlined = groups.iter().filter_map(|g| {
+        let line_h = g.text_px.map_or(g.boxes[0].height(), |p| p.round() as i32);
+        g.outline.map(|o| photo::PhotoStretch { b: o.area, line_h, dim: false })
+    });
+    photo::photo_regions(&measured).into_iter().chain(outlined).collect()
 }
 
 /// 字框外、舊修補原樣放回的裝飾（遮罩內、跟原圖一模一樣的像素：標題下的山形、盾牌圖示）照舊保留；
 /// LaMa 會把它們當成字一起補掉（B0HFJBNHFL 圖 10 山形、圖 12 盾牌被吃掉一角）。
 /// 字框內的不保留：舊修補也會把熊毛、筆刷邊當裝飾放回，那正是要 LaMa 修掉的橫條（圖 7「素」後面、圖 13 筆刷上緣）。
 /// 框邊不一刀切：框內靠邊一段由原圖慢慢過渡到 AI 修補（`ai_weight`）
-fn keep_decorations(repaired: &RgbaImage, old: &RgbaImage, original: &RgbaImage, mask: &GrayImage, boxes: &[(Rect, i32)]) -> RgbaImage {
+fn keep_decorations(repaired: &RgbaImage, old: &RgbaImage, original: &RgbaImage, mask: &GrayImage, boxes: &[(Rect, i32)], all_ai: &[Rect]) -> RgbaImage {
     RgbaImage::from_fn(repaired.width(), repaired.height(), |x, y| {
         let (o, r) = (original.get_pixel(x, y), repaired.get_pixel(x, y));
         let shadow = luma(o) + SHADOW_DARKER < luma(r) && boxes.iter().any(|(b, line_h)| near_box(b, *line_h, x as i32, y as i32));
-        let restored = mask.get_pixel(x, y).0[0] > 0 && old.get_pixel(x, y) == o && !shadow;
+        let in_ai = all_ai.iter().any(|b| (b.x0..b.x1).contains(&(x as i32)) && (b.y0..b.y1).contains(&(y as i32)));
+        let restored = mask.get_pixel(x, y).0[0] > 0 && old.get_pixel(x, y) == o && !shadow && !in_ai;
         if !restored {
             return *r;
         }
@@ -933,6 +949,12 @@ pub fn render_text_over(
             }
             _ => None,
         };
+        if let Some(ring) = g.outline {
+            if !two_tone::draw(&mut layer, &font, g, *color, ring) {
+                overflow.push(i);
+            }
+            continue;
+        }
         // P7f：第一輪放不下、改用多行擠一框排法的段（見 density::second_pass）：照原文字數推回的字級分行排
         let dense = g.text_px.and_then(|_| {
             // 段落字級一致是用框高分群，框高在這裡不準（多行擠一框），不套用
@@ -952,7 +974,10 @@ pub fn render_text_over(
         {
             Some(layout) => {
                 let layout = mask.map_or_else(|| layout.clone(), |m| lift::above_decorations(&font, &layout, m));
-                typeset::draw_colored(&mut layer, (&font, &fonts.for_numbers(g)?), &layout, *color, g.second_color)
+                match g.outline {
+                    Some(ring) => outline::draw(&mut layer, &font, &layout, *color, ring.color),
+                    None => typeset::draw_colored(&mut layer, (&font, &fonts.for_numbers(g)?), &layout, *color, g.second_color),
+                }
             }
             None => overflow.push(i),
         }
