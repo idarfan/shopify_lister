@@ -429,7 +429,7 @@ image_text_blocks(
         - 各行字級（使用者裁示「可以，兩行各用最大字級」）：紅字換行定了以後，每行各自用自己那列放得下的最大字級（不小於整段共用的字級），「2115人」不跟著「上市前已有」縮小。下面的小字維持同一字級。
       - 已知：擦掉的獎牌中央由照片修補補成金白相間的紋路（原圖中央全被字和白外框蓋住，看不到底）。
       - 回歸 r2：測試 DB 105 張與 v0.15.49 比，只有 img111 不同（57177 像素，(464,443)-(1006,590)）；放不下 7 段、內容相同。測試版 GUI 重畫 block 1498 與預覽差異 0 像素。
-      - 狀態：r1 FAIL；r2 PASS。
+      - 狀態：完成——4107579 審查 r2 PASS（r1 FAIL 1 次）；v0.15.50（e9d1764）12-30 已安裝（DisplayVersion 0.15.50、視窗標題 v0.15.50；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。
     - 狀態：完成——3facedf 審查 r1 PASS；v0.15.44（aec2c79）12-28 已安裝（DisplayVersion 0.15.44、視窗標題 v0.15.44；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。r1 質詢 1（測試版「已上架商品」9→11）留到 P7 報告回答：兩次只填不存測試（S4 的 B084DRZ4JQ、P7 第 3 件）各寫一筆無商品 ID 的本機紀錄（`created_payload` 填好就 `upsert_product`，既有設計，P3 防重複第 2 條處理）；Shopify 端查兩個網址代碼皆無商品，最新商品仍是 12-25。
 
 ---
