@@ -462,7 +462,7 @@ image_text_blocks(
           - 沒有：算捨棄，刪本機紀錄。
           - 有：當成已儲存，照存好後的流程記商品 ID。`after_saved` 會再核對 handle 與建立時間是不是這次填的商品。
           - 查不到商店（網路、權杖）：不能當成沒有。本機紀錄先保留，狀態列說明可以手動刪除。
-      - 狀態：r1 PASS（附質詢）；r2 PASS。
+      - 狀態：完成——8910f05 審查 r2 PASS（r1 PASS 附質詢 1，已修）；v0.15.52（14683ba）12-30 已安裝（DisplayVersion 0.15.52、視窗標題 v0.15.52；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。P7 報告第 6、7、9 項都已處理（P7f、P7l、P7k）。
     - 狀態：完成——3facedf 審查 r1 PASS；v0.15.44（aec2c79）12-28 已安裝（DisplayVersion 0.15.44、視窗標題 v0.15.44；正式 DB listed_products 9、product_seo 5、product_category 5 不變）。r1 質詢 1（測試版「已上架商品」9→11）留到 P7 報告回答：兩次只填不存測試（S4 的 B084DRZ4JQ、P7 第 3 件）各寫一筆無商品 ID 的本機紀錄（`created_payload` 填好就 `upsert_product`，既有設計，P3 防重複第 2 條處理）；Shopify 端查兩個網址代碼皆無商品，最新商品仍是 12-25。
 
 ---
