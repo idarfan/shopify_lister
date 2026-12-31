@@ -2,12 +2,8 @@ use super::*;
 use crate::category::GID_PREFIX;
 use std::cell::RefCell;
 
-fn fresh_db(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("category_lookup_{}_{}", name, crate::test_dirs::run_id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("t.db");
-    crate::db::open_db(&path).unwrap();
-    path
+fn fresh_db(name: &str) -> crate::test_dirs::TestDbPath {
+    crate::test_dirs::TestDbPath::new(&format!("category_lookup_{name}"))
 }
 
 fn cached(db: &std::path::Path, term: &str) -> Option<Vec<Category>> {

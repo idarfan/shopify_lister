@@ -109,8 +109,8 @@ mod tests {
 
     #[test]
     fn save_load_delete_roundtrip_and_old_db_without_seo() {
-        let dir = std::env::temp_dir().join(format!("seo_store_test_{}", crate::test_dirs::run_id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = crate::test_dirs::TestDir::new("seo_store_test");
+        let dir = tmp.path();
         let conn = crate::db::open_db(&dir.join("t.db")).unwrap();
         // 舊資料沒有 product_seo 列：讀不到、不報錯
         assert_eq!(load_product_seo(&conn, "k").unwrap(), None);
@@ -138,8 +138,8 @@ mod tests {
     #[test]
     fn seo_inputs_carries_shop_opener() {
         use crate::db::opener_store::{save_generated, save_opener_edit};
-        let dir = std::env::temp_dir().join(format!("seo_opener_test_{}", crate::test_dirs::run_id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = crate::test_dirs::TestDir::new("seo_opener_test");
+        let dir = tmp.path();
         let conn = crate::db::open_db(&dir.join("t.db")).unwrap();
         let key = "https://www.amazon.co.jp/dp/B0HFJBNHFL";
         let raw_url = "https://www.amazon.co.jp/gp/product/B0HFJBNHFL/ref=ox_sc_act_title_1?smid=A1&th=1";

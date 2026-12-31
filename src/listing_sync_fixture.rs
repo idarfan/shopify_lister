@@ -49,10 +49,8 @@ pub(crate) fn online() -> Vec<Online> {
     o
 }
 
-pub(crate) fn fresh_db(name: &str) -> Connection {
-    let dir = std::env::temp_dir().join(format!("listing_sync_{}_{}", name, crate::test_dirs::run_id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    crate::db::open_db(&dir.join("t.db")).unwrap()
+pub(crate) fn fresh_db(name: &str) -> crate::test_dirs::TestDb {
+    crate::test_dirs::TestDb::new(&format!("listing_sync_{name}"))
 }
 
 /// 寫入 4 件的本機舊紀錄；化妝刷另有網址關鍵字列（實際值帶 -pink）

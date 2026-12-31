@@ -17,9 +17,116 @@ pub(crate) fn run_id() -> String {
     format!("{}_{}_{}", std::process::id(), nanos, n)
 }
 
+/// T1 質詢 3：測試暫存資料夾，離開範圍（含測試失敗 panic）就整個刪掉。
+/// 以前各測試只建不刪，每跑一次 `cargo test` 在 TMPDIR 多留一份（2026-12-31 實測 24 種、各 11 份）
+pub(crate) struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    /// `temp_dir()/<名稱>_<run_id>`，建好空資料夾
+    pub(crate) fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{}_{}", name, run_id()));
+        std::fs::create_dir_all(&path).expect("建立測試暫存資料夾失敗");
+        Self(path)
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 暫存資料夾裡的測試 DB：連線先關、再刪資料夾（欄位照宣告順序 drop）
+pub(crate) struct TestDb {
+    conn: rusqlite::Connection,
+    _dir: TestDir,
+}
+
+impl TestDb {
+    /// `<名稱>_<run_id>/t.db`
+    pub(crate) fn new(name: &str) -> Self {
+        let dir = TestDir::new(name);
+        let conn = crate::db::open_db(&dir.path().join("t.db")).expect("開啟測試 DB 失敗");
+        Self { conn, _dir: dir }
+    }
+}
+
+impl std::ops::Deref for TestDb {
+    type Target = rusqlite::Connection;
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for TestDb {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
+
+/// 暫存資料夾裡的 DB 路徑（已建好 schema）；用完就刪資料夾
+pub(crate) struct TestDbPath {
+    path: std::path::PathBuf,
+    _dir: TestDir,
+}
+
+impl TestDbPath {
+    pub(crate) fn new(name: &str) -> Self {
+        let dir = TestDir::new(name);
+        let path = dir.path().join("t.db");
+        crate::db::open_db(&path).expect("建立測試 DB 失敗");
+        Self { path, _dir: dir }
+    }
+}
+
+impl std::ops::Deref for TestDbPath {
+    type Target = std::path::PathBuf;
+    fn deref(&self) -> &Self::Target {
+        &self.path
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_dir_and_db_are_removed_when_dropped() {
+        let dir = TestDir::new("t1q3_dir");
+        let kept = dir.path().to_path_buf();
+        std::fs::write(kept.join("a.txt"), b"x").unwrap();
+        drop(dir);
+        assert!(!kept.exists(), "資料夾要整個刪掉");
+
+        let db = TestDb::new("t1q3_db");
+        db.execute_batch("CREATE TABLE IF NOT EXISTS t1q3 (x INTEGER)").unwrap();
+        let folder = std::path::Path::new(db.path().unwrap()).parent().unwrap().to_path_buf();
+        assert!(folder.exists());
+        drop(db);
+        assert!(!folder.exists(), "連線關掉後資料夾刪掉");
+
+        let p = TestDbPath::new("t1q3_path");
+        let folder = p.parent().unwrap().to_path_buf();
+        assert!(p.exists());
+        drop(p);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn test_dir_is_removed_even_when_the_test_panics() {
+        let mut seen = None;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let dir = TestDir::new("t1q3_panic");
+            seen = Some(dir.path().to_path_buf());
+            panic!("測試失敗");
+        }));
+        assert!(r.is_err());
+        assert!(!seen.unwrap().exists());
+    }
 
     #[test]
     fn every_call_is_different_even_back_to_back() {

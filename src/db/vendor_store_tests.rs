@@ -1,11 +1,7 @@
 use super::*;
 
-fn fresh_db(name: &str) -> Connection {
-    let dir = std::env::temp_dir().join(format!("vendor_store_{}_{}", name, crate::test_dirs::run_id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("t.db");
-    let _ = std::fs::remove_file(&path);
-    crate::db::open_db(&path).unwrap()
+fn fresh_db(name: &str) -> crate::test_dirs::TestDb {
+    crate::test_dirs::TestDb::new(&format!("vendor_store_{name}"))
 }
 
 #[test]

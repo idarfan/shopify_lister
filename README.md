@@ -32,6 +32,11 @@ cargo build --release --manifest-path src-tauri/Cargo.toml   # GUI（Linux 需 w
 
 ## 變更記錄
 
+### 2027-01-01 — T10：測試暫存資料夾用完自動刪除（只改測試）
+
+- 6 組測試輔助函式改用 `test_dirs::TestDir`／`TestDb`／`TestDbPath`，離開範圍就刪資料夾（測試失敗也刪）。
+- 以前每跑一次 `cargo test` 在 TMPDIR 多留 24 份；改完跑一次新增 0 份。
+
 ### 2026-12-31 — 翻譯 P7m：img107 殘字「す」維持已知限制（只改規格）
 
 - 查明原因：嚴格擦字取像素多的字色組，「す」貼著灰格線被丟。

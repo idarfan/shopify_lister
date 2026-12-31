@@ -33,16 +33,16 @@ fn write_original(dir: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn setup(name: &str) -> (Connection, StoredImage, String) {
-    let dir = std::env::temp_dir().join(format!("p11_{}_{}", name, crate::test_dirs::run_id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let original = write_original(&dir);
+/// 第 4 個值是暫存資料夾：測試結束才刪（原圖、換字圖都在裡面）
+fn setup(name: &str) -> (Connection, StoredImage, String, crate::test_dirs::TestDir) {
+    let tmp = crate::test_dirs::TestDir::new(&format!("p11_{name}"));
+    let original = write_original(tmp.path());
     let conn = open_db(Path::new(":memory:")).unwrap();
     upsert_product(&conn, KEY, KEY, &ProductIds::default()).unwrap();
     let url = "https://m/vertical.jpg".to_owned();
     upsert_image(&conn, KEY, 4, &url, &original).unwrap();
     let image = store::list_images(&conn, KEY, std::slice::from_ref(&url)).unwrap().remove(0);
-    (conn, image, original)
+    (conn, image, original, tmp)
 }
 
 fn vertical_block() -> ImageBlock {
@@ -66,7 +66,7 @@ fn size(path: &str) -> (u32, u32) {
 
 #[test]
 fn vertical_block_keeps_japanese_and_goes_to_band_below() {
-    let (conn, image, original) = setup("band");
+    let (conn, image, original, _tmp) = setup("band");
     let style = resolve(&vertical_block(), &crate::retext::ocr::parse(OCR_JSON).unwrap()).unwrap().unwrap();
     assert_eq!(style.vertical, Some(true), "OCR 框窄高＝直書");
     let block = NewBlock { role: "特色".into(), ja: "肌に触れ".into(), zh: "接觸肌膚".into(), duplicate_of_text: false, retext: Some(style) };
@@ -110,7 +110,7 @@ fn store_old(conn: &Connection, image: &StoredImage, keep_original: bool) {
 
 #[test]
 fn old_vertical_images_are_redrawn_once() {
-    let (conn, image, _) = setup("once");
+    let (conn, image, _, _tmp) = setup("once");
     store_old(&conn, &image, false);
     assert_eq!(old_style().vertical, None);
     assert_eq!(affected(&conn).unwrap().len(), 1, "舊資料依框推估為直書");
@@ -126,12 +126,12 @@ fn old_vertical_images_are_redrawn_once() {
 
 #[test]
 fn cancelled_vertical_blocks_and_failures_are_handled() {
-    let (conn, image, _) = setup("skip");
+    let (conn, image, _, _tmp) = setup("skip");
     store_old(&conn, &image, true);
     assert!(affected(&conn).unwrap().is_empty(), "「取消（用原圖）」的段不算");
     let outcome = Outcome { redrawn: 2, failed: vec!["圖 3：讀不到原圖".into()], warnings: vec![] };
     assert!(summary(&outcome).starts_with("⚠️") && summary(&outcome).contains("1 張失敗"));
-    let (conn, image, original) = setup("fail");
+    let (conn, image, original, _tmp) = setup("fail");
     store_old(&conn, &image, false);
     std::fs::remove_file(&original).unwrap();
     let failed = run_once(&conn, |_, _| ()).unwrap().unwrap();

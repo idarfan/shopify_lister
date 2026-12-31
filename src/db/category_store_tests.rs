@@ -1,10 +1,8 @@
 use super::*;
 use crate::category::GID_PREFIX;
 
-fn fresh_db(name: &str) -> Connection {
-    let dir = std::env::temp_dir().join(format!("category_store_{}_{}", name, crate::test_dirs::run_id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    crate::db::open_db(&dir.join("t.db")).unwrap()
+fn fresh_db(name: &str) -> crate::test_dirs::TestDb {
+    crate::test_dirs::TestDb::new(&format!("category_store_{name}"))
 }
 
 fn cat(short: &str, full: &str, leaf: bool) -> Category {
