@@ -39,6 +39,7 @@ pub(crate) use vendor_after_save::store_vendor_verdict_from_env;
 pub(crate) use admin_api::test_calls;
 pub use listing_snapshot::read_online as read_listing_online;
 mod cleanup;
+mod discard_watch;
 mod file_ids;
 mod images;
 mod media_order;

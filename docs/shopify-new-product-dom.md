@@ -95,7 +95,8 @@
 - **使用狀態**（Admin GraphQL `2026-10`，`read_files` 即可）：`files(query: "id:<數字> AND used_in:none")` 有回傳＝沒被任何地方使用；`id:<數字>` 查不到＝已刪除。商品儲存後，商品圖片的 MediaImage ID 與上傳時相同（Sidekick 回答，S2b 驗收實測：儲存後兩張為使用中）。
 - **刪除**：`fileDelete(fileIds:)` 回傳 `deletedFileIds`，刪除後 `id:` 查詢即查不到。
 - **儲存後網址**：`/products/<商品數字 ID>`（實測 `/products/15568899768568`）。新增商品頁的「狀態」預設為「啟用」：儲存測試商品前要先改「草稿」，避免對外公開。
-- **捨棄**（r2 實測）：在新增商品頁按頂部「捨棄」，Shopify 直接導回商品列表 `/products`，不是留在原頁清空表單。
+- **捨棄**（r2 實測，舊行為）：在新增商品頁按頂部「捨棄」，Shopify 直接導回商品列表 `/products`。
+- **捨棄**（2027-01-01 重測，現行為）：按「捨棄」沒有確認視窗，網址仍是 `/products/new`，標題立刻清空（只剩佔位字「新增產品名稱」）；「未儲存的商品｜捨棄｜儲存」列移出畫面（捨棄鈕還在 DOM，位置 y=-34），商品系列、標籤區短暫出現載入骨架。程式據此判斷捨棄：`src/shopify/js/new_product_discard.js`＋`web_fill/discard_watch.rs`（看標題欄與儲存列位置，不看媒體區）。
 - **商品多媒體**（r2，`read_products`）：`product(id:) { media { nodes { id } } }` 的 ID 與檔案庫檔案 ID 相同（現有 2 個商品 12 張圖逐一以 `files(query:"id:…")` 查到同一 ID）；商品不存在時 `product` 為 `null`。
 
 ## 未登入判斷

@@ -373,9 +373,9 @@ pub struct Later {
     pub discarded: bool,
 }
 
-/// 按「捨棄」才算：回到商品列表（實測行為）。關分頁、導到別頁無法確定沒存，不算（使用者裁示）
+/// 按「捨棄」才算：回到商品列表，或留在新增商品頁、表單清空（2027-01-01 實測）。關分頁、導到別頁無法確定沒存，不算（使用者裁示）
 pub(super) fn discarded(outcome: &TabOutcome) -> bool {
-    matches!(outcome, TabOutcome::ProductList)
+    matches!(outcome, TabOutcome::ProductList | TabOutcome::DiscardedInPlace)
 }
 
 /// 回到商品列表後先等這麼久再查商店（剛按的儲存要先完成）

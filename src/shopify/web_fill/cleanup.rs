@@ -3,7 +3,8 @@
 //! - 上傳後把這次的檔案 ID 與自開分頁 ID 記進 `image_cache/pending_upload_cleanup.json`。
 //! - 背景盯住自開分頁（只看網址，不看媒體區 DOM；S2b r2 必改 1）：
 //!   - 儲存：網址變成 `/products/<id>` → 讀該商品的多媒體，在商品裡的一律保留（不依賴搜尋索引）。
-//!   - 回到商品列表 `/products`：新增商品頁按「捨棄」的實測行為 → 清理。
+//!   - 回到商品列表 `/products`：舊版新增商品頁按「捨棄」的行為 → 清理。
+//!   - 捨棄留在原頁（2027-01-01 實測）：網址不變、標題清空、儲存列移出畫面 → 清理（判斷見 `discard_watch`）。
 //!   - 分頁關閉或導到其他頁面：**不當下刪除**，留在清單，下次啟動程式時由 `cleanup_pending_on_startup` 補清
 //!     （使用者裁示，S2b r2 質詢 2 折衷：這時無法確認是否剛儲存，等時間過了索引一定更新）。
 //!   - 分頁還在新增商品頁（包括凍結的背景分頁）時一律不刪。
@@ -11,6 +12,7 @@
 //!   （商品多媒體也重讀），兩次都符合才刪。
 
 use super::admin_api::{AdminApi, FileUse};
+use super::discard_watch::{read_signal, DiscardWatch};
 use crate::amazon::IMAGE_CACHE_DIR;
 use anyhow::{anyhow, Context, Result};
 use chromiumoxide::browser::Browser;
@@ -104,6 +106,8 @@ pub(super) fn tab_state(href: &str, new_product_url: &str) -> TabState {
 pub(super) enum TabOutcome {
     Saved(String),
     ProductList,
+    /// 按「捨棄」後留在新增商品頁、表單清空（`discard_watch`）
+    DiscardedInPlace,
     Left(String),
     Closed,
 }
@@ -113,6 +117,7 @@ impl TabOutcome {
         match self {
             TabOutcome::Saved(gid) => format!("已儲存（{}）", gid),
             TabOutcome::ProductList => "回到商品列表（捨棄）".to_owned(),
+            TabOutcome::DiscardedInPlace => "按捨棄後表單清空（捨棄）".to_owned(),
             TabOutcome::Left(path) => format!("分頁導到其他頁面（{}）", path),
             TabOutcome::Closed => "分頁已關閉".to_owned(),
         }
@@ -244,9 +249,10 @@ async fn target_still_open(page: &Page) -> Option<bool> {
     }
 }
 
-/// 等到自開分頁儲存、回到商品列表、導到其他頁面或關閉
+/// 等到自開分頁儲存、捨棄（回到商品列表或留在原頁清空）、導到其他頁面或關閉
 pub(super) async fn wait_tab_done(page: &Page, new_product_url: &str) -> TabOutcome {
     let mut failures = 0;
+    let mut watch = DiscardWatch::default();
     loop {
         sleep(TAB_POLL_INTERVAL).await;
         let Some(href) = read_href(page).await else {
@@ -261,7 +267,14 @@ pub(super) async fn wait_tab_done(page: &Page, new_product_url: &str) -> TabOutc
         };
         failures = 0;
         match tab_state(&href, new_product_url) {
-            TabState::Editing => {}
+            TabState::Editing => {
+                if let Some(signal) = read_signal(page, TAB_EVAL_TIMEOUT).await {
+                    watch = watch.observe(signal);
+                }
+                if watch.discarded() {
+                    return TabOutcome::DiscardedInPlace;
+                }
+            }
             TabState::Saved(gid) => return TabOutcome::Saved(gid),
             TabState::ProductList => return TabOutcome::ProductList,
             TabState::Left(path) => return TabOutcome::Left(path),

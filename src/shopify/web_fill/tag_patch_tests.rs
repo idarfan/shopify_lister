@@ -265,6 +265,8 @@ fn only_back_to_product_list_counts_as_discarded() {
     use super::super::cleanup::TabOutcome;
     // P7l：按「捨棄」（回到商品列表）才刪本機紀錄；關分頁、導到別頁無法確定沒存，不刪
     assert!(discarded(&TabOutcome::ProductList));
+    // 2027-01-01 實測：按捨棄後留在新增商品頁、表單清空，也算捨棄
+    assert!(discarded(&TabOutcome::DiscardedInPlace));
     assert!(!discarded(&TabOutcome::Saved("gid://shopify/Product/1".into())));
     assert!(!discarded(&TabOutcome::Closed));
     assert!(!discarded(&TabOutcome::Left("/orders".into())));

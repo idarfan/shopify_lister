@@ -573,9 +573,10 @@ async fn e2e_manual_discard_deletes_uploads() {
     close_tab(&browser, &page).await;
     std::fs::remove_dir_all(&config.cache_dir).ok();
     assert_eq!(cleaned.deleted.len(), 3, "{:#?}", cleaned);
-    // 實測（S2b r2）：新增商品頁按「捨棄」後 Shopify 導回商品列表 /products → 判為「回到商品列表（捨棄）」並當下清理
-    assert!(!cleaned.deferred && cleaned.outcome.contains("捨棄"), "{:#?}", cleaned);
-    assert_eq!(redact_url(&href), store_products_url().unwrap(), "捨棄後應回到商品列表");
+    // S2b r2 時按「捨棄」會導回商品列表；2027-01-01 起 Shopify 改成留在新增商品頁、表單清空
+    // → 判為「按捨棄後表單清空（捨棄）」並當下清理，不必關分頁或回到列表
+    assert!(!cleaned.deferred && cleaned.outcome.contains("表單清空"), "{:#?}", cleaned);
+    assert_eq!(redact_url(&href), new_product_url().unwrap(), "捨棄後應留在新增商品頁");
     assert!(states.iter().all(|s| *s == admin_api::FileUse::Missing), "{:?}", states);
 }
 
@@ -587,6 +588,7 @@ fn only_closed_or_left_defers_cleanup() {
     assert!(TabOutcome::Closed.defers());
     assert!(TabOutcome::Left("x".to_owned()).defers());
     assert!(!TabOutcome::ProductList.defers());
+    assert!(!TabOutcome::DiscardedInPlace.defers(), "留在原頁捨棄也當下清理");
     assert!(!TabOutcome::Saved("gid://shopify/Product/1".to_owned()).defers());
 }
 
