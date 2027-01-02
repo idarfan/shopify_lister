@@ -96,3 +96,4 @@
 | P44 方向統計更正 | 完成 | r1 PASS | BASE `551f626`；處理 P43 r1 質詢 1：裁示 15 與 README P43 記錄改成「314 張沒有標記、23 張是 1」；只改文件不升版 |
 | P45 P42 方向統計更正 | 完成 | r1 PASS | BASE `2e48da8`；處理 P44 r1 質詢 1：裁示 14 與 README v0.15.21 記錄改成「75 張沒有標記、14 張是 1」，寫明掃描範圍並附重現指令；只改文件不升版 |
 | P46 重掃日期與壞檔 | 完成 | r1 PASS | BASE `6e43a8b`；處理 P45 r1 質詢 1：裁示 14 補註方向數字是 12-22 重掃；`tools/scan_exif_orientation.py` 讀不出來的檔記為「讀不出來」、列出路徑、不中止；只改文件與工具不升版 |
+| discard-stay 捨棄留在原頁 | 完成 | r1 PASS | BASE `18487f2`；裁示 9 補充（2027-01-02）：按捨棄後留在 `/products/new`、表單清空也算捨棄並當下清理；`js/new_product_discard.js`、`web_fill/discard_watch.rs`、`TabOutcome::DiscardedInPlace`；`54361bf` → v0.15.53 |
